@@ -7,6 +7,10 @@
       "type": "application",
       "ecosystem": "generic",
       "version": "9.0.2",
+      "cache_dir": "ffmpeg-n9.0.2-17-g2a571b6068-win64-gpl-9.0",
+      "archive_name": "ffmpeg-n9.0.2-17-g2a571b6068-win64-gpl-9.0.zip",
+      "archive_url": "https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2026-09-30-13-08/ffmpeg-n9.0.2-17-g2a571b6068-win64-gpl-9.0.zip",
+      "archive_sha256": "a0e45723c72141975f51d8666302e614711745f3102b704ca3f82c897a58d278",
       "packaged_paths": [
         "app/resources/ffmpeg.exe"
       ]

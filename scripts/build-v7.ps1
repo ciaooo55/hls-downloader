@@ -7,6 +7,7 @@ $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'V7HashFunctions.ps1')
 . (Join-Path $PSScriptRoot 'V7ExtensionArchive.ps1')
 . (Join-Path $PSScriptRoot 'build\V7MsiIdentity.ps1')
+. (Join-Path $PSScriptRoot 'build\V7FfmpegIdentity.ps1')
 Import-Module (Join-Path $PSScriptRoot 'release\V7ReleaseScope.psm1') -Force
 $repo=(Resolve-Path "$PSScriptRoot\..").Path
 $contractSource = Get-Content -LiteralPath (Join-Path $repo 'crates\protocol\src\contract.rs') -Raw -Encoding UTF8
@@ -111,6 +112,10 @@ foreach ($requiredId in @('ffmpeg', 'libmpv', 'vulkan-loader', 'curl-impersonate
         throw "Third-party component manifest is missing required component: $requiredId"
     }
 }
+$ffmpegSpec = Get-V7ThirdPartyFfmpegSpec -ManifestPath $thirdPartyManifestPath
+$ffmpegExpectedVersion = [string]$ffmpegSpec.version
+$ffmpegExpectedBinarySha256 = if ($ffmpegSpec.PSObject.Properties['binary_sha256']) { [string]$ffmpegSpec.binary_sha256 } else { '' }
+$ffmpegIdentity = $null
 $libMpvSpec = $thirdPartyById['libmpv']
 $vulkanSpec = $thirdPartyById['vulkan-loader']
 $curlSpec = $thirdPartyById['curl-impersonate']
@@ -351,6 +356,20 @@ if ($isPackage) {
         foreach ($name in Get-V7PortableExecutables) {
             if (-not $candidateManifest.components.$name) { throw "Tested component identity is missing: $name" }
         }
+        if ($null -eq $candidateManifest.third_party -or $null -eq $candidateManifest.third_party.ffmpeg) {
+            throw 'Tested candidate manifest is missing third_party.ffmpeg identity.'
+        }
+        $candidateFfmpeg = $candidateManifest.third_party.ffmpeg
+        if ([string]$candidateFfmpeg.version -ne $ffmpegExpectedVersion -or
+            [string]$candidateFfmpeg.path -ne 'app/resources/ffmpeg.exe' -or
+            [string]$candidateFfmpeg.sha256 -notmatch '^[0-9a-fA-F]{64}$') {
+            throw 'Tested candidate third_party.ffmpeg identity is invalid or mismatches config/release/third-party-components.json.'
+        }
+        $candidateFfmpegPath = [IO.Path]::GetFullPath((Join-Path $candidateRuntime ([string]$candidateFfmpeg.path)))
+        if (-not $candidateFfmpegPath.StartsWith($candidateRuntime + '\', [StringComparison]::OrdinalIgnoreCase)) {
+            throw 'Candidate FFmpeg path escapes its image.'
+        }
+        Assert-FileSha256 $candidateFfmpegPath ([string]$candidateFfmpeg.sha256) 'tested ffmpeg.exe'
     }
     $wixRoot = Join-Path $cacheRoot 'wix-3.14.1'
     $wixArchive = Join-Path $wixRoot 'wix314-binaries.zip'
@@ -437,20 +456,31 @@ if ($isPackage) {
     # previous ignored resources/common directory or a developer-specific path.
     # ffprobe 仅用于验收，生产 Core 和播放器都不调用它。
     $requiredMediaTools = @('ffmpeg.exe')
-    $ffmpegRoot = $env:HLS_V7_FFMPEG_DIR
-    if ([String]::IsNullOrWhiteSpace($ffmpegRoot)) {
-        $cachedMediaTools = Get-ChildItem -LiteralPath $cacheRoot -Directory -Filter 'ffmpeg-*' -ErrorAction SilentlyContinue |
-            Sort-Object Name -Descending |
-            Where-Object {
-                $bin = Join-Path $_.FullName 'bin'
-                (Test-Path -LiteralPath (Join-Path $bin 'ffmpeg.exe') -PathType Leaf)
-            } |
-            Select-Object -First 1
-        if ($cachedMediaTools) {
-            $ffmpegRoot = Join-Path $cachedMediaTools.FullName 'bin'
-        } else {
-            $ffmpegCommand = Get-Command ffmpeg.exe -ErrorAction SilentlyContinue
-            if ($ffmpegCommand) { $ffmpegRoot = Split-Path $ffmpegCommand.Source -Parent }
+    $expectedFfmpegHashForVerify = $ffmpegExpectedBinarySha256
+    if ($candidateRuntime) {
+        $ffmpegRoot = Join-Path $candidateRuntime 'app\resources'
+        $expectedFfmpegHashForVerify = [string]$candidateManifest.third_party.ffmpeg.sha256
+    } else {
+        $ffmpegRoot = $env:HLS_V7_FFMPEG_DIR
+        if ([String]::IsNullOrWhiteSpace($ffmpegRoot)) {
+            $pinnedFfmpegBin = Join-Path (Join-Path $cacheRoot ([string]$ffmpegSpec.cache_dir)) 'bin'
+            if (Test-Path -LiteralPath (Join-Path $pinnedFfmpegBin 'ffmpeg.exe') -PathType Leaf) {
+                $ffmpegRoot = $pinnedFfmpegBin
+            } else {
+                $cachedMediaTools = Get-ChildItem -LiteralPath $cacheRoot -Directory -Filter 'ffmpeg-*' -ErrorAction SilentlyContinue |
+                    Sort-Object Name -Descending |
+                    Where-Object {
+                        $bin = Join-Path $_.FullName 'bin'
+                        (Test-Path -LiteralPath (Join-Path $bin 'ffmpeg.exe') -PathType Leaf)
+                    } |
+                    Select-Object -First 1
+                if ($cachedMediaTools) {
+                    $ffmpegRoot = Join-Path $cachedMediaTools.FullName 'bin'
+                } else {
+                    $ffmpegCommand = Get-Command ffmpeg.exe -ErrorAction SilentlyContinue
+                    if ($ffmpegCommand) { $ffmpegRoot = Split-Path $ffmpegCommand.Source -Parent }
+                }
+            }
         }
     }
     if ([String]::IsNullOrWhiteSpace($ffmpegRoot)) {
@@ -466,30 +496,17 @@ if ($isPackage) {
     }
     $mediaToolCheckRoot = Join-Path $packageStagingRoot '.media-tool-check'
     New-Item -ItemType Directory -Force -Path $mediaToolCheckRoot | Out-Null
-    $originalPath = $env:PATH
     try {
-        $env:PATH = Join-Path $env:WINDIR 'System32'
-        foreach ($tool in $requiredMediaTools) {
-            $toolPath = Join-Path $resources $tool
-            $checkInfo = New-Object System.Diagnostics.ProcessStartInfo
-            $checkInfo.FileName = $toolPath
-            $checkInfo.Arguments = '-version'
-            $checkInfo.WorkingDirectory = $mediaToolCheckRoot
-            $checkInfo.UseShellExecute = $false
-            $checkInfo.CreateNoWindow = $true
-            $check = [System.Diagnostics.Process]::Start($checkInfo)
-            if (-not $check.WaitForExit(15000)) {
-                $check.Kill()
-                throw "Packaged $tool did not finish its isolated -version check; use a complete static ffmpeg binary."
-            }
-            if ($check.ExitCode -ne 0) {
-                throw "Packaged $tool failed its isolated -version check with exit $($check.ExitCode); use a complete static ffmpeg binary."
-            }
-        }
+        $packagedFfmpegPath = Join-Path $resources 'ffmpeg.exe'
+        $ffmpegIdentity = Assert-V7FfmpegBinaryIdentity `
+            -FfmpegPath $packagedFfmpegPath `
+            -ExpectedVersion $ffmpegExpectedVersion `
+            -ExpectedSha256 $expectedFfmpegHashForVerify `
+            -WorkingDirectory $mediaToolCheckRoot `
+            -IsolatePath
     } catch {
-        throw "Packaged media tool validation failed; use a complete static ffmpeg binary: $($_.Exception.Message)"
+        throw "Packaged media tool validation failed; use a complete static ffmpeg binary matching config/release/third-party-components.json: $($_.Exception.Message)"
     } finally {
-        $env:PATH = $originalPath
         Remove-Item -LiteralPath $mediaToolCheckRoot -Recurse -Force -ErrorAction SilentlyContinue
     }
     $nativeAppImage = Join-Path $artifactRoot '.native-image\HLSDownloader'
@@ -594,6 +611,9 @@ $env:HLS_ENGINE_PATH = $engine
                 if (-not (Test-Path -LiteralPath $packagedTool -PathType Leaf)) {
                     throw "Portable package is missing required media tool: $tool"
                 }
+                if ($tool -eq 'ffmpeg.exe') {
+                    Assert-FileSha256 $packagedTool ([string]$ffmpegIdentity.sha256) 'packaged ffmpeg.exe'
+                }
             }
             foreach ($extension in @('Chromium', 'Firefox')) {
                 $archive = Join-Path $portableRoot ("extensions\HLSDownloader-$productVersion-$extension.zip")
@@ -642,6 +662,9 @@ $env:HLS_ENGINE_PATH = $engine
             }
             extensions = $extensionEvidence
             components = $componentEvidence
+            third_party = [ordered]@{
+                ffmpeg = $ffmpegIdentity
+            }
             generated_at_utc = [DateTime]::UtcNow.ToString('o')
         }
         $artifactManifestPath = Join-Path $artifactRoot 'ARTIFACT-MANIFEST.json'
@@ -670,6 +693,12 @@ $env:HLS_ENGINE_PATH = $engine
             $entry = $manifestCheck.extensions.$extension
             $entryPath = [IO.Path]::GetFullPath((Join-Path $artifactRootFull ([string]$entry.path)))
             Assert-FileSha256 $entryPath ([string]$entry.sha256) "$extension extension manifest entry"
+        }
+        if ($null -eq $manifestCheck.third_party -or
+            $null -eq $manifestCheck.third_party.ffmpeg -or
+            [string]$manifestCheck.third_party.ffmpeg.version -ne [string]$ffmpegIdentity.version -or
+            [string]$manifestCheck.third_party.ffmpeg.sha256 -ne [string]$ffmpegIdentity.sha256) {
+            throw 'Generated ARTIFACT-MANIFEST.json third_party.ffmpeg entry does not match the verified packaged binary.'
         }
         $assemblyRoot = Join-Path $artifactRoot '.native-image'
         if ((Resolve-Path -LiteralPath $assemblyRoot).Path -ne [IO.Path]::GetFullPath($assemblyRoot)) { throw 'Native assembly path changed unexpectedly.' }
