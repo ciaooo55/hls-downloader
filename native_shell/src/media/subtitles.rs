@@ -1,15 +1,16 @@
 //! Merge segmented WebVTT into one sidecar, matching Python `subtitles.py`.
 
 use std::collections::HashSet;
+use std::sync::Arc;
 
 const MPEGTS_CLOCK: f64 = 90_000.0;
 const MPEGTS_MODULO: u64 = 1u64 << 33;
-const MPEGTS_HALF_MODULO: u64 = 1u64 << 32;
+const MPEGTS_WRAP_WINDOW: u64 = 60 * 90_000;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct WebVttSegment {
     pub text: String,
-    pub init_header: Option<String>,
+    pub init_header: Option<Arc<str>>,
     pub discontinuity: bool,
 }
 
@@ -70,11 +71,15 @@ pub fn merge_webvtt_entries(segments: &[WebVttSegment]) -> String {
             ParsedTimestampMap::Valid(map) => {
                 if let Some(ticks) = map.mpegts {
                     if let Some(prev) = prev_raw_mpegts {
-                        if prev > ticks && prev - ticks > MPEGTS_HALF_MODULO {
-                            wrap_cycles = wrap_cycles.saturating_add(1);
+                        if prev > ticks {
+                            if MPEGTS_MODULO - prev + ticks <= MPEGTS_WRAP_WINDOW {
+                                wrap_cycles = wrap_cycles.saturating_add(1);
+                            } else if prev - ticks > MPEGTS_WRAP_WINDOW {
+                                wrap_cycles = 0;
+                            }
                         } else if wrap_cycles > 0
                             && ticks > prev
-                            && ticks - prev > MPEGTS_HALF_MODULO
+                            && MPEGTS_MODULO - ticks + prev <= MPEGTS_WRAP_WINDOW
                         {
                             wrap_cycles -= 1;
                         }
@@ -433,8 +438,10 @@ mod tests {
 
     #[test]
     fn merge_entries_applies_init_header_timestamp_map_and_handles_map_switches() {
-        let init_a = "WEBVTT\nX-TIMESTAMP-MAP=LOCAL:00:00:00.000,MPEGTS:900000\n\n".to_string();
-        let init_b = "WEBVTT\nX-TIMESTAMP-MAP=LOCAL:00:00:00.000,MPEGTS:2700000\n\n".to_string();
+        let init_a =
+            Arc::<str>::from("WEBVTT\nX-TIMESTAMP-MAP=LOCAL:00:00:00.000,MPEGTS:900000\n\n");
+        let init_b =
+            Arc::<str>::from("WEBVTT\nX-TIMESTAMP-MAP=LOCAL:00:00:00.000,MPEGTS:2700000\n\n");
         let segments = vec![
             WebVttSegment {
                 text: "WEBVTT\n\n00:00:01.000 --> 00:00:03.000\nfrom map A\n".into(),
@@ -460,6 +467,10 @@ mod tests {
                 discontinuity: false,
             },
         ];
+        assert!(Arc::ptr_eq(
+            segments[0].init_header.as_ref().unwrap(),
+            segments[1].init_header.as_ref().unwrap(),
+        ));
         let merged = merge_webvtt_entries(&segments);
         assert!(
             merged.contains("00:00:11.000 --> 00:00:13.000\nfrom map A"),
@@ -475,6 +486,29 @@ mod tests {
         );
         assert!(
             merged.contains("00:00:32.000 --> 00:00:34.000\nfrom map B"),
+            "{merged}"
+        );
+    }
+
+    #[test]
+    fn merge_does_not_unwrap_a_large_backwards_jump_far_from_the_boundary() {
+        let segment = |ticks, cue| {
+            format!(
+                "WEBVTT\nX-TIMESTAMP-MAP=LOCAL:00:00:00.000,MPEGTS:{ticks}\n\n00:00:00.000 --> 00:00:01.000\n{cue}\n"
+            )
+        };
+        let merged = merge_webvtt_segments(&[
+            segment(MPEGTS_MODULO - 90_000, "before wrap"),
+            segment(90_000, "after wrap"),
+            segment(6_000_000_000, "before reset"),
+            segment(180_000, "after reset"),
+        ]);
+        assert!(
+            merged.contains("26:30:44.718 --> 26:30:45.718\nafter wrap"),
+            "{merged}"
+        );
+        assert!(
+            merged.contains("00:00:02.000 --> 00:00:03.000\nafter reset"),
             "{merged}"
         );
     }

@@ -64,6 +64,7 @@ pub struct Segment {
     pub gap: bool,
     pub duration: f64,
     pub discontinuity: bool,
+    discontinuity_sequence: u64,
     pub byterange: Option<(u64, u64)>,
     pub is_part: bool,
     pub is_ad: bool,
@@ -129,6 +130,7 @@ pub fn parse_playlist(text: &str, base: &str) -> Result<Playlist, String> {
     let mut complete_segments = 0u64;
     let mut part_index = 0u64;
     let mut discontinuity = false;
+    let mut discontinuity_sequence = 0u64;
     let mut part_discontinuity = false;
     let mut pending_gap = false;
     let mut ad_cue_active = false;
@@ -142,6 +144,8 @@ pub fn parse_playlist(text: &str, base: &str) -> Result<Playlist, String> {
             playlist.target_duration = parse_hls_duration(value)?;
         } else if let Some(value) = tag_value(line, "#EXT-X-MEDIA-SEQUENCE:") {
             playlist.media_sequence = value.parse().unwrap_or(0);
+        } else if let Some(value) = tag_value(line, "#EXT-X-DISCONTINUITY-SEQUENCE:") {
+            discontinuity_sequence = value.parse().unwrap_or(0);
         } else if let Some(attrs) = tag_value(line, "#EXT-X-SERVER-CONTROL:") {
             playlist.can_block_reload = attr_str(attrs, "CAN-BLOCK-RELOAD")
                 .is_some_and(|value| value.eq_ignore_ascii_case("YES"));
@@ -157,6 +161,7 @@ pub fn parse_playlist(text: &str, base: &str) -> Result<Playlist, String> {
         } else if line == "#EXT-X-DISCONTINUITY" {
             discontinuity = true;
             part_discontinuity = true;
+            discontinuity_sequence = discontinuity_sequence.saturating_add(1);
         } else if line == "#EXT-X-GAP" {
             pending_gap = true;
         } else if line.starts_with("#EXT-X-CUE-IN") {
@@ -266,6 +271,7 @@ pub fn parse_playlist(text: &str, base: &str) -> Result<Playlist, String> {
                         .transpose()?
                         .unwrap_or(0.0),
                     discontinuity: std::mem::take(&mut part_discontinuity),
+                    discontinuity_sequence,
                     byterange: match attr_str(attrs, "BYTERANGE") {
                         Some(value) => Some(resolve_byterange(
                             parse_byterange(&value)?,
@@ -368,6 +374,7 @@ pub fn parse_playlist(text: &str, base: &str) -> Result<Playlist, String> {
                     gap: pending_gap,
                     duration: pending_duration,
                     discontinuity,
+                    discontinuity_sequence,
                     byterange,
                     is_part: false,
                 });
@@ -2987,6 +2994,8 @@ struct LiveSubTrack {
     seen: BTreeSet<String>,
     count: usize,
     segments: Vec<LiveSubSegmentMeta>,
+    discontinuity_sequence: Option<u64>,
+    pending_discontinuity: Option<u64>,
     map_cache: HashMap<String, PathBuf>,
 }
 
@@ -3009,6 +3018,8 @@ impl LiveSubSession {
                 seen: BTreeSet::new(),
                 count: 0,
                 segments: Vec::new(),
+                discontinuity_sequence: None,
+                pending_discontinuity: None,
                 map_cache: HashMap::new(),
             };
             if let Some(saved_tracks) = saved
@@ -3024,6 +3035,12 @@ impl LiveSubSession {
                         .get("count")
                         .and_then(|value| value.as_u64())
                         .unwrap_or(0) as usize;
+                    item.discontinuity_sequence = found
+                        .get("discontinuity_sequence")
+                        .and_then(serde_json::Value::as_u64);
+                    item.pending_discontinuity = found
+                        .get("pending_discontinuity")
+                        .and_then(serde_json::Value::as_u64);
                     if let Some(seen) = found.get("seen").and_then(|value| value.as_array()) {
                         item.seen = seen
                             .iter()
@@ -3098,6 +3115,8 @@ impl LiveSubSession {
                     "name": track.name,
                     "uri": track.uri,
                     "count": track.count,
+                    "discontinuity_sequence": track.discontinuity_sequence,
+                    "pending_discontinuity": track.pending_discontinuity,
                     "seen": track.seen.iter().cloned().collect::<Vec<_>>(),
                     "segments": segments,
                 })
@@ -3119,7 +3138,7 @@ impl LiveSubSession {
         let mut used = BTreeSet::new();
         for track in &self.tracks {
             let cache = task_dir.join("live-subtitles").join(&track.key);
-            let mut init_cache: HashMap<String, String> = HashMap::new();
+            let mut init_cache: HashMap<String, Arc<str>> = HashMap::new();
             let mut segments = Vec::new();
             for index in 0..track.count {
                 let path = cache.join(format!("{index:08}.vtt"));
@@ -3134,7 +3153,8 @@ impl LiveSubSession {
                             if let Some(cached) = init_cache.get(leaf) {
                                 return Some(cached.clone());
                             }
-                            let loaded = read_subtitle_text(&cache.join(leaf)).ok()?;
+                            let loaded =
+                                Arc::<str>::from(read_subtitle_text(&cache.join(leaf)).ok()?);
                             init_cache.insert(leaf.to_string(), loaded.clone());
                             Some(loaded)
                         });
@@ -3276,20 +3296,27 @@ fn capture_live_subtitle_track(
         _ => return Ok(()),
     };
     let mut keys = HashMap::new();
-    let mut pending_discontinuity = false;
     for segment in playlist.segments {
-        if segment.discontinuity {
-            pending_discontinuity = true;
+        let identity = segment_identity(&segment);
+        if track.seen.contains(&identity) {
+            continue;
+        }
+        let new_epoch = track
+            .discontinuity_sequence
+            .is_some_and(|previous| previous != segment.discontinuity_sequence);
+        if segment.discontinuity
+            && track.discontinuity_sequence != Some(segment.discontinuity_sequence)
+        {
+            track
+                .pending_discontinuity
+                .get_or_insert(segment.media_sequence);
         }
         if segment.gap {
             continue;
         }
-        let identity = segment_identity(&segment);
-        if !track.seen.insert(identity.clone()) {
-            pending_discontinuity = false;
-            continue;
-        }
-        let discontinuity = pending_discontinuity;
+        let at_pending_boundary = track
+            .pending_discontinuity
+            .is_some_and(|boundary| segment.media_sequence >= boundary);
         let init_map_file = match segment.init_map.as_ref() {
             Some(init_map) => match ensure_subtitle_init_map(
                 init_map,
@@ -3301,10 +3328,7 @@ fn capture_live_subtitle_track(
                 &mut track.map_cache,
             ) {
                 Ok(path) => Some(playlist_leaf(&path)),
-                Err(_) => {
-                    track.seen.remove(&identity);
-                    continue;
-                }
+                Err(_) => continue,
             },
             None => None,
         };
@@ -3315,10 +3339,7 @@ fn capture_live_subtitle_track(
             .transpose()
         {
             Ok(key) => key,
-            Err(_) => {
-                track.seen.remove(&identity);
-                continue;
-            }
+            Err(_) => continue,
         };
         let path = cache.join(format!("{:08}.vtt", track.count));
         if download_segment(
@@ -3343,12 +3364,15 @@ fn capture_live_subtitle_track(
             track.segments.truncate(track.count);
             track.segments.push(LiveSubSegmentMeta {
                 init_map_file,
-                discontinuity,
+                discontinuity: at_pending_boundary || new_epoch,
             });
+            track.seen.insert(identity);
             track.count += 1;
-            pending_discontinuity = false;
+            track.discontinuity_sequence = Some(segment.discontinuity_sequence);
+            if at_pending_boundary {
+                track.pending_discontinuity = None;
+            }
         } else {
-            track.seen.remove(&identity);
             let _ = fs::remove_file(path);
         }
     }
@@ -3390,7 +3414,7 @@ fn download_vod_subtitle(
         fs::create_dir_all(&cache).map_err(|error| error.to_string())?;
         let mut keys = HashMap::new();
         let mut maps = HashMap::new();
-        let mut map_texts: HashMap<PathBuf, String> = HashMap::new();
+        let mut map_texts: HashMap<PathBuf, Arc<str>> = HashMap::new();
         let mut segments = Vec::new();
         let mut pending_discontinuity = false;
         for (index, segment) in playlist.segments.iter().enumerate() {
@@ -3409,7 +3433,7 @@ fn download_vod_subtitle(
                     if let Some(cached) = map_texts.get(&init_path) {
                         Some(cached.clone())
                     } else {
-                        let loaded = read_subtitle_text(&init_path)?;
+                        let loaded = Arc::<str>::from(read_subtitle_text(&init_path)?);
                         map_texts.insert(init_path, loaded.clone());
                         Some(loaded)
                     }
@@ -5890,6 +5914,7 @@ mod tests {
             gap: false,
             duration: 1.0,
             discontinuity: false,
+            discontinuity_sequence: 0,
             byterange: None,
             is_part: false,
             is_ad: false,
@@ -5950,6 +5975,7 @@ mod tests {
                 gap: false,
                 duration: 1.0,
                 discontinuity: false,
+                discontinuity_sequence: 0,
                 byterange: None,
                 is_part: false,
                 is_ad: false,
@@ -6009,6 +6035,7 @@ mod tests {
             gap: false,
             duration: 1.0,
             discontinuity: false,
+            discontinuity_sequence: 0,
             byterange: None,
             is_part: false,
             is_ad: false,
@@ -6078,6 +6105,8 @@ mod tests {
                 seen: BTreeSet::new(),
                 count: 2,
                 segments: Vec::new(),
+                discontinuity_sequence: None,
+                pending_discontinuity: None,
                 map_cache: HashMap::new(),
             }],
         };
@@ -6125,6 +6154,8 @@ mod tests {
                 seen: BTreeSet::new(),
                 count: 0,
                 segments: Vec::new(),
+                discontinuity_sequence: None,
+                pending_discontinuity: None,
                 map_cache: HashMap::new(),
             }],
         };
@@ -6192,6 +6223,7 @@ mod tests {
             gap: false,
             duration: 0.5,
             discontinuity: false,
+            discontinuity_sequence: 0,
             byterange: Some((4, 3)),
             is_part: true,
             is_ad: false,
@@ -6735,6 +6767,7 @@ mod tests {
             gap: false,
             duration: 2.0,
             discontinuity: false,
+            discontinuity_sequence: 0,
             byterange: None,
             is_part: false,
             is_ad: false,
@@ -6845,6 +6878,7 @@ mod tests {
             gap: false,
             duration: 2.0,
             discontinuity: false,
+            discontinuity_sequence: 0,
             byterange: None,
             is_part: false,
             is_ad: false,
@@ -6941,6 +6975,7 @@ mod tests {
             gap: false,
             duration: 2.0,
             discontinuity: false,
+            discontinuity_sequence: 0,
             byterange: None,
             is_part: false,
             is_ad: false,
@@ -8126,6 +8161,92 @@ mod tests {
         );
 
         let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn live_subtitle_clock_survives_a_sliding_window_and_session_reload() {
+        let before_wrap = (1u64 << 33) - 90_000;
+        let before = format!(
+            "WEBVTT\nX-TIMESTAMP-MAP=LOCAL:00:00:00.000,MPEGTS:{before_wrap}\n\n00:00:00.000 --> 00:00:01.000\nbefore\n"
+        );
+        for (reload, gap, next_sequence, reset) in [
+            (false, true, 1, true),
+            (true, true, 1, true),
+            (true, true, 0, true),
+            (true, false, 1, true),
+            (true, false, 0, false),
+        ] {
+            let first = format!(
+                "#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:20\n#EXTINF:4,\nbefore.vtt\n{}",
+                if gap {
+                    "#EXT-X-DISCONTINUITY\n#EXT-X-GAP\n#EXTINF:4,\ngap.vtt\n"
+                } else {
+                    ""
+                }
+            );
+            let second = format!(
+                "#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:22\n#EXT-X-DISCONTINUITY-SEQUENCE:{next_sequence}\n#EXTINF:4,\nafter.vtt\n#EXTINF:4,\nlater.vtt\n"
+            );
+            let before = before.clone();
+            let origin = super::super::harness::serve_dynamic(Arc::new(move |path, hit| {
+                let response = match path {
+                    "/live.m3u8" if hit == 1 => &first,
+                    "/live.m3u8" => &second,
+                    "/before.vtt" => &before,
+                    "/after.vtt" => "WEBVTT\nX-TIMESTAMP-MAP=LOCAL:00:00:00.000,MPEGTS:90000\n\n00:00:00.000 --> 00:00:01.000\nafter\n",
+                    "/later.vtt" => "WEBVTT\nX-TIMESTAMP-MAP=LOCAL:00:00:00.000,MPEGTS:450000\n\n00:00:00.000 --> 00:00:01.000\nlater\n",
+                    _ => return None,
+                };
+                Some(response.as_bytes().to_vec())
+            }));
+            let root = std::env::temp_dir().join(format!(
+                "hls-live-sub-clock-{}-{}",
+                std::process::id(),
+                origin.base.rsplit(':').next().unwrap()
+            ));
+            fs::create_dir_all(&root).unwrap();
+            let control = root.join("control");
+            fs::write(&control, "run").unwrap();
+            let track = [Rendition {
+                kind: "SUBTITLES".into(),
+                group_id: "subs".into(),
+                name: "English".into(),
+                language: "en".into(),
+                uri: Some(format!("{}/live.m3u8", origin.base)),
+                default: true,
+                autoselect: true,
+            }];
+            let mut session = LiveSubSession::load(&root, &track);
+            session.capture(&HashMap::new(), "", &root, &control);
+            assert_eq!(session.tracks[0].count, 1);
+            if reload {
+                session = LiveSubSession::load(&root, &track);
+            }
+            session.capture(&HashMap::new(), "", &root, &control);
+            assert_eq!(session.tracks[0].count, 3);
+            assert_eq!(session.tracks[0].segments[1].discontinuity, reset);
+            assert!(!session.tracks[0].segments[2].discontinuity);
+            let published = LiveSubSession::load(&root, &track).publish(&root);
+            let merged = fs::read_to_string(&published[0]).unwrap();
+            assert!(
+                merged.contains("26:30:42.718 --> 26:30:43.718\nbefore"),
+                "{merged}"
+            );
+            let (after, later) = if reset {
+                (
+                    "00:00:01.000 --> 00:00:02.000",
+                    "00:00:05.000 --> 00:00:06.000",
+                )
+            } else {
+                (
+                    "26:30:44.718 --> 26:30:45.718",
+                    "26:30:48.718 --> 26:30:49.718",
+                )
+            };
+            assert!(merged.contains(&format!("{after}\nafter")), "{merged}");
+            assert!(merged.contains(&format!("{later}\nlater")), "{merged}");
+            fs::remove_dir_all(root).unwrap();
+        }
     }
 
     #[test]
