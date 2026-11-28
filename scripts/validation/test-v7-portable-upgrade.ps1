@@ -93,6 +93,12 @@ try {
     & $rustc --edition 2021 $preflightSource -o $preflightExe
     if ($LASTEXITCODE -ne 0) { throw 'Failed to compile installer-preflight.rs' }
 
+    $preflightTestsExe = Join-Path $binDir 'HLSDownloaderPreflightTests.exe'
+    & $rustc --edition 2021 --test $preflightSource -o $preflightTestsExe
+    if ($LASTEXITCODE -ne 0) { throw 'Failed to compile installer-preflight.rs tests' }
+    & $preflightTestsExe --test-threads=1 | Out-Host
+    if ($LASTEXITCODE -ne 0) { throw 'Installer preflight tests failed' }
+
     # Case 1: Clean upgrade ($baseVersion -> $targetVersion) preserves user data and downloads.
     $case1 = Join-Path $work 'case1'
     $target1 = Join-Path $case1 'target'
