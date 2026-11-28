@@ -40,6 +40,42 @@ enum ParsedTimestampMap {
     Valid(TimestampMap),
 }
 
+#[derive(Clone, Copy, Default)]
+struct MpegtsClock {
+    previous: Option<u64>,
+    wraps: u64,
+}
+
+impl MpegtsClock {
+    fn ticks(self) -> Option<u128> {
+        self.previous.map(|ticks| self.unwrap_ticks(ticks))
+    }
+
+    fn unwrap_ticks(self, ticks: u64) -> u128 {
+        u128::from(ticks) + u128::from(self.wraps) * u128::from(MPEGTS_MODULO)
+    }
+
+    fn offset(&mut self, map: ParsedTimestampMap, reset_on_jump: bool) -> f64 {
+        let ParsedTimestampMap::Valid(map) = map else {
+            return 0.0;
+        };
+        let Some(ticks) = map.mpegts else {
+            return -map.local;
+        };
+        if let Some(previous) = self.previous {
+            if crosses_mpegts_wrap(previous, ticks) {
+                self.wraps = self.wraps.saturating_add(1);
+            } else if self.wraps > 0 && crosses_mpegts_wrap(ticks, previous) {
+                self.wraps -= 1;
+            } else if reset_on_jump && previous.saturating_sub(ticks) > MPEGTS_BACKWARD_TOLERANCE {
+                self.wraps = 0;
+            }
+        }
+        self.previous = Some(ticks);
+        self.unwrap_ticks(ticks) as f64 / MPEGTS_CLOCK - map.local
+    }
+}
+
 pub fn merge_webvtt_segments(texts: &[String]) -> String {
     let entries: Vec<WebVttSegment> = texts
         .iter()
@@ -55,48 +91,33 @@ pub fn merge_webvtt_segments(texts: &[String]) -> String {
 pub fn merge_webvtt_entries(segments: &[WebVttSegment]) -> String {
     let mut merged = Vec::new();
     let mut seen = HashSet::new();
-    let mut prev_raw_mpegts: Option<u64> = None;
-    let mut wrap_cycles: u64 = 0;
+    let mut clock = MpegtsClock::default();
+    let mut active_init: Option<(&Arc<str>, f64)> = None;
 
     for segment in segments {
         if segment.discontinuity {
-            prev_raw_mpegts = None;
-            wrap_cycles = 0;
+            clock = MpegtsClock::default();
+            active_init = None;
         }
-        let resolved_map = match parse_timestamp_map(&segment.text) {
-            ParsedTimestampMap::Absent => segment
-                .init_header
-                .as_deref()
-                .map(parse_timestamp_map)
-                .unwrap_or(ParsedTimestampMap::Absent),
-            other => other,
-        };
-        let offset = match resolved_map {
-            ParsedTimestampMap::Absent | ParsedTimestampMap::Invalid => 0.0,
-            ParsedTimestampMap::Valid(map) => {
-                if let Some(ticks) = map.mpegts {
-                    if let Some(prev) = prev_raw_mpegts {
-                        if prev > ticks {
-                            if crosses_mpegts_wrap(prev, ticks) {
-                                wrap_cycles = wrap_cycles.saturating_add(1);
-                            } else if prev - ticks > MPEGTS_BACKWARD_TOLERANCE {
-                                wrap_cycles = 0;
-                            }
-                        } else if wrap_cycles > 0
-                            && ticks > prev
-                            && crosses_mpegts_wrap(ticks, prev)
-                        {
-                            wrap_cycles -= 1;
-                        }
-                    }
-                    prev_raw_mpegts = Some(ticks);
-                    let unwrapped_ticks =
-                        u128::from(ticks) + u128::from(wrap_cycles) * u128::from(MPEGTS_MODULO);
-                    unwrapped_ticks as f64 / MPEGTS_CLOCK - map.local
-                } else {
-                    -map.local
+        let inline_map = parse_timestamp_map(&segment.text);
+        let inline_offset = clock.offset(inline_map, true);
+        let use_init = inline_map == ParsedTimestampMap::Absent;
+        if let Some(header) = &segment.init_header {
+            if active_init.is_none_or(|(active, _)| !Arc::ptr_eq(active, header)) {
+                let mut init_clock = clock;
+                let init_offset = init_clock.offset(parse_timestamp_map(header), false);
+                if use_init && init_clock.ticks() > clock.ticks() {
+                    clock = init_clock;
                 }
+                active_init = Some((header, init_offset));
             }
+        } else {
+            active_init = None;
+        }
+        let offset = if use_init {
+            active_init.map_or(0.0, |(_, offset)| offset)
+        } else {
+            inline_offset
         };
         for cue in parse_cues(&segment.text) {
             let start = (cue.start + offset).max(0.0);
@@ -491,6 +512,41 @@ mod tests {
         );
         assert!(
             merged.contains("00:00:32.000 --> 00:00:34.000\nfrom map B"),
+            "{merged}"
+        );
+    }
+
+    #[test]
+    fn init_map_fallback_preserves_the_unwrapped_clock() {
+        let before_wrap = MPEGTS_MODULO - 90_000;
+        let header =
+            Arc::<str>::from("WEBVTT\nX-TIMESTAMP-MAP=LOCAL:00:00:00.000,MPEGTS:90000\n\n");
+        let merged = merge_webvtt_entries(&[
+            WebVttSegment {
+                text: format!("WEBVTT\nX-TIMESTAMP-MAP=LOCAL:00:00:00.000,MPEGTS:{before_wrap}\n\n"),
+                ..WebVttSegment::default()
+            },
+            WebVttSegment {
+                text: "WEBVTT\nX-TIMESTAMP-MAP=LOCAL:00:00:00.000,MPEGTS:10890000\n\n".into(),
+                init_header: Some(Arc::clone(&header)),
+                discontinuity: false,
+            },
+            WebVttSegment {
+                text: "WEBVTT\n\n00:02:01.000 --> 00:02:02.000\ninit fallback\n".into(),
+                init_header: Some(header),
+                discontinuity: false,
+            },
+            WebVttSegment {
+                text: "WEBVTT\nX-TIMESTAMP-MAP=LOCAL:00:00:00.000,MPEGTS:11070000\n\n00:00:00.000 --> 00:00:01.000\nnext map\n".into(),
+                ..WebVttSegment::default()
+            },
+        ]);
+        assert!(
+            merged.contains("26:32:45.718 --> 26:32:46.718\ninit fallback"),
+            "{merged}"
+        );
+        assert!(
+            merged.contains("26:32:46.718 --> 26:32:47.718\nnext map"),
             "{merged}"
         );
     }
