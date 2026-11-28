@@ -5,7 +5,12 @@ use std::sync::Arc;
 
 const MPEGTS_CLOCK: f64 = 90_000.0;
 const MPEGTS_MODULO: u64 = 1u64 << 33;
-const MPEGTS_WRAP_WINDOW: u64 = 60 * 90_000;
+const MPEGTS_WRAP_BOUNDARY: u64 = MPEGTS_MODULO / 4;
+const MPEGTS_BACKWARD_TOLERANCE: u64 = 60 * 90_000;
+
+fn crosses_mpegts_wrap(previous: u64, next: u64) -> bool {
+    previous >= MPEGTS_MODULO - MPEGTS_WRAP_BOUNDARY && next < MPEGTS_WRAP_BOUNDARY
+}
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct WebVttSegment {
@@ -72,14 +77,14 @@ pub fn merge_webvtt_entries(segments: &[WebVttSegment]) -> String {
                 if let Some(ticks) = map.mpegts {
                     if let Some(prev) = prev_raw_mpegts {
                         if prev > ticks {
-                            if MPEGTS_MODULO - prev + ticks <= MPEGTS_WRAP_WINDOW {
+                            if crosses_mpegts_wrap(prev, ticks) {
                                 wrap_cycles = wrap_cycles.saturating_add(1);
-                            } else if prev - ticks > MPEGTS_WRAP_WINDOW {
+                            } else if prev - ticks > MPEGTS_BACKWARD_TOLERANCE {
                                 wrap_cycles = 0;
                             }
                         } else if wrap_cycles > 0
                             && ticks > prev
-                            && MPEGTS_MODULO - ticks + prev <= MPEGTS_WRAP_WINDOW
+                            && crosses_mpegts_wrap(ticks, prev)
                         {
                             wrap_cycles -= 1;
                         }
@@ -486,6 +491,20 @@ mod tests {
         );
         assert!(
             merged.contains("00:00:32.000 --> 00:00:34.000\nfrom map B"),
+            "{merged}"
+        );
+    }
+
+    #[test]
+    fn merge_unwraps_mpegts_across_a_long_gap() {
+        let before_wrap = MPEGTS_MODULO - 5 * 90_000;
+        let after_wrap = 125 * 90_000;
+        let merged = merge_webvtt_segments(&[
+            format!("WEBVTT\nX-TIMESTAMP-MAP=LOCAL:00:00:00.000,MPEGTS:{before_wrap}\n\n00:00:00.000 --> 00:00:01.000\nbefore the gap\n"),
+            format!("WEBVTT\nX-TIMESTAMP-MAP=LOCAL:00:00:00.000,MPEGTS:{after_wrap}\n\n00:00:00.000 --> 00:00:01.000\nafter the gap\n"),
+        ]);
+        assert!(
+            merged.contains("26:32:48.718 --> 26:32:49.718\nafter the gap"),
             "{merged}"
         );
     }
