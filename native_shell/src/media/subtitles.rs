@@ -109,7 +109,7 @@ pub fn merge_webvtt_entries(segments: &[WebVttSegment]) -> String {
             ),
             inline => ResolvedTimestampMap::resolve(inline, anchor),
         };
-        anchor = anchor.max(map.ticks);
+        anchor = map.ticks.or(anchor);
         for cue in parse_cues(&segment.text) {
             let start = (cue.start + map.offset).max(0.0);
             let end = (cue.end + map.offset).max(start);
@@ -587,6 +587,24 @@ mod tests {
                 "{merged}"
             );
         }
+    }
+
+    #[test]
+    fn earlier_maps_do_not_trigger_a_false_rollover_against_a_stale_anchor() {
+        let segment = |ticks: u64, cue| {
+            format!(
+                "WEBVTT\nX-TIMESTAMP-MAP=LOCAL:00:00:00.000,MPEGTS:{ticks}\n\n00:00:00.000 --> 00:00:01.000\n{cue}\n"
+            )
+        };
+        let merged = merge_webvtt_segments(&[
+            segment(7_000_000_000, "first reference"),
+            segment(4_000_000_000, "earlier reference"),
+            segment(1_000_000_000, "oldest reference"),
+        ]);
+        assert!(
+            merged.contains("03:05:11.111 --> 03:05:12.111\noldest reference"),
+            "{merged}"
+        );
     }
 
     #[test]
