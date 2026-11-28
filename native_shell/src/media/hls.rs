@@ -3305,7 +3305,9 @@ fn capture_live_subtitle_track(
             .discontinuity_sequence
             .is_some_and(|previous| previous != segment.discontinuity_sequence);
         if segment.discontinuity
-            && track.discontinuity_sequence != Some(segment.discontinuity_sequence)
+            && track
+                .discontinuity_sequence
+                .is_none_or(|previous| segment.discontinuity_sequence > previous)
         {
             track
                 .pending_discontinuity
@@ -8247,6 +8249,60 @@ mod tests {
             assert!(merged.contains(&format!("{later}\nlater")), "{merged}");
             fs::remove_dir_all(root).unwrap();
         }
+    }
+
+    #[test]
+    fn live_subtitle_old_gaps_do_not_rearm_consumed_discontinuities() {
+        let origin = super::super::harness::serve_dynamic(Arc::new(|path, hit| {
+            let response = match path {
+                "/live.m3u8" if hit == 1 => concat!(
+                    "#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:20\n",
+                    "#EXT-X-DISCONTINUITY\n#EXT-X-GAP\n#EXTINF:4,\ngap.vtt\n",
+                    "#EXT-X-DISCONTINUITY\n#EXTINF:4,\nbefore.vtt\n",
+                ),
+                "/live.m3u8" => concat!(
+                    "#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:20\n",
+                    "#EXT-X-DISCONTINUITY\n#EXT-X-GAP\n#EXTINF:4,\ngap.vtt\n",
+                    "#EXT-X-DISCONTINUITY\n#EXTINF:4,\nbefore.vtt\n",
+                    "#EXTINF:4,\nafter.vtt\n",
+                ),
+                "/before.vtt" => "WEBVTT\nX-TIMESTAMP-MAP=LOCAL:00:00:00.000,MPEGTS:8589844592\n\n00:00:00.000 --> 00:00:01.000\nbefore\n",
+                "/after.vtt" => "WEBVTT\nX-TIMESTAMP-MAP=LOCAL:00:00:00.000,MPEGTS:90000\n\n00:00:00.000 --> 00:00:01.000\nafter\n",
+                _ => return None,
+            };
+            Some(response.as_bytes().to_vec())
+        }));
+        let root = std::env::temp_dir().join(format!(
+            "hls-live-sub-old-gap-{}-{}",
+            std::process::id(),
+            origin.base.rsplit(':').next().unwrap()
+        ));
+        fs::create_dir_all(&root).unwrap();
+        let control = root.join("control");
+        fs::write(&control, "run").unwrap();
+        let tracks = [Rendition {
+            kind: "SUBTITLES".into(),
+            group_id: "subs".into(),
+            name: "English".into(),
+            language: "en".into(),
+            uri: Some(format!("{}/live.m3u8", origin.base)),
+            default: true,
+            autoselect: true,
+        }];
+        let mut session = LiveSubSession::load(&root, &tracks);
+        session.capture(&HashMap::new(), "", &root, &control);
+        assert_eq!(session.tracks[0].discontinuity_sequence, Some(2));
+        let mut session = LiveSubSession::load(&root, &tracks);
+        session.capture(&HashMap::new(), "", &root, &control);
+        assert_eq!(session.tracks[0].count, 2);
+        assert!(!session.tracks[0].segments[1].discontinuity);
+        let published = session.publish(&root);
+        let merged = fs::read_to_string(&published[0]).unwrap();
+        assert!(
+            merged.contains("26:30:44.718 --> 26:30:45.718\nafter"),
+            "{merged}"
+        );
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
