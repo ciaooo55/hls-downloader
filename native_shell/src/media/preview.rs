@@ -315,12 +315,6 @@ fn load_ready_state_from_disk(root: &Path) -> ReadyTaskState {
     }
 }
 
-struct EvictedReadyTask {
-    root: PathBuf,
-    segments: HashMap<String, u64>,
-    flush_lock: Arc<Mutex<()>>,
-}
-
 pub(crate) fn flush_ready(root: &Path) -> Result<(), String> {
     let flush_lock = {
         let map = ready_segments()
@@ -449,52 +443,41 @@ fn flush_ready_index(marker_dir: &Path, segments: &HashMap<String, u64>) -> std:
     super::hls::replace_file_atomic(&temporary, &marker_dir.join(READY_INDEX_FILE))
 }
 
-fn take_evicted_ready_segments(
-    map: &mut HashMap<PathBuf, ReadyTaskState>,
-) -> Vec<EvictedReadyTask> {
-    if map.len() < READY_MAX_ENTRIES {
-        return Vec::new();
-    }
-    let mut evicted_dirty = Vec::new();
-    while map.len() >= READY_MAX_ENTRIES {
-        let Some(oldest) = map
-            .iter()
-            .min_by_key(|(_, entry)| entry.checked)
-            .map(|(path, _)| path.clone())
-        else {
-            break;
-        };
-        if let Some(evicted) = map.remove(&oldest) {
-            if evicted.generation != evicted.flushed_generation && evicted.marker_dir_created {
-                evicted_dirty.push(EvictedReadyTask {
-                    root: oldest,
-                    segments: evicted.segments,
-                    flush_lock: evicted.flush_lock,
-                });
-            }
+fn insert_ready_state<'a>(
+    map: &'a mut HashMap<PathBuf, ReadyTaskState>,
+    root: &Path,
+    loaded: ReadyTaskState,
+) -> &'a mut ReadyTaskState {
+    if !map.contains_key(root) {
+        while map.len() >= READY_MAX_ENTRIES {
+            // The limit is soft when all entries have mutations awaiting persistence.
+            let Some(oldest) = map
+                .iter()
+                .filter(|(_, entry)| entry.generation == entry.flushed_generation)
+                .min_by_key(|(_, entry)| entry.checked)
+                .map(|(path, _)| path.clone())
+            else {
+                break;
+            };
+            map.remove(&oldest);
         }
     }
-    evicted_dirty
+    map.entry(root.to_path_buf()).or_insert(loaded)
 }
 
-fn flush_evicted_ready_tasks(evicted: Vec<EvictedReadyTask>) {
-    for item in evicted {
-        let _flush_guard = item
-            .flush_lock
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        let superseded = ready_segments()
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .contains_key(&item.root);
-        if superseded {
-            continue;
-        }
-        let marker_dir = item.root.join(READY_DIR);
-        if marker_dir.is_dir() {
-            let _ = flush_ready_index(&marker_dir, &item.segments);
-        }
+fn with_ready_state<T>(root: &Path, update: impl FnOnce(&mut ReadyTaskState) -> T) -> T {
+    let mut map = ready_segments()
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    if let Some(entry) = map.get_mut(root) {
+        return update(entry);
     }
+    drop(map);
+    let loaded = load_ready_state_from_disk(root);
+    let mut map = ready_segments()
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    update(insert_ready_state(&mut map, root, loaded))
 }
 
 pub(crate) fn mark_ready(root: &Path, file: &Path) -> Result<(), String> {
@@ -503,43 +486,19 @@ pub(crate) fn mark_ready(root: &Path, file: &Path) -> Result<(), String> {
     if size == 0 {
         return Err("播放分片为空".into());
     }
-    let loaded = {
-        let map = ready_segments()
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        if map.contains_key(root) {
-            None
-        } else {
-            drop(map);
-            Some(load_ready_state_from_disk(root))
-        }
-    };
-    let (evicted, flush_lock) = {
-        let mut map = ready_segments()
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        let evicted = take_evicted_ready_segments(&mut map);
-        let now = Instant::now();
-        let entry = match map.entry(root.to_path_buf()) {
-            std::collections::hash_map::Entry::Occupied(occupied) => occupied.into_mut(),
-            std::collections::hash_map::Entry::Vacant(vacant) => {
-                vacant.insert(loaded.unwrap_or_else(|| load_ready_state_from_disk(root)))
-            }
-        };
+    let flush_lock = with_ready_state(root, |entry| {
         let needs_create_dir = !entry.marker_dir_created;
         entry.clear_checkpoint_slot(&relative);
         entry.segments.insert(relative, size);
         entry.generation = entry.generation.wrapping_add(1);
         entry.dirty_ops = entry.dirty_ops.saturating_add(1);
-        entry.checked = now;
+        entry.checked = Instant::now();
         let should_flush = needs_create_dir
             || entry.segments.len() <= 2
             || entry.dirty_ops >= READY_FLUSH_BATCH
             || entry.last_flush.elapsed() >= READY_FLUSH_INTERVAL;
-        let flush_lock = should_flush.then(|| Arc::clone(&entry.flush_lock));
-        (evicted, flush_lock)
-    };
-    flush_evicted_ready_tasks(evicted);
+        should_flush.then(|| Arc::clone(&entry.flush_lock))
+    });
     if let Some(flush_lock) = flush_lock {
         flush_ready_locked(root, flush_lock, true)?;
     }
@@ -556,39 +515,15 @@ pub(crate) fn reset_ready(root: &Path, file: &Path) -> Result<(), String> {
             .remove(root);
         return Ok(());
     }
-    let loaded = {
-        let map = ready_segments()
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        if map.contains_key(root) {
-            None
-        } else {
-            drop(map);
-            Some(load_ready_state_from_disk(root))
-        }
-    };
-    let evicted = {
-        let mut map = ready_segments()
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        let evicted = take_evicted_ready_segments(&mut map);
-        let now = Instant::now();
-        let entry = match map.entry(root.to_path_buf()) {
-            std::collections::hash_map::Entry::Occupied(occupied) => occupied.into_mut(),
-            std::collections::hash_map::Entry::Vacant(vacant) => {
-                vacant.insert(loaded.unwrap_or_else(|| load_ready_state_from_disk(root)))
-            }
-        };
-        entry.checked = now;
+    with_ready_state(root, |entry| {
+        entry.checked = Instant::now();
         let removed_segment = entry.segments.remove(&relative).is_some();
         entry.clear_checkpoint_slot(&relative);
         if removed_segment {
             entry.generation = entry.generation.wrapping_add(1);
             entry.dirty_ops = entry.dirty_ops.saturating_add(1);
         }
-        evicted
-    };
-    flush_evicted_ready_tasks(evicted);
+    });
     match fs::remove_file(marker_dir.join(relative)) {
         Ok(()) => Ok(()),
         Err(error)
@@ -607,13 +542,13 @@ pub(crate) fn is_ready(root: &Path, relative: &str) -> bool {
     let Some(relative) = valid_relative_str(relative) else {
         return false;
     };
-    let (expected, evicted) = {
+    let expected = {
         let mut map = ready_segments()
             .lock()
             .unwrap_or_else(|error| error.into_inner());
         if let Some(entry) = map.get_mut(root) {
             entry.checked = Instant::now();
-            (entry.expected_size(&relative), Vec::new())
+            entry.expected_size(&relative)
         } else {
             drop(map);
             if !root.is_dir() {
@@ -623,14 +558,11 @@ pub(crate) fn is_ready(root: &Path, relative: &str) -> bool {
             let mut map = ready_segments()
                 .lock()
                 .unwrap_or_else(|error| error.into_inner());
-            let evicted = take_evicted_ready_segments(&mut map);
-            let now = Instant::now();
-            let entry = map.entry(root.to_path_buf()).or_insert(loaded);
-            entry.checked = now;
-            (entry.expected_size(&relative), evicted)
+            let entry = insert_ready_state(&mut map, root, loaded);
+            entry.checked = Instant::now();
+            entry.expected_size(&relative)
         }
     };
-    flush_evicted_ready_tasks(evicted);
     expected.is_some_and(|size| {
         size > 0
             && fs::metadata(root.join(relative))
@@ -907,6 +839,62 @@ mod tests {
         assert!(is_ready(&root, "legacy/old.ts"));
 
         forget_byte_priority(&root);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn full_ready_cache_keeps_pending_marks_and_only_evicts_on_new_roots() {
+        let root = temp_root("full-ready-cache");
+        let pending_root = root.join("pending");
+        let oldest_clean_root = root.join("oldest-clean");
+        let mut map = HashMap::new();
+        let pending = insert_ready_state(
+            &mut map,
+            &pending_root,
+            load_ready_state_from_disk(&pending_root),
+        );
+        pending.segments.insert("segment.ts".into(), 4);
+        pending.generation += 1;
+        let now = Instant::now();
+        pending.checked = now - Duration::from_secs(2);
+        insert_ready_state(
+            &mut map,
+            &oldest_clean_root,
+            load_ready_state_from_disk(&oldest_clean_root),
+        )
+        .checked = now - Duration::from_secs(1);
+        for index in 2..READY_MAX_ENTRIES {
+            let filler = root.join(index.to_string());
+            insert_ready_state(&mut map, &filler, load_ready_state_from_disk(&filler));
+        }
+
+        // A concurrent cold load can return after another caller populated the same root.
+        let entry = insert_ready_state(
+            &mut map,
+            &pending_root,
+            load_ready_state_from_disk(&pending_root),
+        );
+        assert_eq!(entry.expected_size("segment.ts"), Some(4));
+        assert_eq!(map.len(), READY_MAX_ENTRIES);
+        assert!(map.contains_key(&oldest_clean_root));
+
+        let new_root = root.join("new");
+        insert_ready_state(&mut map, &new_root, load_ready_state_from_disk(&new_root));
+        assert_eq!(map.len(), READY_MAX_ENTRIES);
+        assert!(!map.contains_key(&oldest_clean_root));
+        assert_eq!(map[&pending_root].expected_size("segment.ts"), Some(4));
+
+        for entry in map.values_mut() {
+            entry.generation = 1;
+        }
+        let overflow_root = root.join("overflow");
+        insert_ready_state(
+            &mut map,
+            &overflow_root,
+            load_ready_state_from_disk(&overflow_root),
+        );
+        assert_eq!(map.len(), READY_MAX_ENTRIES + 1);
+        assert_eq!(map[&pending_root].expected_size("segment.ts"), Some(4));
         fs::remove_dir_all(root).unwrap();
     }
 
