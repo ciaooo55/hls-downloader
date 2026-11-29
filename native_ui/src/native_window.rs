@@ -1,5 +1,60 @@
 use slint::Window;
 
+#[cfg(windows)]
+use slint::winit_030::{winit, CustomApplicationHandler, EventResult};
+
+#[cfg(windows)]
+pub(crate) struct FullscreenDpiHandler;
+
+#[cfg(windows)]
+impl CustomApplicationHandler for FullscreenDpiHandler {
+    fn window_event(
+        &mut self,
+        _event_loop: &winit::event_loop::ActiveEventLoop,
+        _window_id: winit::window::WindowId,
+        native: Option<&winit::window::Window>,
+        window: Option<&Window>,
+        event: &winit::event::WindowEvent,
+    ) -> EventResult {
+        if let (
+            Some(native),
+            Some(window),
+            winit::event::WindowEvent::ScaleFactorChanged { scale_factor, .. },
+        ) = (native, window, event)
+        {
+            if native.fullscreen().is_some() && std::env::var("SLINT_SCALE_FACTOR").is_err() {
+                let size = native.inner_size();
+                if size.width != 0 && size.height != 0 {
+                    if let Err(error) = sync_fullscreen_dpi(
+                        window,
+                        *scale_factor as f32,
+                        slint::PhysicalSize::new(size.width, size.height),
+                    ) {
+                        eprintln!("fullscreen DPI resize failed: {error}");
+                    }
+                }
+            }
+        }
+        EventResult::Propagate
+    }
+}
+
+#[cfg(windows)]
+fn sync_fullscreen_dpi(
+    window: &Window,
+    scale_factor: f32,
+    physical_size: slint::PhysicalSize,
+) -> Result<(), slint::PlatformError> {
+    use slint::platform::WindowEvent;
+
+    // Winit keeps the fullscreen client size in physical pixels and may not emit Resized.
+    window.try_dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor })?;
+    window.try_dispatch_event(WindowEvent::Resized {
+        size: physical_size.to_logical(scale_factor),
+    })?;
+    Ok(())
+}
+
 pub fn apply_theme<C: slint::ComponentHandle>(component: &C, dark: bool)
 where
     for<'a> crate::Tokens<'a>: slint::Global<'a, C>,
@@ -1679,6 +1734,37 @@ mod tests {
         let fullscreen_style = windowed_style & !WS_OVERLAPPEDWINDOW;
         assert!(super::has_workbench_window_frame(windowed_style));
         assert!(!super::has_workbench_window_frame(fullscreen_style));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn fullscreen_dpi_change_keeps_viewport_matched_to_the_physical_buffer() {
+        use slint::ComponentHandle;
+
+        crate::offscreen::OffscreenPlatform::init_test();
+        let workbench = crate::WorkbenchWindow::new().unwrap();
+        workbench.show().unwrap();
+        let window = workbench.window();
+        window.set_fullscreen(true);
+        let pixels = slint::PhysicalSize::new(1600, 1200);
+
+        for (scale, logical_size) in [
+            (1.0, (1600.0, 1200.0)),
+            (1.25, (1280.0, 960.0)),
+            (1.0, (1600.0, 1200.0)),
+        ] {
+            super::sync_fullscreen_dpi(window, scale, pixels).unwrap();
+            slint::platform::update_timers_and_animations();
+            assert_eq!(window.scale_factor(), scale);
+            assert_eq!(
+                (
+                    workbench.get_viewport_width(),
+                    workbench.get_viewport_height()
+                ),
+                logical_size
+            );
+        }
+        workbench.hide().unwrap();
     }
 
     #[test]
