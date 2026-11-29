@@ -27,7 +27,7 @@
       "成品长度和哈希正确，组件版本可追溯"
     ],
     "download_item_creation": "按入口记录原始创建事件，不再要求所有入口严格零创建；清除历史不算从未创建",
-    "response_preservation": "已发出的普通文件及音视频文件请求由浏览器保全原响应，完成后导入；点击前接管的明确链接仍由 Core 下载"
+    "response_preservation": "明确链接可在浏览器发出请求前交给 Core。对于浏览器已开始的普通文件或音视频下载，可重放的 HTTP(S) GET 在符合接管设置且所需 Cookie 可按站点授权移交时，也可由 Core 接管。POST、Blob/data、一次性请求或所需 Cookie 无法移交时，由浏览器保全原响应，符合导入条件的下载在完成后以本地文件移交。"
   },
   "release_exclusions": [
     {
