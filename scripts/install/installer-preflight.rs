@@ -969,14 +969,21 @@ mod windows {
                 Err(error) => return Err(error.to_string()),
             };
             for entry in entries {
-                let path = match entry {
-                    Ok(entry) => entry.path(),
+                let entry = match entry {
+                    Ok(entry) => entry,
                     Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
                     Err(error) => return Err(error.to_string()),
                 };
+                let path = entry.path();
                 if path.extension().is_some_and(|extension| {
                     extension.eq_ignore_ascii_case("exe") || extension.eq_ignore_ascii_case("dll")
                 }) {
+                    match entry.file_type() {
+                        Ok(file_type) if file_type.is_dir() => continue,
+                        Ok(_) => {}
+                        Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                        Err(error) => return Err(error.to_string()),
+                    }
                     match OpenOptions::new().read(true).share_mode(0).open(&path) {
                         Ok(_) => {}
                         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
@@ -1241,6 +1248,41 @@ mod tests {
         }
 
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn executable_named_directories_do_not_mask_real_dll_locks() {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        let root = std::env::temp_dir().join(format!(
+            "hls-preflight-dll-dir-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos())
+        ));
+        let resources = root.join("app/resources");
+        std::fs::create_dir_all(resources.join("empty.dll")).unwrap();
+        std::fs::create_dir(root.join("fake.exe")).unwrap();
+        assert!(windows::files_unlocked(&root).is_ok());
+
+        let dll = resources.join("locked.dll");
+        std::fs::write(&dll, b"stub").unwrap();
+        let lock = OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(&dll)
+            .unwrap();
+        let err = windows::files_unlocked(&root).unwrap_err();
+        assert!(
+            err.contains("程序文件仍被占用") && err.contains("locked.dll"),
+            "err={err}"
+        );
+        drop(lock);
+        assert!(windows::files_unlocked(&root).is_ok());
+
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
