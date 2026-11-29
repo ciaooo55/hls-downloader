@@ -46,9 +46,14 @@ fn open_workbench() -> Result<(), String> {
     Err("HLSDownloader.exe was not found next to the installed Core".to_string())
 }
 
-fn format_tray_tooltip(active_count: usize, total_speed_bps: u64) -> String {
+fn format_tray_tooltip(active_count: usize, total_speed_bps: u64, speed_limited: bool) -> String {
+    let limit = if speed_limited {
+        "限速开启"
+    } else {
+        "限速关闭"
+    };
     if active_count == 0 {
-        return "HLS Downloader · 待机".to_string();
+        return format!("HLS Downloader · 待机 · {limit}");
     }
     let speed = if total_speed_bps >= 1024 * 1024 * 1024 {
         format!(
@@ -62,7 +67,7 @@ fn format_tray_tooltip(active_count: usize, total_speed_bps: u64) -> String {
     } else {
         format!("{total_speed_bps} B/s")
     };
-    format!("HLS Downloader · {active_count} 下载中 · {speed}")
+    format!("HLS Downloader · {active_count} 下载中 · {speed} · {limit}")
 }
 
 fn current_tray_snapshot_with_active(
@@ -70,12 +75,12 @@ fn current_tray_snapshot_with_active(
 ) -> Option<(usize, String, hls_native_shell::TrayMenuState)> {
     let settings = server.coordinator().settings().ok()?;
     let (active_count, total_speed_bps) = server.coordinator().transfer_summary().ok()?;
-    let tooltip = format_tray_tooltip(active_count, total_speed_bps);
     let state = hls_native_shell::TrayMenuState {
         speed_limited: settings.speed_limit_enabled && settings.speed_limit_kib > 0,
         takeover_enabled: settings.takeover_enabled,
         clipboard_watch: settings.clipboard_watch,
     };
+    let tooltip = format_tray_tooltip(active_count, total_speed_bps, state.speed_limited);
     Some((active_count, tooltip, state))
 }
 
@@ -568,19 +573,24 @@ mod tests {
 
     #[test]
     fn tray_tooltip_formats_idle_and_active_transfer_rates() {
-        assert_eq!(super::format_tray_tooltip(0, 0), "HLS Downloader · 待机");
         assert_eq!(
-            super::format_tray_tooltip(1, 512),
-            "HLS Downloader · 1 下载中 · 512 B/s"
+            super::format_tray_tooltip(0, 0, false),
+            "HLS Downloader · 待机 · 限速关闭"
         );
         assert_eq!(
-            super::format_tray_tooltip(2, 500 * 1024),
-            "HLS Downloader · 2 下载中 · 500 KB/s"
+            super::format_tray_tooltip(1, 512, true),
+            "HLS Downloader · 1 下载中 · 512 B/s · 限速开启"
         );
         assert_eq!(
-            super::format_tray_tooltip(3, 5 * 1024 * 1024 + 512 * 1024),
-            "HLS Downloader · 3 下载中 · 5.5 MB/s"
+            super::format_tray_tooltip(2, 500 * 1024, false),
+            "HLS Downloader · 2 下载中 · 500 KB/s · 限速关闭"
         );
+        assert_eq!(
+            super::format_tray_tooltip(3, 5 * 1024 * 1024 + 512 * 1024, false),
+            "HLS Downloader · 3 下载中 · 5.5 MB/s · 限速关闭"
+        );
+        let max_tip = super::format_tray_tooltip(usize::MAX, u64::MAX, true);
+        assert!(max_tip.encode_utf16().count() < 128);
     }
 
     #[test]
@@ -603,6 +613,10 @@ mod tests {
                 .unwrap()
                 .1
                 .speed_limited
+        );
+        assert_eq!(
+            super::current_tray_snapshot(&server).unwrap().0,
+            "HLS Downloader · 待机 · 限速开启"
         );
 
         // User configures 768 KiB/s -> tray toggle off disables without zeroing 768.
