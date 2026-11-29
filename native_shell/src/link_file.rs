@@ -11,7 +11,7 @@ const MAX_TORRENT_FILE_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_LINK_URLS: usize = 100;
 const MAX_TEXT_URLS: usize = 1_000;
 const UNSUPPORTED_MEDIA_IMPORT: &str =
-    "无法将本地音视频文件导入为下载任务，请拖入链接文件、种子（.torrent）或下载清单";
+    "无法将此本地媒体文件导入为下载任务，请拖入链接文件、种子（.torrent）或下载清单";
 
 /// If `source` is a local file (or `file://` URL), expand it into download URLs.
 /// Remote http(s)/ftp/sftp/magnet strings return `Ok(None)` so the caller keeps them as-is.
