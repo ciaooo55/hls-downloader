@@ -1123,6 +1123,124 @@ pub(crate) fn format_geometry_properties(geometry: SavedWindowGeometry) -> Strin
     out
 }
 
+#[cfg(windows)]
+fn install_dpi_work_area_guard(handle: i64) {
+    use windows_sys::Win32::UI::Shell::SetWindowSubclass;
+    // SAFETY: `handle` is the live workbench HWND on the Slint UI thread.
+    unsafe {
+        SetWindowSubclass(handle as _, Some(dpi_work_area_subclass), 0, 0);
+    }
+}
+
+#[cfg(windows)]
+unsafe extern "system" fn dpi_work_area_subclass(
+    hwnd: windows_sys::Win32::Foundation::HWND,
+    message: u32,
+    wparam: usize,
+    lparam: isize,
+    id: usize,
+    pending: usize,
+) -> isize {
+    use windows_sys::Win32::UI::{
+        Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass},
+        WindowsAndMessaging::{
+            GetWindowLongW, IsIconic, IsWindowVisible, IsZoomed, PostMessageW, GWL_STYLE,
+            SIZE_RESTORED, WM_APP, WM_DPICHANGED, WM_NCDESTROY, WM_SHOWWINDOW, WM_SIZE,
+        },
+    };
+    const WM_FIT_DPI_WORK_AREA: u32 = WM_APP + 1;
+
+    // SAFETY: comctl32 calls this on the HWND's owning thread with the registered subclass ID.
+    // Original messages are forwarded unchanged; the private message carries no pointers.
+    unsafe {
+        match message {
+            WM_DPICHANGED => {
+                SetWindowSubclass(hwnd, Some(dpi_work_area_subclass), id, 1);
+                // Apply after Winit's DPI resize and any synchronous Win32 placement messages.
+                PostMessageW(hwnd, WM_FIT_DPI_WORK_AREA, 0, 0);
+            }
+            WM_SIZE if pending != 0 && wparam == SIZE_RESTORED as usize => {
+                PostMessageW(hwnd, WM_FIT_DPI_WORK_AREA, 0, 0);
+            }
+            WM_SHOWWINDOW if pending != 0 && wparam != 0 => {
+                PostMessageW(hwnd, WM_FIT_DPI_WORK_AREA, 0, 0);
+            }
+            WM_FIT_DPI_WORK_AREA => {
+                if pending != 0
+                    && IsIconic(hwnd) == 0
+                    && IsZoomed(hwnd) == 0
+                    && IsWindowVisible(hwnd) != 0
+                    && has_workbench_window_frame(GetWindowLongW(hwnd, GWL_STYLE) as u32)
+                {
+                    SetWindowSubclass(hwnd, Some(dpi_work_area_subclass), id, 0);
+                    fit_restored_window_to_work_area(hwnd);
+                }
+                return 0;
+            }
+            WM_NCDESTROY => {
+                RemoveWindowSubclass(hwnd, Some(dpi_work_area_subclass), id);
+            }
+            _ => {}
+        }
+        DefSubclassProc(hwnd, message, wparam, lparam)
+    }
+}
+
+#[cfg(windows)]
+fn has_workbench_window_frame(style: u32) -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::WS_OVERLAPPEDWINDOW;
+    // Winit strips these styles in fullscreen, including borderless mode where IsZoomed is false.
+    style & WS_OVERLAPPEDWINDOW != 0
+}
+
+#[cfg(windows)]
+fn fit_restored_window_to_work_area(hwnd: windows_sys::Win32::Foundation::HWND) {
+    use windows_sys::Win32::{
+        Foundation::RECT,
+        Graphics::Gdi::{
+            GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+        },
+        UI::WindowsAndMessaging::{GetWindowRect, SetWindowPos, SWP_NOACTIVATE, SWP_NOZORDER},
+    };
+
+    // SAFETY: the subclass received this live workbench HWND; the Win32 queries write to
+    // zero-initialized stack structs with the expected layout and the monitor info size is set.
+    let (rect, work) = unsafe {
+        let mut rect: RECT = std::mem::zeroed();
+        let mut info: MONITORINFO = std::mem::zeroed();
+        info.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+        let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+        if monitor.is_null()
+            || GetMonitorInfoW(monitor, &mut info) == 0
+            || GetWindowRect(hwnd, &mut rect) == 0
+        {
+            return;
+        }
+        (rect, info.rcWork)
+    };
+    let origin = (rect.left, rect.top);
+    let size = (
+        (rect.right - rect.left) as u32,
+        (rect.bottom - rect.top) as u32,
+    );
+    let (position, fitted_size) =
+        clamp_window_to_work_area((work.left, work.top, work.right, work.bottom), origin, size);
+    if (position, fitted_size) != (origin, size) {
+        // SAFETY: the HWND is still live on this UI thread; SWP_NOZORDER ignores the null HWND.
+        unsafe {
+            SetWindowPos(
+                hwnd,
+                std::ptr::null_mut(),
+                position.0,
+                position.1,
+                fitted_size.0 as i32,
+                fitted_size.1 as i32,
+                SWP_NOZORDER | SWP_NOACTIVATE,
+            );
+        }
+    }
+}
+
 pub fn restore_geometry(window: &Window) {
     let text = std::fs::read_to_string(ui_directory().join("window-geometry.properties"))
         .unwrap_or_default();
@@ -1131,6 +1249,7 @@ pub fn restore_geometry(window: &Window) {
     let mut height = saved.height;
     #[cfg(windows)]
     if let Some(handle) = hwnd(window) {
+        install_dpi_work_area_guard(handle);
         if let Some((left, top, right, bottom)) = work_area(Some(handle)) {
             let scale = window.scale_factor();
             let scale = if scale.is_finite() && scale > 0.0 {
@@ -1530,6 +1649,36 @@ mod tests {
             clamp_window_to_work_area(work, (-32_000, -32_000), (520, 400)),
             ((-32_000, -32_000), (520, 400))
         );
+    }
+
+    #[test]
+    fn dpi_scaled_workbench_fits_the_monitor_work_area() {
+        let work = (0, 0, 1920, 1040);
+        let origin = (630, 255);
+        assert_eq!(
+            clamp_window_to_work_area(work, origin, (1240, 760)),
+            (origin, (1240, 760))
+        );
+        assert_eq!(
+            clamp_window_to_work_area(work, origin, (1550, 950)),
+            ((370, 90), (1550, 950))
+        );
+        assert_eq!(
+            clamp_window_to_work_area((-1280, 40, 0, 1024), (-1240, 60), (1550, 950)),
+            ((-1280, 60), (1280, 950))
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn dpi_fit_skips_the_borderless_fullscreen_workbench() {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            WS_CLIPSIBLINGS, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
+        };
+        let windowed_style = WS_OVERLAPPEDWINDOW | WS_VISIBLE | WS_CLIPSIBLINGS;
+        let fullscreen_style = windowed_style & !WS_OVERLAPPEDWINDOW;
+        assert!(super::has_workbench_window_frame(windowed_style));
+        assert!(!super::has_workbench_window_frame(fullscreen_style));
     }
 
     #[test]
