@@ -16,6 +16,10 @@
     "blocked": "缺少真实实现或发布级验证"
   },
   "release_ready": false,
+  "browser_hover_download_support": {
+    "youtube_sabr_vod": "仅通过 SABR 播放、无可用清单或媒体直链的 YouTube 点播暂不支持下载；悬停主播放器（含嵌入播放）时浮条仅提示「该视频未提供可下载媒体源」，不提供下载按钮。",
+    "youtube_manifest": "能够识别可用 HLS/DASH 清单的 YouTube 视频（如部分直播）仍可通过浮条下载。"
+  },
   "browser_takeover_acceptance": {
     "decision_date": "2026-10-29",
     "authority": "用户确认：可靠性交接为必过门槛，零创建按入口记录",

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
-import { HOVER_DISMISS_DELAY_MS, clampOverlayPosition, mediaElementAtPoint, mediaOverlayAncestors, overlayActionFallback, overlayQualityOptions, overlayResourceDetails, overlaySendKey, safeResourceLocation, shouldKeepHoverOpen, shouldShowMediaOverlay, visibleMediaRect } from './mediaOverlay'
+import { HOVER_DISMISS_DELAY_MS, clampOverlayPosition, mediaElementAtPoint, mediaOverlayAncestors, mediaOverlayMode, overlayActionFallback, overlayQualityOptions, overlayResourceDetails, overlaySendKey, safeResourceLocation, shouldKeepHoverOpen, shouldShowMediaOverlay, visibleMediaRect } from './mediaOverlay'
 
 describe('media overlay visibility', () => {
   it('stays absent before playback', () => {
@@ -12,6 +12,46 @@ describe('media overlay visibility', () => {
   it('waits for a confirmed source instead of showing speculative controls', () => {
     expect(shouldShowMediaOverlay({ hasPlayback: true, hasActiveVideo: true, resourceCount: 0 })).toBe(false)
     expect(shouldShowMediaOverlay({ hasPlayback: true, hasActiveVideo: true, resourceCount: 1 })).toBe(true)
+  })
+})
+
+describe('YouTube hover without a downloadable source', () => {
+  const playback = { hasPlayback: true, hasActiveVideo: true, resourceCount: 0 }
+  const player = {
+    pageUrl: 'https://www.youtube.com/watch?v=first',
+    sourceUrl: 'blob:https://www.youtube.com/playing',
+    isMainPlayer: true,
+    isPlaying: true,
+    isAd: false,
+    isProtected: false,
+  }
+
+  it('switches from a hint to download controls when a manifest appears, then resets for another video', () => {
+    expect(mediaOverlayMode(playback, player)).toBe('unavailable')
+    expect(mediaOverlayMode({ ...playback, resourceCount: 1 }, player)).toBe('download')
+    const next = { ...player, pageUrl: 'https://www.youtube.com/watch?v=second' }
+    expect(mediaOverlayMode({ ...playback, hasPlayback: false }, next)).toBe('hidden')
+    expect(mediaOverlayMode(playback, next)).toBe('unavailable')
+  })
+
+  it.each(['www.youtube.com', 'www.youtube-nocookie.com'])('shows the hint inside a playing embed on %s', host => {
+    expect(mediaOverlayMode(playback, {
+      ...player, pageUrl: `https://${host}/embed/first`, sourceUrl: `blob:https://${host}/playing`,
+    })).toBe('unavailable')
+  })
+
+  it.each([
+    { pageUrl: 'https://www.bilibili.com/video/BV1234', sourceUrl: 'blob:https://www.bilibili.com/playing' },
+    { pageUrl: 'https://example.test/video', sourceUrl: 'blob:https://example.test/playing' },
+    { pageUrl: 'https://www.youtube.com/feed/subscriptions' },
+    { sourceUrl: 'https://example.test/video.mp4' },
+    { sourceUrl: 'blob:https://example.test/playing' },
+    { isMainPlayer: false },
+    { isPlaying: false },
+    { isAd: true },
+    { isProtected: true },
+  ])('does not show the hint for an ineligible player (%j)', overrides => {
+    expect(mediaOverlayMode(playback, { ...player, ...overrides })).toBe('hidden')
   })
 })
 

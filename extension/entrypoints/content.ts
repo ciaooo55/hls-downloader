@@ -1,6 +1,6 @@
 import { browser } from 'wxt/browser'
-import { HOVER_DISMISS_DELAY_MS, clampOverlayPosition, mediaElementAtPoint, mediaOverlayAncestors, overlayActionFallback, overlayQualityOptions, overlayResourceDetails, overlaySendKey, safeResourceLocation, shouldKeepHoverOpen, shouldShowMediaOverlay, visibleMediaRect, type OverlayAction, type OverlayQualityOption, type OverlayRect } from '../lib/mediaOverlay'
-import { boundedConfidence, canonicalMediaUrl, classifyPlaybackSource, classifyResource, compactResources, isGenericMediaName, isPlayableMediaResource, isSameDocumentPlaybackFallback, isSiteHostExcluded, mergeResources, normalizeHost, playerPlaybackResources, refreshedYouTubeFrameResource, resourceFingerprint, resourceId, resourceMatchesPlaybackSource, resourceRank, selectMediaVariant, visiblePlaybackResources, type MediaResource, type PlaybackContext } from '../lib/resources'
+import { HOVER_DISMISS_DELAY_MS, clampOverlayPosition, mediaElementAtPoint, mediaOverlayAncestors, mediaOverlayMode, overlayActionFallback, overlayQualityOptions, overlayResourceDetails, overlaySendKey, safeResourceLocation, shouldKeepHoverOpen, visibleMediaRect, type OverlayAction, type OverlayQualityOption, type OverlayRect } from '../lib/mediaOverlay'
+import { boundedConfidence, canonicalMediaUrl, classifyPlaybackSource, classifyResource, compactResources, hasProtectedYouTubeManifest, isGenericMediaName, isPlayableMediaResource, isSameDocumentPlaybackFallback, isSiteHostExcluded, mergeResources, normalizeHost, playerPlaybackResources, refreshedYouTubeFrameResource, resourceFingerprint, resourceId, resourceMatchesPlaybackSource, resourceRank, selectMediaVariant, visiblePlaybackResources, type MediaResource, type PlaybackContext } from '../lib/resources'
 import { patchKeyedChildren, setAttrIfChanged, setTextIfChanged, syncSelectOptions } from '../lib/domPatch'
 import { resourceQuality } from '../lib/hlsManifest'
 import { isMseMediaSliceUrl } from '../lib/manifestSniff'
@@ -461,6 +461,7 @@ export default defineContentScript({
           .video-download.identifying:hover,.video-download.identifying:active{transform:none;box-shadow:var(--shadow-md)}
           /* 拖拽搬动的是 group 的 left/top，此时按钮自身的 transform 会让控件看起来在抖。 */
           .video-action-group.dragging .video-download,.video-action-group.dragging .video-more{transform:none;transition:none}
+          .video-action-group[data-unavailable]{pointer-events:none}.video-hint.video-download{cursor:default}
           @media(prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
         `
         const image = () => {
@@ -991,6 +992,7 @@ export default defineContentScript({
       buttonLabel: HTMLSpanElement
       buttonCount: HTMLElement
       moreButton: HTMLButtonElement
+      unavailableHint: HTMLSpanElement
       hover: HTMLDivElement
       hoverTitle: HTMLDivElement
       hoverState: HTMLSpanElement
@@ -1054,7 +1056,7 @@ export default defineContentScript({
       rect: OverlayRect
       playback: PlaybackContext
       choices: MediaResource[]
-      matched: boolean
+      mode: ReturnType<typeof mediaOverlayMode>
     }
 
     const createVideoGroup = (item: VideoRenderItem, key: string): HTMLDivElement => {
@@ -1072,6 +1074,10 @@ export default defineContentScript({
       const buttonCount = document.createElement('b')
       buttonCount.hidden = true
       button.append(icon, buttonLabel, buttonCount)
+
+      const unavailableHint = document.createElement('span')
+      unavailableHint.className = 'video-download video-hint identifying'
+      unavailableHint.textContent = '该视频未提供可下载媒体源'
 
       const moreButton = document.createElement('button')
       moreButton.type = 'button'
@@ -1159,8 +1165,8 @@ export default defineContentScript({
         video: item.video,
         rect: item.rect,
         choices: item.choices,
-        matched: item.matched,
-        oneClickChoice: item.matched && item.choices.length === 1,
+        matched: item.mode === 'download',
+        oneClickChoice: item.mode === 'download' && item.choices.length === 1,
         controlsWidth: 194,
         videoDragged: false,
         hoverDismissTimer: null,
@@ -1169,6 +1175,7 @@ export default defineContentScript({
         buttonLabel,
         buttonCount,
         moreButton,
+        unavailableHint,
         hover,
         hoverTitle,
         hoverState,
@@ -1314,7 +1321,7 @@ export default defineContentScript({
         ctx.requestAnimationFrame(() => {
           if (group.isConnected && group.getAttribute('data-leaving') !== '1') {
             group.classList.add('visible')
-            positionHover()
+            if (hover.isConnected) positionHover()
           }
         })
       }
@@ -1331,13 +1338,14 @@ export default defineContentScript({
       if (group.getAttribute('data-leaving') === '1') group.removeAttribute('data-leaving')
       if (group.isConnected) group.classList.add('visible')
 
-      const { video, rect, choices, matched } = item
+      const { video, rect, choices, mode } = item
+      const matched = mode === 'download'
       // playerPlaybackResources already enforces the ambiguity boundary for
       // blob/MSE (per-SourceBuffer evidence).
       const oneClickChoice = matched && choices.length === 1
       const buttonWidth = 156
       const buttonHeight = 34
-      const controlsWidth = buttonWidth + (oneClickChoice ? 38 : 0)
+      const controlsWidth = mode === 'unavailable' ? 194 : buttonWidth + (oneClickChoice ? 38 : 0)
       state.video = video
       state.rect = rect
       state.choices = choices
@@ -1357,6 +1365,21 @@ export default defineContentScript({
       const topPx = `${position.y}px`
       if (group.style.left !== leftPx) group.style.left = leftPx
       if (group.style.top !== topPx) group.style.top = topPx
+
+      if (mode === 'unavailable') {
+        if (!group.hasAttribute('data-unavailable')) {
+          group.setAttribute('data-unavailable', '')
+          group.classList.remove('hover-open')
+          if (state.hoverDismissTimer) clearTimeout(state.hoverDismissTimer)
+          state.hoverDismissTimer = null
+          group.replaceChildren(state.unavailableHint)
+        }
+        return
+      }
+      if (group.hasAttribute('data-unavailable')) {
+        group.removeAttribute('data-unavailable')
+        group.replaceChildren(state.button, state.moreButton, state.hover)
+      }
 
       const primaryChoice = choices[0]
       const fallbackLabel = oneClickChoice ? '下载视频' : '选择资源'
@@ -1522,7 +1545,7 @@ export default defineContentScript({
         const state = videoGroupStates.get(node)
         if (state) existingGroups.set(mediaOwner(state.video), node)
       }
-      const matchedVideos = siteExcluded
+      const overlayVideos = siteExcluded
         ? []
         : currentVideos()
             .flatMap(video => {
@@ -1535,13 +1558,25 @@ export default defineContentScript({
             .map(item => {
               const allChoices = videoPlaybackChoices(item.video, item.playback, confirmPlaybackChoices(item.playback))
               const choices = allChoices.filter(resource => !resource.drmProtected)
-              const matched = choices.length > 0
-              return { ...item, choices, matched }
+              const { video, playback } = item
+              const mode = mediaOverlayMode({ hasPlayback: true, hasActiveVideo: true, resourceCount: choices.length }, {
+                pageUrl: location.href,
+                sourceUrl: playback.sourceUrls.includes(video.currentSrc) ? video.currentSrc : '',
+                isMainPlayer: video.matches('#movie_player video.html5-main-video'),
+                isPlaying: !video.paused && !video.ended,
+                isAd: Boolean(video.closest('.ad-showing, .ad-interrupting')),
+                isProtected: Boolean(video.mediaKeys) || allChoices.some(resource => resource.drmProtected)
+                  || (!choices.length && hasProtectedYouTubeManifest(location.href, youtubeMetadata.values(), resources, youtubeFrameResources)),
+              })
+              return { ...item, choices, mode }
             })
-            .filter(({ choices }) => shouldShowMediaOverlay({ hasPlayback: true, hasActiveVideo: true, resourceCount: choices.length }))
-      const videos = matchedVideos
-        .filter(({ video, choices }) => {
+            .filter(({ mode }) => mode !== 'hidden')
+      const activeVideoUnavailable = overlayVideos.some(({ video, mode }) => video === activeVideo && mode === 'unavailable')
+      const matchedVideos = overlayVideos.filter(({ mode }) => mode === 'download')
+      const videos = overlayVideos
+        .filter(({ video, choices, mode }) => {
           if (video === hoveredVideo) return true
+          if (mode === 'unavailable') return false
           const group = existingGroups.get(mediaOwner(video))
           if (group && (group.classList.contains('hover-open') || group.matches(':hover') || group.contains(ui.shadow.activeElement))) {
             return true
@@ -1552,10 +1587,10 @@ export default defineContentScript({
           || right.rect.width * right.rect.height - left.rect.width * left.rect.height)
       const signature = JSON.stringify([
         innerWidth, innerHeight, buttonBounds, selectionMode, siteExcluded, tvboxConfigured, [...resourceSendStates], [...preferredVariants],
-        matchedVideos.length,
-        videos.map(({ video, rect, playback, choices, matched }) => [
+        matchedVideos.length, activeVideoUnavailable,
+        videos.map(({ video, rect, playback, choices, mode }) => [
           mediaOwner(video), rect.x, rect.y, rect.width, rect.height, playback.sourceUrls, playback.startedAt,
-          resourcePresentationSignature(choices, false), matched, videoButtonPositions.get(video),
+          resourcePresentationSignature(choices, false), mode, videoButtonPositions.get(video),
         ]),
       ])
       // 时间进度事件不能不断重排或替换按钮；只在资源、布局或发送状态变化时原地修补。
@@ -1596,6 +1631,9 @@ export default defineContentScript({
       if (siteExcluded && !selectionMode && !harvestMode) {
         if (pinned) setPinned(false)
         setOpen(false)
+        panelPosition = null
+      } else if (activeVideoUnavailable && !selectionMode && !harvestMode) {
+        closePanel()
         panelPosition = null
       } else if (!matchedVideos.length && !pinned && !selectionMode && !harvestMode && !hasActiveOverlaySendState()) {
         setOpen(false)

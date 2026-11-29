@@ -1,5 +1,6 @@
 import { downloadSelectionKey, likelyResourceBytes, selectMediaVariant, type MediaResource } from './resources'
 import { formatBitrate, formatBytes, formatDuration } from './format'
+import { youtubePageVideoId } from './siteManifest'
 
 export interface OverlayPosition {
   x: number
@@ -317,6 +318,22 @@ export function shouldShowMediaOverlay(input: {
   resourceCount: number
 }): boolean {
   return input.hasPlayback && input.hasActiveVideo && input.resourceCount > 0
+}
+
+export function mediaOverlayMode(input: Parameters<typeof shouldShowMediaOverlay>[0], player: {
+  pageUrl: string
+  sourceUrl: string
+  isMainPlayer: boolean
+  isPlaying: boolean
+  isAd: boolean
+  isProtected: boolean
+}): 'download' | 'unavailable' | 'hidden' {
+  if (shouldShowMediaOverlay(input)) return 'download'
+  if (!input.hasPlayback || !input.hasActiveVideo || !player.isPlaying || !player.isMainPlayer
+    || player.isAd || player.isProtected || !youtubePageVideoId(player.pageUrl)) return 'hidden'
+  const page = new URL(player.pageUrl)
+  return (page.pathname === '/watch' || page.pathname.startsWith('/embed/'))
+    && player.sourceUrl.startsWith(`blob:${page.origin}/`) ? 'unavailable' : 'hidden'
 }
 
 /** Clamp an overlay to the visible viewport without persisting a cross-site coordinate. */
