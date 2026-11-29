@@ -146,10 +146,10 @@ describe('browser download ownership through registered event listeners', () => 
     else expect(removed).toContain(nextPage)
   })
 
-  function resourceMessage(resource: Record<string, unknown>, frameId = 3) {
+  function resourceMessage(resource: Record<string, unknown>, frameId = 3, pageUrl = 'https://player.test/embed') {
     return new Promise<any>(resolve => listener(mocks.browser.runtime.onMessage)(
       { type: 'resource', resource },
-      { url: 'https://player.test/embed', tab: { id: 7 }, frameId }, resolve,
+      { url: pageUrl, tab: { id: 7 }, frameId }, resolve,
     ))
   }
 
@@ -262,6 +262,19 @@ describe('browser download ownership through registered event listeners', () => 
     expect(stored.filter(item => item.inspected).map(item => item.frameId).sort()).toEqual([3, 8])
     expect(mocks.browser.tabs.sendMessage.mock.calls.filter(([, message]) => message.type === 'captured-resource')
       .map(([, , options]) => options.frameId).sort()).toEqual([3, 8])
+  })
+
+  it('sends YouTube inspection results to the source frame without replacing the tab page label', async () => {
+    mocks.inspectHls.mockResolvedValue(manifestMetadata)
+    const pageUrl = 'https://www.youtube-nocookie.com/embed/aqz-KE-bpKQ'
+    const url = 'https://manifest.googlevideo.com/api/manifest/hls_variant/id/example'
+    await resourceMessage({ url, kind: 'hls', evidence: ['site_player_metadata'], pageUrl: 'https://wrong.test/' }, 3, pageUrl)
+    await flush()
+    expect(mocks.browser.tabs.sendMessage.mock.calls.filter(([, message]) => message.type === 'captured-resource')).toEqual([
+      [7, { type: 'captured-resource', sourceFramePageUrl: pageUrl, resource: expect.objectContaining({
+        url, pageUrl: 'https://site.test/', tabId: 7, frameId: 3, inspected: true,
+      }) }, { frameId: 3 }],
+    ])
   })
 
   it.each(['https://cdn.test/media/child.m3u8?track=video', 'https://video.test/child.m3u8'])('uses the observed target identity when inspecting rendition %s', async childUrl => {

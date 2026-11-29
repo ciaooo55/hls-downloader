@@ -21,6 +21,7 @@ import {
   selectMediaVariant,
   resourceId,
   playerPlaybackResources,
+  refreshedYouTubeFrameResource,
   resourceMatchesPlaybackSource,
   capturedRequestIdentity,
   resourceRequestIdentity,
@@ -528,6 +529,27 @@ describe('resource rules', () => {
     expect(playerPlaybackResources([inspected], playback, 8, currentScope)[0]?.variants).toEqual(variants)
     const siblingResource = { ...inspected, tabId: 10, frameId: 2 }
     expect(playerPlaybackResources([siblingResource], playback, 8, scope)[0]?.variants).toBeUndefined()
+  })
+
+  it.each(['www.youtube.com', 'www.youtube-nocookie.com'])('uses the inspection source frame for embeds on %s', host => {
+    const { localMetadata, playback } = youtubeMetadataFixture()
+    const framePage = `https://${host}/embed/aqz-KE-bpKQ`
+    const topPage = 'https://news.example.test/articles/video'
+    const local = { ...localMetadata[0], pageUrl: framePage }
+    const variants = [{ url: 'https://manifest.googlevideo.com/720.m3u8', height: 720 }]
+    const message = { ...local, pageUrl: topPage, frameId: 3, tabId: 10, inspected: true, variants }
+    expect(refreshedYouTubeFrameResource(local, message, framePage)).toBeUndefined()
+    expect(refreshedYouTubeFrameResource(undefined, message, framePage, framePage)).toBeUndefined()
+    expect(refreshedYouTubeFrameResource(local, { ...message, url: 'https://manifest.googlevideo.com/other.m3u8' }, framePage, framePage)).toBeUndefined()
+    expect(refreshedYouTubeFrameResource(local, { ...message, frameId: -1 }, framePage, framePage)).toBeUndefined()
+    expect(refreshedYouTubeFrameResource(local, message, framePage, `https://${host}/embed/old-video`)).toBeUndefined()
+    const refreshed = refreshedYouTubeFrameResource(local, message, framePage, framePage)
+    expect(refreshed).toEqual({ ...message, pageUrl: framePage })
+    expect(playerPlaybackResources([message], { ...playback, sourceUrls: [`blob:https://${host}/current-player`] }, 8, {
+      pageUrl: framePage, playbackPageUrl: framePage,
+      localMetadata: [{ fingerprint: resourceFingerprint(local), pageUrl: framePage }],
+      frameResources: refreshed ? [refreshed] : [],
+    })[0]?.variants).toEqual(variants)
   })
 
   it('keeps ambiguous exact MSE correlations and resources outside the local YouTube page unresolved', () => {

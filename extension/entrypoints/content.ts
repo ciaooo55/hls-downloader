@@ -1,6 +1,6 @@
 import { browser } from 'wxt/browser'
 import { HOVER_DISMISS_DELAY_MS, clampOverlayPosition, mediaElementAtPoint, mediaOverlayAncestors, overlayActionFallback, overlayQualityOptions, overlayResourceDetails, overlaySendKey, safeResourceLocation, shouldKeepHoverOpen, shouldShowMediaOverlay, visibleMediaRect, type OverlayAction, type OverlayQualityOption, type OverlayRect } from '../lib/mediaOverlay'
-import { boundedConfidence, canonicalMediaUrl, classifyPlaybackSource, classifyResource, compactResources, isGenericMediaName, isPlayableMediaResource, isSameDocumentPlaybackFallback, isSiteHostExcluded, mergeResources, normalizeHost, playerPlaybackResources, resourceFingerprint, resourceId, resourceMatchesPlaybackSource, resourceRank, selectMediaVariant, visiblePlaybackResources, type MediaResource, type PlaybackContext } from '../lib/resources'
+import { boundedConfidence, canonicalMediaUrl, classifyPlaybackSource, classifyResource, compactResources, isGenericMediaName, isPlayableMediaResource, isSameDocumentPlaybackFallback, isSiteHostExcluded, mergeResources, normalizeHost, playerPlaybackResources, refreshedYouTubeFrameResource, resourceFingerprint, resourceId, resourceMatchesPlaybackSource, resourceRank, selectMediaVariant, visiblePlaybackResources, type MediaResource, type PlaybackContext } from '../lib/resources'
 import { patchKeyedChildren, setAttrIfChanged, setTextIfChanged, syncSelectOptions } from '../lib/domPatch'
 import { resourceQuality } from '../lib/hlsManifest'
 import { isMseMediaSliceUrl } from '../lib/manifestSniff'
@@ -2644,15 +2644,13 @@ export default defineContentScript({
           id: resourceId(message.resource.url),
           seenAt: Date.now(),
         } as MediaResource
-        if ((resource.kind === 'hls' || resource.kind === 'dash') && resource.inspected
-          && typeof resource.frameId === 'number' && Number.isInteger(resource.frameId) && resource.frameId >= 0
-          && resource.evidence?.includes('site_player_metadata')) {
-          const metadata = youtubeMetadata.get(resource.kind)
+        if (youtubeFrameResources.size && (resource.kind === 'hls' || resource.kind === 'dash')) {
           const fingerprint = resourceFingerprint(resource)
-          if (metadata?.fingerprint === fingerprint && youtubeFrameResources.get(fingerprint)?.url === resource.url
-            && sameSiteVideoIdentity(metadata.pageUrl, location.href)
-            && sameSiteVideoIdentity(resource.pageUrl || '', location.href)) {
-            const { requestHeaders: _headers, responseIdentity: _identity, replayContext: _replay, ...inspected } = resource
+          const inspected = refreshedYouTubeFrameResource(
+            youtubeFrameResources.get(fingerprint), resource, location.href,
+            typeof message.sourceFramePageUrl === 'string' ? message.sourceFramePageUrl : undefined,
+          )
+          if (inspected) {
             youtubeFrameResources.set(fingerprint, inspected)
             scheduleRender()
           }

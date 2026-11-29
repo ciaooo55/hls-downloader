@@ -890,6 +890,21 @@ interface YouTubePlaybackScope {
   frameResources: readonly MediaResource[]
 }
 
+export function refreshedYouTubeFrameResource(
+  current: MediaResource | undefined,
+  resource: MediaResource,
+  framePageUrl: string,
+  sourceFramePageUrl = resource.pageUrl || '',
+): MediaResource | undefined {
+  if (!current || current.kind !== resource.kind || current.url !== resource.url || !resource.inspected
+    || typeof resource.frameId !== 'number' || !Number.isInteger(resource.frameId) || resource.frameId < 0
+    || !resource.evidence?.includes('site_player_metadata')
+    || !sameSiteVideoIdentity(current.pageUrl || '', framePageUrl)
+    || !sameSiteVideoIdentity(sourceFramePageUrl, framePageUrl)) return
+  const { requestHeaders: _headers, responseIdentity: _identity, replayContext: _replay, ...inspected } = resource
+  return { ...inspected, pageUrl: sourceFramePageUrl }
+}
+
 function youtubeMetadataChoices(resources: MediaResource[], playback: PlaybackContext, scope: YouTubePlaybackScope, limit: number): MediaResource[] {
   if (!youtubePageVideoId(scope.pageUrl) || !sameSiteVideoIdentity(scope.playbackPageUrl, scope.pageUrl)
     || !playback.sourceUrls.some(source => source.startsWith(`blob:${httpOrigin(scope.pageUrl)}/`))) return []
