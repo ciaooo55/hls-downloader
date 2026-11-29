@@ -101,6 +101,7 @@ fn has_media_extension(ext: &str) -> bool {
         ext,
         "mp4"
             | "m4v"
+            | "3gp"
             | "mkv"
             | "webm"
             | "mov"
@@ -110,9 +111,14 @@ fn has_media_extension(ext: &str) -> bool {
             | "mpeg"
             | "flv"
             | "ts"
+            | "m2ts"
+            | "mts"
             | "mp3"
             | "m4a"
+            | "mka"
             | "aac"
+            | "ac3"
+            | "eac3"
             | "flac"
             | "ogg"
             | "opus"
@@ -619,6 +625,12 @@ mod tests {
         mp4.resize(MAX_LINK_FILE_BYTES as usize + 1, 0);
         let path = dir.join("large.mp4");
         fs::write(&path, mp4).unwrap();
+        assert_eq!(
+            expand_source(&path.to_string_lossy()).unwrap_err(),
+            UNSUPPORTED_MEDIA_IMPORT
+        );
+        let path = dir.join("large.m2ts");
+        fs::write(&path, vec![0; MAX_LINK_FILE_BYTES as usize + 1]).unwrap();
         assert_eq!(
             expand_source(&path.to_string_lossy()).unwrap_err(),
             UNSUPPORTED_MEDIA_IMPORT
