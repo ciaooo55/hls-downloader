@@ -38,7 +38,7 @@ import { canHarvestPageLinks, CONTEXT_MENU_IDS, contextMenuCapabilities } from '
 import { installSubtitleBackground } from '../lib/subtitleBackground'
 import { resolveSubtitleAudioSource } from '../lib/subtitleSettings'
 import { classifyEngineConnectionState, errorText, type EngineConnectionState } from '../lib/productCopy'
-import { sameSiteVideoIdentity, sitePageVideoId } from '../lib/siteManifest'
+import { sameSiteVideoIdentity, sitePageVideoId, youtubePageVideoId } from '../lib/siteManifest'
 
 const HOST = 'com.ciaooo55.hls_downloader'
 const dynamicContextMenus = browser.contextMenus as typeof browser.contextMenus & {
@@ -1348,9 +1348,9 @@ function refreshOpenTabBadgesWhenDue(): void {
   void refreshOpenTabBadges().catch(error => console.warn('HLS Downloader badge refresh failed', error))
 }
 
-async function sendCapturedResource(tabId: number, resource: Omit<MediaResource, 'id' | 'seenAt'>): Promise<void> {
+async function sendCapturedResource(tabId: number, resource: Omit<MediaResource, 'id' | 'seenAt'>, sourceFramePageUrl?: string): Promise<void> {
   if (tabId < 0) return
-  const message = { type: 'captured-resource', resource }
+  const message = { type: 'captured-resource', resource, ...(sourceFramePageUrl ? { sourceFramePageUrl } : {}) }
   const frameId = Number(resource.frameId)
   if (Number.isInteger(frameId) && frameId >= 0) {
     await browser.tabs.sendMessage(tabId, message, { frameId }).catch(() => undefined)
@@ -1652,7 +1652,9 @@ async function inspectAdaptive(resource: Omit<MediaResource, 'id' | 'seenAt'>, t
       if (!isCurrentPage() || !await saveResource(enriched, tabId, sourcePageUrl)) return
       const currentTopPage = await topLevelPageUrl(tabId, sourcePageUrl)
       if (!isCurrentPage() || !samePageOrSiteVideo(currentTopPage, sourcePageUrl) || !isCurrentPage()) return
-      await sendCapturedResource(tabId, { ...enriched, pageUrl: currentTopPage || enriched.pageUrl })
+      const sourceFramePageUrl = normalized.evidence?.includes('site_player_metadata') && youtubePageVideoId(normalized.pageUrl || '')
+        ? normalized.pageUrl : undefined
+      await sendCapturedResource(tabId, { ...enriched, pageUrl: currentTopPage || enriched.pageUrl }, sourceFramePageUrl)
     } else {
       // A response can be temporarily unauthorized, truncated or not yet a
       // real manifest. Back off to avoid doubling every live poll, but do not

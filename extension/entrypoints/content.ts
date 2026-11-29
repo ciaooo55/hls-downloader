@@ -1,6 +1,6 @@
 import { browser } from 'wxt/browser'
 import { HOVER_DISMISS_DELAY_MS, clampOverlayPosition, mediaElementAtPoint, mediaOverlayAncestors, overlayActionFallback, overlayQualityOptions, overlayResourceDetails, overlaySendKey, safeResourceLocation, shouldKeepHoverOpen, shouldShowMediaOverlay, visibleMediaRect, type OverlayAction, type OverlayQualityOption, type OverlayRect } from '../lib/mediaOverlay'
-import { boundedConfidence, classifyPlaybackSource, classifyResource, compactResources, isGenericMediaName, isPlayableMediaResource, isSameDocumentPlaybackFallback, isSiteHostExcluded, mergeResources, normalizeHost, playerPlaybackResources, resourceFingerprint, resourceId, resourceMatchesPlaybackSource, resourceRank, selectMediaVariant, visiblePlaybackResources, type MediaResource, type PlaybackContext } from '../lib/resources'
+import { boundedConfidence, canonicalMediaUrl, classifyPlaybackSource, classifyResource, compactResources, isGenericMediaName, isPlayableMediaResource, isSameDocumentPlaybackFallback, isSiteHostExcluded, mergeResources, normalizeHost, playerPlaybackResources, refreshedYouTubeFrameResource, resourceFingerprint, resourceId, resourceMatchesPlaybackSource, resourceRank, selectMediaVariant, visiblePlaybackResources, type MediaResource, type PlaybackContext } from '../lib/resources'
 import { patchKeyedChildren, setAttrIfChanged, setTextIfChanged, syncSelectOptions } from '../lib/domPatch'
 import { resourceQuality } from '../lib/hlsManifest'
 import { isMseMediaSliceUrl } from '../lib/manifestSniff'
@@ -13,7 +13,7 @@ import { pageDownloadUrls, selectedDownloadUrls } from '../lib/selectionLinks'
 import { HARVEST_CATEGORY_CHIPS, countHarvestCategories, filterHarvestResources, type HarvestLinkCategory } from '../lib/harvestLinks'
 import { formatBitrate, formatBytes, formatDuration } from '../lib/format'
 import { installSubtitleContent } from '../lib/subtitleContent'
-import { isBilibiliAudioTrackMseUrl, isBilibiliFullTrackMseUrl, sameSiteVideoIdentity, sitePageVideoId } from '../lib/siteManifest'
+import { isBilibiliAudioTrackMseUrl, isBilibiliFullTrackMseUrl, isYouTubeManifestUrl, sameSiteVideoIdentity, sitePageVideoId, youtubePageVideoId } from '../lib/siteManifest'
 
 async function runtimeMessage(message: Record<string, unknown>, retries = 1): Promise<any> {
   let lastError: unknown
@@ -138,6 +138,10 @@ export default defineContentScript({
     ctx.addEventListener(document, 'play', rememberPendingPlayback, { capture: true })
     ctx.addEventListener(document, 'playing', rememberPendingPlayback, { capture: true })
     const resources = new Map<string, MediaResource>()
+    const youtubeMetadata = new Map<'hls' | 'dash', { fingerprint: string; pageUrl: string }>()
+    // Tab-wide panel results can merge sibling-frame observations into resources.
+    const youtubeFrameResources = new Map<string, MediaResource>()
+    const youtubePlaybackPages = new WeakMap<HTMLVideoElement, { blobUrl: string, pageUrl: string }>()
     let playbackByVideo = new WeakMap<HTMLVideoElement, PlaybackContext>()
     const discoverSubtitlePlayers = installSubtitleContent(ctx, media => {
       const candidates = playerPlaybackResources([...resources.values()], media instanceof HTMLVideoElement
@@ -1479,6 +1483,23 @@ export default defineContentScript({
       return choices
     }
 
+    const videoPlaybackChoices = (video: HTMLVideoElement | null, playback: PlaybackContext | null, strict?: MediaResource[]) => {
+      if (strict?.length) return strict
+      const binding = video && youtubePlaybackPages.get(video)
+      const selector = '#movie_player video.html5-main-video'
+      if (video && binding && playback?.sourceUrls.includes(binding.blobUrl) && video.currentSrc === binding.blobUrl
+        && youtubeMetadata.size && !video.mediaKeys && video.matches(selector)
+        && !video.closest('.ad-showing, .ad-interrupting') && document.querySelectorAll(selector).length === 1) {
+        return playerPlaybackResources([...resources.values()], playback, 8, {
+          pageUrl: location.href,
+          playbackPageUrl: binding.pageUrl,
+          localMetadata: [...youtubeMetadata.values()],
+          frameResources: [...youtubeFrameResources.values()],
+        })
+      }
+      return strict ?? playerPlaybackResources([...resources.values()], playback, 8)
+    }
+
     const confirmAllKnownVideoPlaybacks = () => {
       for (const video of currentVideos()) {
         const playback = playbackByVideo.get(video) || null
@@ -1512,7 +1533,7 @@ export default defineContentScript({
               && (item.video === activeVideo || (!item.video.paused && !item.video.ended))
               && item.rect.width >= 180 && item.rect.height >= 100)
             .map(item => {
-              const allChoices = confirmPlaybackChoices(item.playback)
+              const allChoices = videoPlaybackChoices(item.video, item.playback, confirmPlaybackChoices(item.playback))
               const choices = allChoices.filter(resource => !resource.drmProtected)
               const matched = choices.length > 0
               return { ...item, choices, matched }
@@ -1849,7 +1870,7 @@ export default defineContentScript({
         ? [...resources.values()].filter(resource => selectionResourceIds?.has(resourceFingerprint(resource)))
         : [...resources.values()]
       // 已有播放器归属证据时，展开面板必须沿用同一资源，不能重新按全页码率挑选。
-      const matched = playerPlaybackResources([...resources.values()], activePlayback, 8)
+      const matched = videoPlaybackChoices(activeVideo, activePlayback)
       const allSelectionEntries = selectionMode && !activePlayback
         ? compactResources(selectionResources, 200).slice(0, 200)
         : []
@@ -2128,6 +2149,7 @@ export default defineContentScript({
       inspection?: Partial<MediaResource>,
       observedIdentity?: Record<string, string>,
       audioUrl?: string,
+      isLocalYouTubeMetadata = false,
     ) => {
       const confirmedFullTrack = evidence.includes('site_player_metadata') || evidence.includes('mse_full_track')
       const kind = playbackSource
@@ -2232,6 +2254,22 @@ export default defineContentScript({
         ...(observedIdentity ? { responseIdentity: observedIdentity } : {}),
       }
       const changed = addResource(resource)
+      if (isLocalYouTubeMetadata && (kind === 'hls' || kind === 'dash') && isYouTubeManifestUrl(url, kind)) {
+        const fingerprint = resourceFingerprint(resource)
+        const previous = youtubeMetadata.get(kind)
+        if (previous && previous.fingerprint !== fingerprint) youtubeFrameResources.delete(previous.fingerprint)
+        youtubeMetadata.set(kind, { fingerprint, pageUrl: resource.pageUrl })
+        const inspected = youtubeFrameResources.get(fingerprint)
+        if (!inspected?.inspected || inspected.url !== canonicalMediaUrl(url, kind)
+          || !sameSiteVideoIdentity(inspected.pageUrl || '', resource.pageUrl)) {
+          youtubeFrameResources.set(fingerprint, {
+            id: resource.id, url: canonicalMediaUrl(url, kind), kind, mimeType, pageUrl: resource.pageUrl, title: resource.title,
+            filename, seenAt: resource.seenAt, evidence: resource.evidence,
+            ...(resource.drmProtected ? { drmProtected: true } : {}),
+          })
+        }
+        scheduleRender()
+      }
       if (changed) {
         confirmAllKnownVideoPlaybacks()
         scheduleRender()
@@ -2283,6 +2321,10 @@ export default defineContentScript({
         }
       }
       const directSources = mediaElementSources(video)
+      const blobUrl = video.currentSrc
+      if (blobUrl.startsWith('blob:') && youtubePlaybackPages.get(video)?.blobUrl !== blobUrl && youtubePageVideoId(location.href)) {
+        youtubePlaybackPages.set(video, { blobUrl, pageUrl: location.href })
+      }
       const sourceUrls = [...new Set(directSources.map(source => source.url).filter(Boolean))]
       const mseResourceUrls = sourceUrls
         .filter(source => source.startsWith('blob:'))
@@ -2476,7 +2518,8 @@ export default defineContentScript({
       const evidence = detail.siteVideoId
         ? ['site_player_metadata', 'page_response']
         : detail.inspection?.inspected ? ['manifest_inspection', 'page_response'] : []
-      add(detail.url, detail.mimeType, false, evidence, '', 0, detail.inspection, detail.responseIdentity, detail.audioUrl)
+      const isLocalYouTubeMetadata = Boolean(detail.sourcePageUrl && detail.siteVideoId && detail.siteVideoId === youtubePageVideoId(location.href))
+      add(detail.url, detail.mimeType, false, evidence, '', 0, detail.inspection, detail.responseIdentity, detail.audioUrl, isLocalYouTubeMetadata)
     }
     const handleMseEvent = (event: Event) => {
       const detail = bridgeDetail(event)
@@ -2601,6 +2644,17 @@ export default defineContentScript({
           id: resourceId(message.resource.url),
           seenAt: Date.now(),
         } as MediaResource
+        if (youtubeFrameResources.size && (resource.kind === 'hls' || resource.kind === 'dash')) {
+          const fingerprint = resourceFingerprint(resource)
+          const inspected = refreshedYouTubeFrameResource(
+            youtubeFrameResources.get(fingerprint), resource, location.href,
+            typeof message.sourceFramePageUrl === 'string' ? message.sourceFramePageUrl : undefined,
+          )
+          if (inspected) {
+            youtubeFrameResources.set(fingerprint, inspected)
+            scheduleRender()
+          }
+        }
         if (addResource(resource)) scheduleRender()
         // The background already persisted captured-resource. Send a second
         // update only when this frame contributes a better human title.
@@ -2804,6 +2858,8 @@ export default defineContentScript({
       harvestCheckedIds.clear()
       selectionResourceIds = null
       playbackByVideo = new WeakMap<HTMLVideoElement, PlaybackContext>()
+      youtubeMetadata.clear()
+      youtubeFrameResources.clear()
       for (const blobUrl of [...mseEvidenceByBlob.keys()]) {
         if (!activeBlobs.has(blobUrl)) mseEvidenceByBlob.delete(blobUrl)
       }

@@ -1,6 +1,7 @@
 import { isAuthenticationNavigation, isLikelyDownloadUrl } from './clickIntent'
 import { isCommonMediaStreamUrl, isMseMediaSliceUrl } from './manifestSniff'
 import { httpOrigin } from './requestChain'
+import { isYouTubeManifestUrl, sameSiteVideoIdentity, youtubePageVideoId } from './siteManifest'
 import { removeRawQueryParameters } from './urlQuery'
 
 export type ResourceKind = 'hls' | 'dash' | 'media' | 'file' | 'magnet'
@@ -882,20 +883,62 @@ export function visiblePlaybackResources(
   return visible.slice(0, limit).map(entry => entry.item)
 }
 
+interface YouTubePlaybackScope {
+  pageUrl: string
+  playbackPageUrl: string
+  localMetadata: readonly { fingerprint: string; pageUrl: string }[]
+  frameResources: readonly MediaResource[]
+}
+
+export function refreshedYouTubeFrameResource(
+  current: MediaResource | undefined,
+  resource: MediaResource,
+  framePageUrl: string,
+  sourceFramePageUrl = resource.pageUrl || '',
+): MediaResource | undefined {
+  if (!current || current.kind !== resource.kind || current.url !== resource.url || !resource.inspected
+    || typeof resource.frameId !== 'number' || !Number.isInteger(resource.frameId) || resource.frameId < 0
+    || !resource.evidence?.includes('site_player_metadata')
+    || !sameSiteVideoIdentity(current.pageUrl || '', framePageUrl)
+    || !sameSiteVideoIdentity(sourceFramePageUrl, framePageUrl)) return
+  const { requestHeaders: _headers, responseIdentity: _identity, replayContext: _replay, ...inspected } = resource
+  return { ...inspected, pageUrl: sourceFramePageUrl }
+}
+
+function youtubeMetadataChoices(resources: MediaResource[], playback: PlaybackContext, scope: YouTubePlaybackScope, limit: number): MediaResource[] {
+  if (!youtubePageVideoId(scope.pageUrl) || !sameSiteVideoIdentity(scope.playbackPageUrl, scope.pageUrl)
+    || !playback.sourceUrls.some(source => source.startsWith(`blob:${httpOrigin(scope.pageUrl)}/`))) return []
+  const protectedUrls = new Set(resources.filter(resource => resource.drmProtected).map(resourceFingerprint))
+  const localUrls = new Set(scope.localMetadata
+    .filter(item => sameSiteVideoIdentity(item.pageUrl, scope.pageUrl))
+    .map(item => item.fingerprint))
+  return compactResources(pruneExpiredResources([...scope.frameResources]).filter(resource => {
+    const fingerprint = resourceFingerprint(resource)
+    return localUrls.has(fingerprint)
+      && sameSiteVideoIdentity(resource.pageUrl || '', scope.pageUrl)
+      && resource.evidence?.includes('site_player_metadata')
+      && (resource.kind === 'hls' || resource.kind === 'dash') && isYouTubeManifestUrl(resource.url, resource.kind)
+      && !isMseMediaSliceUrl(resource.url)
+      && !resource.drmProtected && !protectedUrls.has(fingerprint)
+  }), limit)
+}
+
 /**
  * Resolve candidates for one concrete HTMLMediaElement playback session.
  *
  * Direct URLs match currentSrc. Blob/MSE resources must match bytes appended
- * to that player's SourceBuffer; shared or absent evidence stays unresolved.
+ * to that player's SourceBuffer, or come from its local YouTube player metadata.
  */
 export function playerPlaybackResources(
   resources: MediaResource[],
   playback: PlaybackContext | null,
   limit = 8,
+  youtubeScope?: YouTubePlaybackScope,
 ): MediaResource[] {
   const msePlayback = Boolean(playback?.sourceUrls.some(source => source.startsWith('blob:')))
   if (msePlayback && playback) {
     const correlated = mseCorrelatedResources(resources, playback)
+    if (!correlated.length && youtubeScope) return youtubeMetadataChoices(resources, playback, youtubeScope, limit)
     if (correlated.length <= 1) return correlated.slice(0, limit)
     // Fold child playlists into their correlated master manifest first so
     // master+variant pairs stay resolved without vanishing into ambiguity.
