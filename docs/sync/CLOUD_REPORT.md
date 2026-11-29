@@ -336,6 +336,7 @@
 
 | 状态 | `cloud/<topic>` 分支 | 目标模块与任务说明 | 计划锁定文件清单（须完全位于 `AVAILABLE_FOR_CLOUD`） | PR 链接 & CI 状态 |
 | --- | --- | --- | --- | --- |
+| 已认领（开发中） | `cloud/local-media-drop` | 本地媒体拖放导入：将二进制音视频按链接文本解析的误报替换为明确的格式提示。认领基线 `origin/main@2fc9263c467f` / `SYNC.md #5`（2026-11-30 02:37 UTC+8） | `native_shell/src/link_file.rs` | 待提交 |
 | 已认领（开发中） | `cloud/youtube-vod-unsupported-hint` | YouTube 无可下载媒体源时显示无操作悬停提示并明确 10.1.0 支持范围；基线 `origin/main@5a32b328` | `extension/entrypoints/content.ts`、`extension/lib/mediaOverlay.ts`、`extension/lib/mediaOverlay.test.ts`、`config/release/feature-parity.json`、`docs/releases/v10.1.0.md` | 待提交 |
 | 已认领（开发中） | `cloud/fix-youtube-hover-bar` | 修复 YouTube 播放页已识别清单未出现在悬停浮条的问题，保持页面、帧和标签页隔离；基线 `origin/main@19574196` | `extension/entrypoints/background.ts`、`extension/entrypoints/content.ts`、`extension/lib/downloadOwnership.test.ts`、`extension/lib/resources.ts`、`extension/lib/resources.test.ts`、`extension/lib/siteManifest.ts` | [PR #172](https://github.com/ciaooo55/hls-downloader/pull/172) |
 | 已认领（开发中） | `cloud/bundle-uninstall-locked-msg` | 补齐 EXE 卸载失败页的中文文件占用提示，保留原阻断行为；认领基线 `origin/main@af0b648f` / `SYNC.md #5` | `scripts/build/wixstdba/HyperlinkTheme.zh-CN.wxl`、`scripts/validation/test-v7-packaging-contracts.ps1` | 待提交 |
@@ -351,3 +352,9 @@
 | 已认领（开发中） | `cloud/dpi-window-tray-limit` | v10.1.0 Windows 验收：DPI 变化后将主窗口约束在所在显示器工作区；托盘悬浮提示显示实际限速状态；基线 `origin/main@19574196`，不改动 `LOCKED_LOCAL` 或 `NEXT_LOCAL_PLANNED` | `native_ui/src/native_window.rs`、`native_shell/src/bin/hls_downloader_engine.rs` | 待提交 |
 | 已认领（开发中） | `cloud/fullscreen-dpi-panic` | 修复 Windows 全屏播放切换显示缩放时 Slint 逻辑视口与软件渲染缓冲区不一致导致的崩溃；基线 `origin/main@eb528f9e`，不改动 `LOCKED_LOCAL` 或 `NEXT_LOCAL_PLANNED` | `native_ui/src/hot_main.rs`、`native_ui/src/native_window.rs` | 待提交 |
 | 已认领（开发中） | `cloud/fullscreen-exit-repaint` | 修复 Windows 退出全屏播放时工作台任务列表与侧栏未完整重绘；基线 `origin/main@bbd1a849`，不改动 `LOCKED_LOCAL` 或 `NEXT_LOCAL_PLANNED` | `native_ui/src/media_controller.rs`、`native_ui/src/native_window.rs` | 待提交 |
+
+### 本地媒体拖放导入（`cloud/local-media-drop`）
+
+- **根因与复现**：Windows 候选 `70be229a` 的工作台经 Winit/Slint 将落下的路径交给 Core `import_paths`。Core 把非种子、非 JSON 的 MP4 当作链接文本读取，小文件的二进制控制字符触发 `link is empty`，大文件触发链接大小限制。在基线 `2fc9263c467f` 调用实际解析器：FFmpeg 生成的 1,565 字节 MP4 返回 `Err("link is empty")`，1,006,849 字节 MP4 返回 `Err("link file is empty or too large")`，同一 URL 文本使用 `.txt` 或 `.mp4` 扩展名都返回 `Ok(Some(["https://cdn.test/example.mp4"]))`。
+- **影响和验证范围**：拖放、文件选择器和文件粘贴共用 Core 导入路径；真实本地音视频明确提示用户改用链接文件、种子或下载清单，不创建任务或自动播放。解析器回归覆盖大小 MP4、容器标识、带二进制内容的常见媒体扩展名、改名为 `.mp4` 的链接文本和原有文本大小限制。种子、清单、批量部分成功语义和文件打开白名单不变；未在本机重跑 Windows Explorer 界面验收。
+- **本地验证结果（Linux）**：`cargo fmt --all -- --check` 通过；`link_file::tests` 15 项和 `import_paths_continues_after_a_bad_file_and_reports_partial_success` 通过。严格 Clippy 检查在未修改的 `hls-client` 中止：Windows 专用相关函数在 Linux 触发 8 项 `dead_code` 错误，待 Windows CI 验证。

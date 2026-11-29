@@ -6,9 +6,12 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 
 const MAX_LINK_FILE_BYTES: u64 = 256 * 1024;
+const MEDIA_PROBE_BYTES: u64 = 4 * 1024;
 const MAX_TORRENT_FILE_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_LINK_URLS: usize = 100;
 const MAX_TEXT_URLS: usize = 1_000;
+const UNSUPPORTED_MEDIA_IMPORT: &str =
+    "无法将本地音视频文件导入为下载任务，请拖入链接文件、种子（.torrent）或下载清单";
 
 /// If `source` is a local file (or `file://` URL), expand it into download URLs.
 /// Remote http(s)/ftp/sftp/magnet strings return `Ok(None)` so the caller keeps them as-is.
@@ -54,21 +57,79 @@ pub fn urls_from_path(path: &Path) -> Result<Vec<String>, String> {
         }
         return Ok(vec![path.to_string_lossy().into_owned()]);
     }
-    if meta.len() == 0 || meta.len() > MAX_LINK_FILE_BYTES {
+    if meta.len() == 0 {
         return Err("link file is empty or too large".into());
     }
+    let oversized = meta.len() > MAX_LINK_FILE_BYTES;
+    let read_limit = if oversized {
+        MEDIA_PROBE_BYTES
+    } else {
+        MAX_LINK_FILE_BYTES + 1
+    };
     let mut data = Vec::new();
     fs::File::open(path)
-        .and_then(|file| file.take(MAX_LINK_FILE_BYTES + 1).read_to_end(&mut data))
+        .and_then(|file| file.take(read_limit).read_to_end(&mut data))
         .map_err(|error| error.to_string())?;
-    if data.is_empty() || data.len() as u64 > MAX_LINK_FILE_BYTES {
+    if has_media_container_header(&data) {
+        return Err(UNSUPPORTED_MEDIA_IMPORT.into());
+    }
+    if oversized || data.is_empty() || data.len() as u64 > MAX_LINK_FILE_BYTES {
+        if has_media_extension(&ext) && has_binary_link_bytes(&data) {
+            return Err(UNSUPPORTED_MEDIA_IMPORT.into());
+        }
         return Err("link file is empty or too large".into());
     }
     let text = decode_link_bytes(&data);
     if ext == "meta4" || ext == "metalink" {
         return Ok(vec![text]);
     }
-    extract_download_urls(&text, &ext)
+    match extract_download_urls(&text, &ext) {
+        Err(_) if has_media_extension(&ext) && has_binary_link_bytes(&data) => {
+            Err(UNSUPPORTED_MEDIA_IMPORT.into())
+        }
+        result => result,
+    }
+}
+
+fn has_media_container_header(data: &[u8]) -> bool {
+    data.starts_with(b"\x1a\x45\xdf\xa3")
+        || (data.get(4..8) == Some(b"ftyp") && data[..4].contains(&0))
+}
+
+fn has_media_extension(ext: &str) -> bool {
+    matches!(
+        ext,
+        "mp4"
+            | "m4v"
+            | "mkv"
+            | "webm"
+            | "mov"
+            | "avi"
+            | "wmv"
+            | "mpg"
+            | "mpeg"
+            | "flv"
+            | "ts"
+            | "mp3"
+            | "m4a"
+            | "aac"
+            | "flac"
+            | "ogg"
+            | "opus"
+            | "wav"
+            | "wma"
+    )
+}
+
+fn has_binary_link_bytes(data: &[u8]) -> bool {
+    if data.starts_with(&[0xff, 0xfe]) || data.starts_with(&[0xfe, 0xff]) {
+        return decode_link_bytes(data)
+            .chars()
+            .any(|ch| ch.is_control() && !matches!(ch, '\t' | '\n' | '\r'));
+    }
+    data.iter()
+        .any(|byte| byte.is_ascii_control() && !matches!(byte, b'\t' | b'\n' | b'\r'))
+        || std::str::from_utf8(data).is_err_and(|error| error.error_len().is_some())
 }
 
 fn decode_local_path(source: &str) -> PathBuf {
@@ -534,6 +595,59 @@ mod tests {
         let urls = expand_source(&path.to_string_lossy()).unwrap().unwrap();
         assert_eq!(urls, vec!["https://cdn.test/clip.mp4".to_string()]);
         let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn local_media_reports_unsupported_import_at_any_size() {
+        let dir = std::env::temp_dir().join(format!("v7-media-link-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let mut mp4 = b"\0\0\0\x18ftypisom\0\0\x02\0isommp41".to_vec();
+        for (name, data) in [
+            ("small.mp4", mp4.as_slice()),
+            ("renamed", mp4.as_slice()),
+            ("small.webm", b"\x1a\x45\xdf\xa3\x9f"),
+            ("small.WAV", b"RIFF\x24\0\0\0WAVE"),
+        ] {
+            let path = dir.join(name);
+            fs::write(&path, data).unwrap();
+            assert_eq!(
+                expand_source(&path.to_string_lossy()).unwrap_err(),
+                UNSUPPORTED_MEDIA_IMPORT,
+                "{name}"
+            );
+        }
+        mp4.resize(MAX_LINK_FILE_BYTES as usize + 1, 0);
+        let path = dir.join("large.mp4");
+        fs::write(&path, mp4).unwrap();
+        assert_eq!(
+            expand_source(&path.to_string_lossy()).unwrap_err(),
+            UNSUPPORTED_MEDIA_IMPORT
+        );
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn local_link_text_keeps_existing_import_and_size_limits() {
+        let dir = std::env::temp_dir().join(format!("v7-text-link-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let url = "https://cdn.test/clip.mp4";
+        let text = format!("{url}\r\n");
+        let mut large_text = text.clone();
+        large_text.extend(std::iter::repeat_n(' ', MAX_LINK_FILE_BYTES as usize));
+        for extension in ["txt", "mp4"] {
+            let path = dir.join(format!("links.{extension}"));
+            fs::write(&path, &text).unwrap();
+            assert_eq!(
+                expand_source(&path.to_string_lossy()).unwrap().unwrap(),
+                vec![url]
+            );
+            fs::write(&path, &large_text).unwrap();
+            assert_eq!(
+                expand_source(&path.to_string_lossy()).unwrap_err(),
+                "link file is empty or too large"
+            );
+        }
+        fs::remove_dir_all(dir).unwrap();
     }
 
     /// 批量的 Hot Path 需要有耗时上限，否则一次"整页粘贴"的复杂度回退不会有人发现。
