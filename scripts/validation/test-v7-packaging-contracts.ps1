@@ -383,6 +383,9 @@ if ($themeStrings['InstallLicenseLinkText'] -notmatch '\[WixBundleName\].*<a hre
     $themeStrings['InstallVersion'] -notmatch '\[WixBundleVersion\]') {
     throw 'Burn localization must retain the license/log links and version placeholder.'
 }
+if ($themeStrings['FailureUninstallHeader'] -notmatch '\u7A0B\u5E8F\u6587\u4EF6\u53EF\u80FD\u4ECD\u88AB\u5360\u7528') {
+    throw 'The Burn uninstall failure page must suggest that program files may still be in use.'
+}
 $installerSource = Get-Content -LiteralPath (Join-Path $repo 'scripts\build\build-native-v7-installer.ps1') -Raw -Encoding UTF8
 if ($installerSource -notmatch 'Join-Path \$PSScriptRoot ''wixstdba\\HyperlinkTheme\.zh-CN\.wxl''' -or
     $installerSource -notmatch 'LocalizationFile="\$bundleLocalization"' -or
