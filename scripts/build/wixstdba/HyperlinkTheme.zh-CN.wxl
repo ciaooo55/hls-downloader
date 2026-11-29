@@ -43,7 +43,7 @@
   <String Id="SuccessCloseButton">关闭(&amp;C)</String>
   <String Id="FailureHeader">操作失败</String>
   <String Id="FailureInstallHeader">安装失败</String>
-  <String Id="FailureUninstallHeader">卸载失败</String>
+  <String Id="FailureUninstallHeader">卸载失败：程序文件可能仍被占用</String>
   <String Id="FailureRepairHeader">修复失败</String>
   <String Id="FailureHyperlinkLogText">安装程序未能完成操作。请解决问题后重试。有关详情，请查看&lt;a href="#"&gt;日志文件&lt;/a&gt;。</String>
   <String Id="FailureRestartText">必须重启电脑才能完成软件回滚。</String>
