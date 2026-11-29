@@ -1144,8 +1144,8 @@ unsafe extern "system" fn dpi_work_area_subclass(
     use windows_sys::Win32::UI::{
         Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass},
         WindowsAndMessaging::{
-            IsIconic, IsWindowVisible, IsZoomed, PostMessageW, SIZE_RESTORED, WM_APP,
-            WM_DPICHANGED, WM_NCDESTROY, WM_SHOWWINDOW, WM_SIZE,
+            GetWindowLongW, IsIconic, IsWindowVisible, IsZoomed, PostMessageW, GWL_STYLE,
+            SIZE_RESTORED, WM_APP, WM_DPICHANGED, WM_NCDESTROY, WM_SHOWWINDOW, WM_SIZE,
         },
     };
     const WM_FIT_DPI_WORK_AREA: u32 = WM_APP + 1;
@@ -1170,6 +1170,7 @@ unsafe extern "system" fn dpi_work_area_subclass(
                     && IsIconic(hwnd) == 0
                     && IsZoomed(hwnd) == 0
                     && IsWindowVisible(hwnd) != 0
+                    && has_workbench_window_frame(GetWindowLongW(hwnd, GWL_STYLE) as u32)
                 {
                     SetWindowSubclass(hwnd, Some(dpi_work_area_subclass), id, 0);
                     fit_restored_window_to_work_area(hwnd);
@@ -1183,6 +1184,13 @@ unsafe extern "system" fn dpi_work_area_subclass(
         }
         DefSubclassProc(hwnd, message, wparam, lparam)
     }
+}
+
+#[cfg(windows)]
+fn has_workbench_window_frame(style: u32) -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::WS_OVERLAPPEDWINDOW;
+    // Winit strips these styles in fullscreen, including borderless mode where IsZoomed is false.
+    style & WS_OVERLAPPEDWINDOW != 0
 }
 
 #[cfg(windows)]
@@ -1659,6 +1667,18 @@ mod tests {
             clamp_window_to_work_area((-1280, 40, 0, 1024), (-1240, 60), (1550, 950)),
             ((-1280, 60), (1280, 950))
         );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn dpi_fit_skips_the_borderless_fullscreen_workbench() {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            WS_CLIPSIBLINGS, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
+        };
+        let windowed_style = WS_OVERLAPPEDWINDOW | WS_VISIBLE | WS_CLIPSIBLINGS;
+        let fullscreen_style = windowed_style & !WS_OVERLAPPEDWINDOW;
+        assert!(super::has_workbench_window_frame(windowed_style));
+        assert!(!super::has_workbench_window_frame(fullscreen_style));
     }
 
     #[test]
