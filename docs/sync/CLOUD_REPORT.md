@@ -336,6 +336,7 @@
 
 | 状态 | `cloud/<topic>` 分支 | 目标模块与任务说明 | 计划锁定文件清单（须完全位于 `AVAILABLE_FOR_CLOUD`） | PR 链接 & CI 状态 |
 | --- | --- | --- | --- | --- |
+| 已认领（开发中） | `cloud/youtube-vod-unsupported-hint` | YouTube 无可下载媒体源时显示无操作悬停提示并明确 10.1.0 支持范围；基线 `origin/main@5a32b328` | `extension/entrypoints/content.ts`、`extension/lib/mediaOverlay.ts`、`extension/lib/mediaOverlay.test.ts`、`config/release/feature-parity.json`、`docs/releases/v10.1.0.md` | 待提交 |
 | 已认领（开发中） | `cloud/fix-youtube-hover-bar` | 修复 YouTube 播放页已识别清单未出现在悬停浮条的问题，保持页面、帧和标签页隔离；基线 `origin/main@19574196` | `extension/entrypoints/background.ts`、`extension/entrypoints/content.ts`、`extension/lib/downloadOwnership.test.ts`、`extension/lib/resources.ts`、`extension/lib/resources.test.ts`、`extension/lib/siteManifest.ts` | [PR #172](https://github.com/ciaooo55/hls-downloader/pull/172) |
 | 已认领（开发中） | `cloud/bundle-uninstall-locked-msg` | 补齐 EXE 卸载失败页的中文文件占用提示，保留原阻断行为；认领基线 `origin/main@af0b648f` / `SYNC.md #5` | `scripts/build/wixstdba/HyperlinkTheme.zh-CN.wxl`、`scripts/validation/test-v7-packaging-contracts.ps1` | 待提交 |
 | 已合入 | `cloud/installer-zh-locked-msg` | v10.1.0 Windows 验收：本地化 EXE 安装界面及 MSI 文件占用提示，保留原阻断行为；认领基线 `origin/main@19574196` / `SYNC.md #4` | `scripts/build/build-native-v7-installer.ps1`、`scripts/build/wixstdba/HyperlinkTheme.zh-CN.wxl`（新增）、`scripts/build/InstallerErrors.zh-CN.wxl`（新增）、`scripts/validation/test-v7-packaging-contracts.ps1` | [PR #173](https://github.com/ciaooo55/hls-downloader/pull/173) |
