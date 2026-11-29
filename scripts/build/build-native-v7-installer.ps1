@@ -130,6 +130,7 @@ try {
   <Binary Id="V7InstallerHelper" SourceFile="$(Escape-Xml $preflight)" />
   <CustomAction Id="V7StopRunningApplications" BinaryKey="V7InstallerHelper" ExeCommand="&quot;[V7_EXISTING_INSTALLDIR]\.&quot;" Return="check" />
   <InstallExecuteSequence><RemoveExistingProducts After="InstallInitialize" /><Custom Action="V7StopRunningApplications" Before="InstallValidate">V7_EXISTING_INSTALLDIR AND (JP_UPGRADABLE_FOUND OR Installed) AND NOT UPGRADINGPRODUCTCODE</Custom></InstallExecuteSequence>
+  <UI><Error Id="1722">!(loc.HlsCustomActionFailure)</Error></UI>
   <UIRef Id="WixUI_InstallDir" /><Property Id="WIXUI_INSTALLDIR" Value="INSTALLDIR" /><WixVariable Id="WixUILicenseRtf" Value="$(Escape-Xml $licensePath)" />
  </Product>
 </Wix>
@@ -138,7 +139,7 @@ try {
     [IO.File]::WriteAllText($source, $wxs, $utf8)
     & (Join-Path $WixRoot 'candle.exe') $source -o (Join-Path $work 'Product.wixobj') -nologo
     if ($LASTEXITCODE -ne 0) { throw 'Native MSI compilation failed.' }
-    & (Join-Path $WixRoot 'light.exe') (Join-Path $work 'Product.wixobj') -out $OutMsi -pdbout (Join-Path $work 'Product.wixpdb') -nologo -cultures:zh-CN -sice:ICE64 -sice:ICE91 -ext (Join-Path $WixRoot 'WixUIExtension.dll')
+    & (Join-Path $WixRoot 'light.exe') (Join-Path $work 'Product.wixobj') -out $OutMsi -pdbout (Join-Path $work 'Product.wixpdb') -nologo -cultures:zh-CN -loc (Join-Path $PSScriptRoot 'InstallerErrors.zh-CN.wxl') -sice:ICE64 -sice:ICE91 -ext (Join-Path $WixRoot 'WixUIExtension.dll')
     if ($LASTEXITCODE -ne 0) { throw 'Native MSI link failed.' }
     & (Join-Path $PSScriptRoot 'set-v7-msi-rollback-order.ps1') -MsiPath $OutMsi -ProductCode $ProductCode
     if ($LASTEXITCODE -ne 0) { throw 'Native MSI lifecycle authoring failed.' }
@@ -146,11 +147,12 @@ try {
         # Sign the MSI after database authoring and before Burn embeds it so the bundle carries the signed MSI.
         Invoke-InstallerSign @($OutMsi)
     }
+    $bundleLocalization = Escape-Xml (Join-Path $PSScriptRoot 'wixstdba\HyperlinkTheme.zh-CN.wxl')
     $bundle = @"
 <?xml version="1.0" encoding="utf-8"?>
 <Wix xmlns="http://schemas.microsoft.com/wix/2006/wi" xmlns:bal="http://schemas.microsoft.com/wix/BalExtension">
  <Bundle Name="HLS Downloader" Version="$ProductVersion" Manufacturer="HLS Downloader" UpgradeCode="D327B622-48B2-465D-A71B-07F6EF4B79D9" IconSourceFile="$icon">
-  <BootstrapperApplicationRef Id="WixStandardBootstrapperApplication.HyperlinkLicense"><bal:WixStandardBootstrapperApplication LicenseUrl="https://github.com/ciaooo55/hls-downloader/blob/main/LICENSE" /></BootstrapperApplicationRef>
+  <BootstrapperApplicationRef Id="WixStandardBootstrapperApplication.HyperlinkLicense"><bal:WixStandardBootstrapperApplication LicenseUrl="https://github.com/ciaooo55/hls-downloader/blob/main/LICENSE" LocalizationFile="$bundleLocalization" /></BootstrapperApplicationRef>
   <Variable Name="InstallFolder" Type="string" Value="" bal:Overridable="yes" />
   <Chain><MsiPackage SourceFile="$(Escape-Xml ([IO.Path]::GetFullPath($OutMsi)))" DisplayInternalUI="yes" Compressed="yes" Vital="yes">
    <MsiProperty Name="INSTALLDIR" Value="[InstallFolder]" />

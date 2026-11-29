@@ -337,4 +337,59 @@ try {
     Remove-Item -LiteralPath $cleanupTemp -Recurse -Force -ErrorAction SilentlyContinue
 }
 
+# WiX 3.14.1 HyperlinkTheme.wxl: every built-in ID must be present; missing IDs do not fall back to English.
+$themePath = Join-Path $repo 'scripts\build\wixstdba\HyperlinkTheme.zh-CN.wxl'
+[xml]$theme = Get-Content -LiteralPath $themePath -Raw -Encoding UTF8
+$themeRoot = $theme.DocumentElement
+if ($themeRoot.LocalName -cne 'WixLocalization' -or $themeRoot.NamespaceURI -cne 'http://schemas.microsoft.com/wix/2006/localization' -or
+    $themeRoot.GetAttribute('Culture') -cne 'zh-cn' -or $themeRoot.GetAttribute('Language') -cne '2052') {
+    throw 'Burn localization must be a Simplified Chinese WiX localization file.'
+}
+$themeStrings = @{}
+foreach ($entry in $themeRoot.ChildNodes) {
+    if ($entry.LocalName -cne 'String' -or $entry.NamespaceURI -cne $themeRoot.NamespaceURI -or
+        [string]::IsNullOrWhiteSpace($entry.InnerText) -or $themeStrings.ContainsKey($entry.Id)) {
+        throw "Invalid or duplicate Burn localization string: $($entry.Id)"
+    }
+    $themeStrings[$entry.Id] = $entry.InnerText
+}
+$themeIds = @'
+Caption Title InstallHeader InstallMessage InstallVersion ConfirmCancelMessage ExecuteUpgradeRelatedBundleMessage
+HelpHeader HelpText HelpCloseButton InstallLicenseLinkText InstallAcceptCheckbox InstallOptionsButton InstallInstallButton InstallCloseButton
+OptionsHeader OptionsLocationLabel OptionsBrowseButton OptionsOkButton OptionsCancelButton
+ProgressHeader ProgressLabel OverallProgressPackageText ProgressCancelButton
+ModifyHeader ModifyRepairButton ModifyUninstallButton ModifyCloseButton
+SuccessRepairHeader SuccessUninstallHeader SuccessInstallHeader SuccessHeader SuccessLaunchButton SuccessRestartText SuccessRestartButton SuccessCloseButton
+FailureHeader FailureInstallHeader FailureUninstallHeader FailureRepairHeader FailureHyperlinkLogText FailureRestartText FailureRestartButton FailureCloseButton
+FilesInUseHeader FilesInUseLabel FilesInUseCloseRadioButton FilesInUseDontCloseRadioButton FilesInUseOkButton FilesInUseCancelButton ErrorFailNoActionReboot
+'@
+if (Compare-Object ($themeIds -split '\s+') @($themeStrings.Keys) -CaseSensitive) {
+    throw 'Burn localization IDs must match the WiX 3.14.1 HyperlinkTheme IDs exactly.'
+}
+foreach ($id in $themeStrings.Keys) {
+    if ($id -ne 'Title' -and $themeStrings[$id] -notmatch '\p{IsCJKUnifiedIdeographs}') {
+        throw "Burn localization string is not Chinese: $id"
+    }
+}
+if ($themeStrings['InstallLicenseLinkText'] -notmatch '\[WixBundleName\].*<a href="#">[^<]+</a>' -or
+    $themeStrings['FailureHyperlinkLogText'] -notmatch '<a href="#">[^<]+</a>' -or
+    $themeStrings['InstallVersion'] -notmatch '\[WixBundleVersion\]') {
+    throw 'Burn localization must retain the license/log links and version placeholder.'
+}
+$installerSource = Get-Content -LiteralPath (Join-Path $repo 'scripts\build\build-native-v7-installer.ps1') -Raw -Encoding UTF8
+if ($installerSource -notmatch 'Join-Path \$PSScriptRoot ''wixstdba\\HyperlinkTheme\.zh-CN\.wxl''' -or
+    $installerSource -notmatch 'LocalizationFile="\$bundleLocalization"' -or
+    $installerSource -notmatch '<CustomAction Id="V7StopRunningApplications"[^>]+Return="check"') {
+    throw 'The EXE must embed the Chinese theme and the MSI must still stop on a failed preflight.'
+}
+[xml]$installerErrors = Get-Content -LiteralPath (Join-Path $repo 'scripts\build\InstallerErrors.zh-CN.wxl') -Raw -Encoding UTF8
+$msiError = $installerErrors.DocumentElement.SelectSingleNode("*[local-name()='String' and @Id='HlsCustomActionFailure']")
+if ($installerSource -notmatch '<Error Id="1722">!\(loc\.HlsCustomActionFailure\)</Error>' -or
+    $installerSource -notmatch '-loc \(Join-Path \$PSScriptRoot ''InstallerErrors\.zh-CN\.wxl''\)' -or
+    $installerErrors.DocumentElement.GetAttribute('Culture') -cne 'zh-cn' -or
+    $msiError.InnerText -notmatch '\u7A0B\u5E8F\u6587\u4EF6\u4ECD\u88AB\u5360\u7528' -or
+    -not $msiError.InnerText.Contains('HLSInstaller-*.log')) {
+    throw 'MSI error 1722 must explain file-in-use recovery and point to the preflight diagnostics.'
+}
+Write-Output 'v7 installer localization and checked preflight contracts passed.'
 Write-Output 'v7 packaging, ProductCode, signing-chain, SBOM, and release-cleanup contracts passed.'
