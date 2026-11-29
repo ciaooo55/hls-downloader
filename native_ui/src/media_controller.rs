@@ -33,6 +33,16 @@ impl VideoHost {
             height: 0,
         }
     }
+
+    #[cfg(windows)]
+    fn exposes_parent_pixels(&self, next: &Self) -> bool {
+        self.parent.is_some()
+            && self.parent == next.parent
+            && (next.x > self.x
+                || next.y > self.y
+                || next.x + next.width < self.x + self.width
+                || next.y + next.height < self.y + self.height)
+    }
 }
 
 pub struct MediaController {
@@ -635,7 +645,19 @@ impl MediaController {
             self.pending_embed.borrow_mut().take();
             let success = matches!(response,CorePipeResponse::Events {events,..} if !events.iter().any(|e|matches!(e.event,CoreEvent::Error {..})));
             if success && session == self.session.get() {
-                *self.confirmed_host.borrow_mut() = Some(host);
+                #[cfg(windows)]
+                if self
+                    .confirmed_host
+                    .borrow()
+                    .as_ref()
+                    .is_some_and(|previous| {
+                        previous.exposes_parent_pixels(&host)
+                            && host.parent == native_window::hwnd(self.main.window())
+                    })
+                {
+                    native_window::repaint_video_parent(self.main.window());
+                }
+                self.confirmed_host.replace(Some(host));
             } else {
                 self.next_embed_attempt
                     .set(Instant::now() + Duration::from_secs(2));
@@ -946,6 +968,28 @@ impl<C> ThumbnailClient<C> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn shrinking_the_fullscreen_video_exposes_parent_pixels() {
+        let fullscreen = VideoHost {
+            parent: Some(42),
+            x: 0,
+            y: 45,
+            width: 1600,
+            height: 1015,
+        };
+        let docked = VideoHost {
+            parent: fullscreen.parent,
+            x: 0,
+            y: 502,
+            width: 1400,
+            height: 206,
+        };
+        assert!(fullscreen.exposes_parent_pixels(&docked));
+        assert!(!docked.exposes_parent_pixels(&fullscreen));
+        assert!(!docked.exposes_parent_pixels(&docked));
+    }
 
     #[test]
     fn thumbnail_client_proactively_refreshes_idle_pipe_and_retries_broken_cached_pipe_once() {

@@ -218,6 +218,23 @@ pub fn hwnd(window: &Window) -> Option<i64> {
     }
 }
 
+#[cfg(windows)]
+pub(crate) fn repaint_video_parent(window: &Window) {
+    use slint::private_unstable_api::re_exports::{LogicalPoint, LogicalRect, WindowInner};
+
+    let size = window.size().to_logical(window.scale_factor());
+    let region = LogicalRect::new(
+        LogicalPoint::zero(),
+        [size.width as _, size.height as _].into(),
+    );
+    // The previous frame may have been clipped by the Win32 video child.
+    WindowInner::from_pub(window)
+        .window_adapter()
+        .renderer()
+        .mark_dirty_region(region.into());
+    window.request_redraw();
+}
+
 pub fn activate(window: &Window) {
     if let Some(handle) = hwnd(window) {
         hls_client::activate_window(handle);
