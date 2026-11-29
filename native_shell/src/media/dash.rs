@@ -4276,6 +4276,22 @@ struct TimelineLiveClip {
     cutoff_in_period: Option<f64>,
 }
 
+fn timeline_segment_bounds(
+    clock: u64,
+    offset: u64,
+    duration: u64,
+    timescale: u64,
+) -> (f64, f64, f64) {
+    let seg_start = (clock as f64 - offset as f64) / timescale as f64;
+    let seg_dur = duration as f64 / timescale as f64;
+    let seg_end = seg_start + seg_dur;
+    (seg_start, seg_dur, seg_end)
+}
+
+fn timeline_segment_is_before_dvr_cutoff(seg_end: f64, cutoff: f64) -> bool {
+    seg_end <= cutoff + 1e-9
+}
+
 #[allow(clippy::too_many_arguments)]
 fn expand_timeline(
     templates: &[roxmltree::Node<'_, '_>],
@@ -4413,15 +4429,14 @@ fn expand_timeline(
                         if cutoff_ticks > time_i128 {
                             let raw_skip =
                                 ((cutoff_ticks - time_i128) as u128) / u128::from(duration);
-                            // Keep one conservative boundary segment so the loop's exact f64
-                            // DVR cutoff check (`seg_end <= cutoff + 1e-9`) remains authoritative.
+                            // Start one segment before `raw_skip`, then refine against the
+                            // authoritative `seg_end <= cutoff + 1e-9` predicate before checking
+                            // the 1,000,000 kept-segment cap.
                             skip = raw_skip.min(total_segments).saturating_sub(1);
                         }
                     }
                 }
                 if skip > 0 {
-                    let skip_u64 =
-                        u64::try_from(skip).map_err(|_| "DASH segment number overflow")?;
                     let delta_clock = skip
                         .checked_mul(u128::from(duration))
                         .and_then(|delta| u64::try_from(delta).ok())
@@ -4429,9 +4444,37 @@ fn expand_timeline(
                     entry_start_time = time
                         .checked_add(delta_clock)
                         .ok_or("DASH timeline overflow")?;
-                    skipped_before_cutoff = skip_u64;
+                }
+                if let Some(cutoff) = clip.cutoff_in_period.filter(|cutoff| cutoff.is_finite()) {
+                    for _ in 0..4 {
+                        if skip >= total_segments {
+                            break;
+                        }
+                        let (_, _, seg_end) =
+                            timeline_segment_bounds(entry_start_time, offset, duration, timescale);
+                        if !timeline_segment_is_before_dvr_cutoff(seg_end, cutoff) {
+                            break;
+                        }
+                        skip += 1;
+                        entry_start_time = entry_start_time
+                            .checked_add(duration)
+                            .ok_or("DASH timeline overflow")?;
+                    }
+                }
+                if skip > 0 {
+                    skipped_before_cutoff =
+                        u64::try_from(skip).map_err(|_| "DASH segment number overflow")?;
                 }
                 let remaining = total_segments.saturating_sub(skip);
+                if remaining == 0 {
+                    if skipped_before_cutoff > 0 {
+                        number = number
+                            .checked_add(skipped_before_cutoff)
+                            .ok_or("DASH segment number overflow")?;
+                    }
+                    clock = entry_start_time;
+                    continue;
+                }
                 u64::try_from(remaining.saturating_sub(1))
                     .map_err(|_| "DASH timeline exceeds segment limit")?
             } else {
@@ -4456,9 +4499,8 @@ fn expand_timeline(
         clock = entry_start_time;
         let mut clipped_future = false;
         for _ in 0..=repeat {
-            let seg_start = (clock as f64 - offset as f64) / timescale as f64;
-            let seg_dur = duration as f64 / timescale as f64;
-            let seg_end = seg_start + seg_dur;
+            let (seg_start, seg_dur, seg_end) =
+                timeline_segment_bounds(clock, offset, duration, timescale);
             if let Some(clip) = live_clip {
                 let period_finished = period_duration.is_some_and(|pd| clip.live_end + 1e-9 >= pd);
                 if period_finished {
@@ -4472,7 +4514,7 @@ fn expand_timeline(
                 }
                 if clip
                     .cutoff_in_period
-                    .is_some_and(|cutoff| seg_end <= cutoff + 1e-9)
+                    .is_some_and(|cutoff| timeline_segment_is_before_dvr_cutoff(seg_end, cutoff))
                 {
                     number = number
                         .checked_add(1)
@@ -9630,5 +9672,83 @@ mod tests {
             err.contains("DASH timeline exceeds segment limit"),
             "unbounded live history without DVR window must still fail safety cap, got: {err}"
         );
+    }
+
+    #[test]
+    fn dynamic_r_minus_one_dvr_budget_matches_exact_one_million_kept_boundary() {
+        let make_xml = |dvr_seconds: u64| {
+            format!(
+                r#"<MPD type="dynamic" availabilityStartTime="1970-01-01T00:00:00Z" timeShiftBufferDepth="PT{dvr_seconds}S">
+            <Period start="PT0S">
+                <Representation id="v" mimeType="video/mp4">
+                    <SegmentTemplate timescale="1" startNumber="1" media="$Number$.m4s">
+                        <SegmentTimeline><S t="0" d="1" r="-1"/></SegmentTimeline>
+                    </SegmentTemplate>
+                </Representation>
+            </Period>
+        </MPD>"#
+            )
+        };
+        let live_now = 1_500_000.0;
+        let short_base = "https://a.b/live.mpd";
+
+        // 999,999 kept segments: accepted.
+        let parsed_999999 = parse_mpd_at(&make_xml(999_999), short_base, live_now).unwrap();
+        let rep = &parsed_999999.representations[0];
+        assert_eq!(rep.media.len(), 999_999);
+        assert_eq!(
+            rep.media.first().map(String::as_str),
+            Some("https://a.b/500002.m4s")
+        );
+        assert_eq!(
+            rep.media.last().map(String::as_str),
+            Some("https://a.b/1500000.m4s")
+        );
+        assert_eq!(rep.media_presentation_starts.first(), Some(&500_001.0));
+        assert_eq!(rep.media_presentation_starts.last(), Some(&1_499_999.0));
+
+        // 1,000,000 kept segments: exact cap must be accepted after boundary trim alignment.
+        let xml_1m = make_xml(1_000_000);
+        let parsed_1m = parse_mpd_at(&xml_1m, short_base, live_now).unwrap();
+        let rep = &parsed_1m.representations[0];
+        assert_eq!(rep.media.len(), 1_000_000);
+        assert_eq!(
+            rep.media.first().map(String::as_str),
+            Some("https://a.b/500001.m4s")
+        );
+        assert_eq!(
+            rep.media.last().map(String::as_str),
+            Some("https://a.b/1500000.m4s")
+        );
+        assert_eq!(rep.media_presentation_starts.first(), Some(&500_000.0));
+        assert_eq!(rep.media_presentation_starts.last(), Some(&1_499_999.0));
+
+        // URL byte budget remains enforced at 1,000,000 kept segments.
+        let url_budget_err =
+            parse_mpd_with_url_budget(&xml_1m, short_base, live_now, 1024).unwrap_err();
+        assert!(
+            url_budget_err.contains("URL byte budget"),
+            "URL byte budget must remain enforced, got: {url_budget_err}"
+        );
+
+        // 1,000,001 kept segments: rejected by the 1,000,000 segment safety cap.
+        let err_over = parse_mpd_at(&make_xml(1_000_001), short_base, live_now).unwrap_err();
+        assert!(
+            err_over.contains("DASH timeline exceeds segment limit"),
+            "1,000,001 kept segments must fail safety cap, got: {err_over}"
+        );
+
+        // All segments trimmed by DVR cutoff (0 kept segments): clean empty representation.
+        let all_trimmed_xml = r#"<MPD type="dynamic" availabilityStartTime="1970-01-01T00:00:00Z" timeShiftBufferDepth="PT5S">
+            <Period start="PT0S">
+                <Representation id="v" mimeType="video/mp4">
+                    <SegmentTemplate timescale="1" startNumber="1" media="$Number$.m4s">
+                        <SegmentTimeline><S t="0" d="10" r="-1"/></SegmentTimeline>
+                    </SegmentTemplate>
+                </Representation>
+            </Period>
+        </MPD>"#;
+        let parsed_zero = parse_mpd_at(all_trimmed_xml, short_base, 105.0).unwrap();
+        assert!(parsed_zero.representations[0].media.is_empty());
     }
 }
