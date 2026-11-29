@@ -11813,8 +11813,14 @@ mod tests {
         let addr = listener.local_addr().unwrap();
         thread::spawn(move || {
             while let Ok((mut stream, _)) = listener.accept() {
-                let mut scratch = [0u8; 512];
-                let _ = stream.read(&mut scratch);
+                let mut lines = BufReader::new(&stream).lines().map_while(Result::ok);
+                let Some(request_line) = lines.next() else {
+                    continue;
+                };
+                if request_line.is_empty() || !lines.any(|line| line.is_empty()) {
+                    continue;
+                }
+                eprintln!("native test server received {request_line}");
                 server_hits.fetch_add(1, Ordering::SeqCst);
                 match server_mode.load(Ordering::SeqCst) {
                     200 => {
@@ -11896,6 +11902,9 @@ mod tests {
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .push((origin_url.clone(), script));
+
+        // A TCP connection closed without sending an HTTP request is not a native hit.
+        drop(TcpStream::connect(addr).unwrap());
 
         // Normal 200 OK segment: zero curl processes spawned!
         let seg1 = format!("{origin_url}seg1.ts");
