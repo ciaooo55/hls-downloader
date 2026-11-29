@@ -336,6 +336,7 @@
 
 | 状态 | `cloud/<topic>` 分支 | 目标模块与任务说明 | 计划锁定文件清单（须完全位于 `AVAILABLE_FOR_CLOUD`） | PR 链接 & CI 状态 |
 | --- | --- | --- | --- | --- |
+| 已认领（开发中） | `cloud/fix-v7-candidate-acceptance` | 修复候选包验收：同步 CLI 下载暂停时机，并按现有边界语义验证抓站页数上限；不改产品代码或发布门禁 | `scripts/validation/free_parity_acceptance.py` | 待提交 |
 | 已认领（开发中） | `cloud/protocol-wire-boundary-tests` | `AVAILABLE_FOR_CLOUD` 第 4 项：`crates/protocol` 帧编解码（4 MiB 上限、截断/长度不符/超限）、`CorePipeRequest`/`CorePipeResponse` 标签名与 `serde(default)` 向后兼容、`request_id` 映射、`Debug` 不泄露凭据、`CrawlSpec` `deny_unknown_fields`；`crates/client` `request_validation` 公共校验（保留设备名、HTTP 方法、URL 协议白名单、资源键归一化）边界回归。只新增集成测试，不改生产代码；若测试暴露真缺陷，写入本文件第一节而不改行为 | `crates/protocol/tests/wire_contract_boundaries.rs`（新增）、`crates/client/tests/request_validation_boundaries.rs`（新增） | 待提交 |
 | 已合入 | `cloud/fix-p1-5-media-regression-gate` | `CR-P1-5`：校验浏览器媒体矩阵逐项通过，并将组件及扩展摘要绑定到候选包清单；认领基线 `origin/main@529fcbf4` / `SYNC.md #4`（UTC+8：2026-11-28 15:43） | `scripts/validation/verify_v7_received_regression.py`、`scripts/validation/smoke_extension_media.py`、`scripts/validation/test_v7_received_regression.py` | [PR #163](https://github.com/ciaooo55/hls-downloader/pull/163)（`305b8b76`） |
 | 已认领（开发中） | `cloud/fix-preflight-dll-dir` | v10.1.0 收口 P2-21：`files_unlocked` 锁探测跳过普通目录（如名为 `notes.dll` 的目录），保留对文件、元数据错误与重解析点的现有防护；补 Windows 锁测试与便携升级回归；认领基线 `origin/main@4d947be0` / `SYNC.md #4`（UTC+8：2026-11-29 05:10） | `scripts/install/installer-preflight.rs`、`scripts/validation/test-v7-portable-upgrade.ps1` | 待提交 |
