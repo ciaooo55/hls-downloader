@@ -13,7 +13,7 @@ import { pageDownloadUrls, selectedDownloadUrls } from '../lib/selectionLinks'
 import { HARVEST_CATEGORY_CHIPS, countHarvestCategories, filterHarvestResources, type HarvestLinkCategory } from '../lib/harvestLinks'
 import { formatBitrate, formatBytes, formatDuration } from '../lib/format'
 import { installSubtitleContent } from '../lib/subtitleContent'
-import { isBilibiliAudioTrackMseUrl, isBilibiliFullTrackMseUrl, sameSiteVideoIdentity, sitePageVideoId } from '../lib/siteManifest'
+import { isBilibiliAudioTrackMseUrl, isBilibiliFullTrackMseUrl, isYouTubeManifestUrl, sameSiteVideoIdentity, sitePageVideoId, youtubePageVideoId } from '../lib/siteManifest'
 
 async function runtimeMessage(message: Record<string, unknown>, retries = 1): Promise<any> {
   let lastError: unknown
@@ -138,6 +138,8 @@ export default defineContentScript({
     ctx.addEventListener(document, 'play', rememberPendingPlayback, { capture: true })
     ctx.addEventListener(document, 'playing', rememberPendingPlayback, { capture: true })
     const resources = new Map<string, MediaResource>()
+    const youtubeMetadata = new Map<'hls' | 'dash', MediaResource>()
+    const youtubePlaybackPages = new WeakMap<HTMLVideoElement, { blobUrl: string, pageUrl: string }>()
     let playbackByVideo = new WeakMap<HTMLVideoElement, PlaybackContext>()
     const discoverSubtitlePlayers = installSubtitleContent(ctx, media => {
       const candidates = playerPlaybackResources([...resources.values()], media instanceof HTMLVideoElement
@@ -1479,6 +1481,22 @@ export default defineContentScript({
       return choices
     }
 
+    const videoPlaybackChoices = (video: HTMLVideoElement | null, playback: PlaybackContext | null, strict?: MediaResource[]) => {
+      if (strict?.length) return strict
+      const binding = video && youtubePlaybackPages.get(video)
+      const selector = '#movie_player video.html5-main-video'
+      if (video && binding && playback?.sourceUrls.includes(binding.blobUrl) && video.currentSrc === binding.blobUrl
+        && youtubeMetadata.size && !video.mediaKeys && video.matches(selector)
+        && !video.closest('.ad-showing, .ad-interrupting') && document.querySelectorAll(selector).length === 1) {
+        return playerPlaybackResources([...resources.values()], playback, 8, {
+          pageUrl: location.href,
+          playbackPageUrl: binding.pageUrl,
+          localMetadata: [...youtubeMetadata.values()],
+        })
+      }
+      return strict ?? playerPlaybackResources([...resources.values()], playback, 8)
+    }
+
     const confirmAllKnownVideoPlaybacks = () => {
       for (const video of currentVideos()) {
         const playback = playbackByVideo.get(video) || null
@@ -1512,7 +1530,7 @@ export default defineContentScript({
               && (item.video === activeVideo || (!item.video.paused && !item.video.ended))
               && item.rect.width >= 180 && item.rect.height >= 100)
             .map(item => {
-              const allChoices = confirmPlaybackChoices(item.playback)
+              const allChoices = videoPlaybackChoices(item.video, item.playback, confirmPlaybackChoices(item.playback))
               const choices = allChoices.filter(resource => !resource.drmProtected)
               const matched = choices.length > 0
               return { ...item, choices, matched }
@@ -1849,7 +1867,7 @@ export default defineContentScript({
         ? [...resources.values()].filter(resource => selectionResourceIds?.has(resourceFingerprint(resource)))
         : [...resources.values()]
       // 已有播放器归属证据时，展开面板必须沿用同一资源，不能重新按全页码率挑选。
-      const matched = playerPlaybackResources([...resources.values()], activePlayback, 8)
+      const matched = videoPlaybackChoices(activeVideo, activePlayback)
       const allSelectionEntries = selectionMode && !activePlayback
         ? compactResources(selectionResources, 200).slice(0, 200)
         : []
@@ -2128,6 +2146,7 @@ export default defineContentScript({
       inspection?: Partial<MediaResource>,
       observedIdentity?: Record<string, string>,
       audioUrl?: string,
+      isLocalYouTubeMetadata = false,
     ) => {
       const confirmedFullTrack = evidence.includes('site_player_metadata') || evidence.includes('mse_full_track')
       const kind = playbackSource
@@ -2232,6 +2251,14 @@ export default defineContentScript({
         ...(observedIdentity ? { responseIdentity: observedIdentity } : {}),
       }
       const changed = addResource(resource)
+      if (isLocalYouTubeMetadata && (kind === 'hls' || kind === 'dash') && isYouTubeManifestUrl(url, kind)) {
+        youtubeMetadata.set(kind, {
+          id: resource.id, url, kind, mimeType, pageUrl: resource.pageUrl, title: resource.title,
+          filename, seenAt: resource.seenAt, evidence: resource.evidence,
+          ...(resource.drmProtected ? { drmProtected: true } : {}),
+        })
+        scheduleRender()
+      }
       if (changed) {
         confirmAllKnownVideoPlaybacks()
         scheduleRender()
@@ -2283,6 +2310,10 @@ export default defineContentScript({
         }
       }
       const directSources = mediaElementSources(video)
+      const blobUrl = video.currentSrc
+      if (blobUrl.startsWith('blob:') && youtubePlaybackPages.get(video)?.blobUrl !== blobUrl && youtubePageVideoId(location.href)) {
+        youtubePlaybackPages.set(video, { blobUrl, pageUrl: location.href })
+      }
       const sourceUrls = [...new Set(directSources.map(source => source.url).filter(Boolean))]
       const mseResourceUrls = sourceUrls
         .filter(source => source.startsWith('blob:'))
@@ -2476,7 +2507,8 @@ export default defineContentScript({
       const evidence = detail.siteVideoId
         ? ['site_player_metadata', 'page_response']
         : detail.inspection?.inspected ? ['manifest_inspection', 'page_response'] : []
-      add(detail.url, detail.mimeType, false, evidence, '', 0, detail.inspection, detail.responseIdentity, detail.audioUrl)
+      const isLocalYouTubeMetadata = Boolean(detail.sourcePageUrl && detail.siteVideoId && detail.siteVideoId === youtubePageVideoId(location.href))
+      add(detail.url, detail.mimeType, false, evidence, '', 0, detail.inspection, detail.responseIdentity, detail.audioUrl, isLocalYouTubeMetadata)
     }
     const handleMseEvent = (event: Event) => {
       const detail = bridgeDetail(event)
@@ -2804,6 +2836,7 @@ export default defineContentScript({
       harvestCheckedIds.clear()
       selectionResourceIds = null
       playbackByVideo = new WeakMap<HTMLVideoElement, PlaybackContext>()
+      youtubeMetadata.clear()
       for (const blobUrl of [...mseEvidenceByBlob.keys()]) {
         if (!activeBlobs.has(blobUrl)) mseEvidenceByBlob.delete(blobUrl)
       }

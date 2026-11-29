@@ -1,4 +1,4 @@
-import { manifestMimeType } from './manifestSniff'
+import { manifestMimeType, type ManifestKind } from './manifestSniff'
 import type { MediaResource, MediaVariant } from './resources'
 
 export const SITE_RESPONSE_LIMIT = 2 * 1024 * 1024
@@ -509,6 +509,19 @@ export function extractBilibiliPlayinfo(pageUrl: string, body: unknown): SiteMan
 
 export const bilibiliPlayinfoCandidates = extractBilibiliPlayinfo
 
+export function isYouTubeManifestUrl(value: string, kind: ManifestKind): boolean {
+  if (typeof value !== 'string' || value.length > 16 * 1024) return false
+  try {
+    const manifest = new URL(value)
+    const host = manifest.hostname
+    if (manifest.protocol !== 'https:' || manifest.username || manifest.password
+      || !(youtubeHost(host) || host === 'googlevideo.com' || host.endsWith('.googlevideo.com'))) return false
+    return kind === 'hls'
+      ? /(?:\.m3u8?$|^\/api\/manifest\/hls(?:_variant)?\/)/i.test(manifest.pathname)
+      : /(?:\.mpd$|^\/api\/manifest\/dash\/)/i.test(manifest.pathname)
+  } catch { return false }
+}
+
 export function siteManifestCandidates(url: string, pageUrl: string, body: unknown): SiteManifestCandidate[] {
   if (!shouldInspectSiteResponse(url, pageUrl)) return []
   const biliVideoId = bilibiliPageVideoId(pageUrl)
@@ -538,17 +551,9 @@ export function siteManifestCandidates(url: string, pageUrl: string, body: unkno
   const candidates: SiteManifestCandidate[] = []
   for (const [field, kind] of [['hlsManifestUrl', 'hls'], ['dashManifestUrl', 'dash']] as const) {
     const value = player.streamingData?.[field]
-    if (typeof value !== 'string' || value.length > 16 * 1024) continue
-    try {
-      const manifest = new URL(value)
-      const host = manifest.hostname
-      if (manifest.protocol !== 'https:' || manifest.username || manifest.password
-        || !(youtubeHost(host) || host === 'googlevideo.com' || host.endsWith('.googlevideo.com'))
-        || !(kind === 'hls'
-          ? /(?:\.m3u8?$|^\/api\/manifest\/hls(?:_variant)?\/)/i.test(manifest.pathname)
-          : /(?:\.mpd$|^\/api\/manifest\/dash\/)/i.test(manifest.pathname))) continue
+    if (typeof value === 'string' && isYouTubeManifestUrl(value, kind)) {
       candidates.push({ url: value, mimeType: manifestMimeType(kind), videoId })
-    } catch {}
+    }
   }
   return candidates
 }

@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { siteManifestCandidates } from './siteManifest'
 import {
   canonicalMediaUrl,
   classifyDownload,
@@ -480,6 +481,63 @@ describe('resource rules', () => {
       mseResourceUrls: [stream],
       startedAt: now,
     }, 1).map(entry => entry.id)).toEqual(['yt'])
+  })
+  const youtubeMetadataFixture = () => {
+    const videoId = 'aqz-KE-bpKQ'
+    const pageUrl = `https://www.youtube.com/watch?v=${videoId}`
+    const endpoint = 'https://www.youtube.com/youtubei/v1/player'
+    const hls = 'https://manifest.googlevideo.com/api/manifest/hls_variant/id/verified'
+    const dash = 'https://manifest.googlevideo.com/api/manifest/dash/id/verified'
+    const slice = 'https://rr1.googlevideo.com/videoplayback?sabr=1&ump=1'
+    const localMetadata = siteManifestCandidates(endpoint, pageUrl, {
+      videoDetails: { videoId },
+      streamingData: { hlsManifestUrl: hls, dashManifestUrl: dash, serverAbrStreamingUrl: slice },
+    }).map(candidate => resource({
+      id: candidate.url, pageUrl, url: candidate.url, mimeType: candidate.mimeType,
+      kind: candidate.url === hls ? 'hls' : 'dash',
+      evidence: ['site_player_metadata', 'page_response'],
+    }))
+    const playback = {
+      sourceUrls: ['blob:https://www.youtube.com/current-player'],
+      mseResourceUrls: [slice], startedAt: Date.now(),
+    }
+    const scope = { pageUrl, playbackPageUrl: pageUrl, localMetadata }
+    return { hls, dash, slice, playback, scope, localMetadata }
+  }
+
+  it('offers same-frame YouTube player manifests when SABR appends cannot identify them by URL', () => {
+    const { hls, dash, playback, scope, localMetadata } = youtubeMetadataFixture()
+    expect(compactResources(localMetadata).map(item => item.url)).toEqual([hls, dash])
+    expect(playerPlaybackResources(localMetadata, playback, 8)).toEqual([])
+    expect(playerPlaybackResources(localMetadata, playback, 8, scope).map(item => item.url)).toEqual([hls, dash])
+  })
+
+  it('keeps ambiguous exact MSE correlations and resources outside the local YouTube page unresolved', () => {
+    const { playback, scope, localMetadata } = youtubeMetadataFixture()
+    const otherPage = 'https://www.youtube.com/watch?v=other'
+    expect(playerPlaybackResources(localMetadata, playback, 8, { ...scope, playbackPageUrl: otherPage })).toEqual([])
+    expect(playerPlaybackResources(localMetadata, playback, 8, { ...scope, localMetadata: [] })).toEqual([])
+    expect(playerPlaybackResources(localMetadata, {
+      ...playback, sourceUrls: ['blob:https://unrelated.test/player'],
+    }, 8, scope)).toEqual([])
+    expect(playerPlaybackResources([], playback, 8, {
+      ...scope, localMetadata: localMetadata.map(item => ({ ...item, pageUrl: otherPage })),
+    })).toEqual([])
+    expect(playerPlaybackResources([], playback, 8, {
+      ...scope, localMetadata: localMetadata.map(item => ({ ...item, tabId: 10, frameId: 2 })),
+    })).toEqual([])
+    const unrelatedManifests = ['one', 'two'].map(name => resource({
+      kind: 'hls', url: `https://other.test/${name}.m3u8`, playbackUrls: playback.mseResourceUrls,
+    }))
+    expect(playerPlaybackResources(unrelatedManifests, playback, 8, scope)).toEqual([])
+  })
+
+  it('does not promote SABR or DRM-protected manifests into the YouTube overlay', () => {
+    const { slice, playback, scope, localMetadata } = youtubeMetadataFixture()
+    const [hls, dash] = localMetadata
+    expect(playerPlaybackResources([{ ...hls, drmProtected: true }], playback, 8, {
+      ...scope, localMetadata: [hls, { ...dash, url: slice }],
+    })).toEqual([])
   })
   it('does not assign origin-only MSE evidence to either player', () => {
     const now = Date.now()
