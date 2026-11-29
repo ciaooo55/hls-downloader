@@ -886,21 +886,26 @@ export function visiblePlaybackResources(
 interface YouTubePlaybackScope {
   pageUrl: string
   playbackPageUrl: string
-  localMetadata: readonly MediaResource[]
+  localMetadata: readonly { fingerprint: string; pageUrl: string }[]
+  frameResources: readonly MediaResource[]
 }
 
 function youtubeMetadataChoices(resources: MediaResource[], playback: PlaybackContext, scope: YouTubePlaybackScope, limit: number): MediaResource[] {
   if (!youtubePageVideoId(scope.pageUrl) || !sameSiteVideoIdentity(scope.playbackPageUrl, scope.pageUrl)
     || !playback.sourceUrls.some(source => source.startsWith(`blob:${httpOrigin(scope.pageUrl)}/`))) return []
   const protectedUrls = new Set(resources.filter(resource => resource.drmProtected).map(resourceFingerprint))
-  return compactResources(pruneExpiredResources([...scope.localMetadata]).filter(resource =>
-    resource.tabId === undefined && resource.frameId === undefined
-    && sameSiteVideoIdentity(resource.pageUrl || '', scope.pageUrl)
-    && resource.evidence?.includes('site_player_metadata')
-    && (resource.kind === 'hls' || resource.kind === 'dash') && isYouTubeManifestUrl(resource.url, resource.kind)
-    && !isMseMediaSliceUrl(resource.url)
-    && !resource.drmProtected && !protectedUrls.has(resourceFingerprint(resource)),
-  ), limit)
+  const localUrls = new Set(scope.localMetadata
+    .filter(item => sameSiteVideoIdentity(item.pageUrl, scope.pageUrl))
+    .map(item => item.fingerprint))
+  return compactResources(pruneExpiredResources([...scope.frameResources]).filter(resource => {
+    const fingerprint = resourceFingerprint(resource)
+    return localUrls.has(fingerprint)
+      && sameSiteVideoIdentity(resource.pageUrl || '', scope.pageUrl)
+      && resource.evidence?.includes('site_player_metadata')
+      && (resource.kind === 'hls' || resource.kind === 'dash') && isYouTubeManifestUrl(resource.url, resource.kind)
+      && !isMseMediaSliceUrl(resource.url)
+      && !resource.drmProtected && !protectedUrls.has(fingerprint)
+  }), limit)
 }
 
 /**

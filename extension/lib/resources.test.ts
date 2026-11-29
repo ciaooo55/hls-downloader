@@ -501,7 +501,11 @@ describe('resource rules', () => {
       sourceUrls: ['blob:https://www.youtube.com/current-player'],
       mseResourceUrls: [slice], startedAt: Date.now(),
     }
-    const scope = { pageUrl, playbackPageUrl: pageUrl, localMetadata }
+    const scope = {
+      pageUrl, playbackPageUrl: pageUrl,
+      localMetadata: localMetadata.map(item => ({ fingerprint: resourceFingerprint(item), pageUrl })),
+      frameResources: localMetadata,
+    }
     return { hls, dash, slice, playback, scope, localMetadata }
   }
 
@@ -510,6 +514,20 @@ describe('resource rules', () => {
     expect(compactResources(localMetadata).map(item => item.url)).toEqual([hls, dash])
     expect(playerPlaybackResources(localMetadata, playback, 8)).toEqual([])
     expect(playerPlaybackResources(localMetadata, playback, 8, scope).map(item => item.url)).toEqual([hls, dash])
+  })
+
+  it('returns inspected variants for a locally identified YouTube manifest', () => {
+    const { playback, scope, localMetadata } = youtubeMetadataFixture()
+    const [hls] = localMetadata
+    const variants = [
+      { url: 'https://manifest.googlevideo.com/720.m3u8', height: 720 },
+      { url: 'https://manifest.googlevideo.com/1080.m3u8', height: 1080 },
+    ]
+    const inspected = { ...hls, inspected: true, variants }
+    const currentScope = { ...scope, frameResources: [inspected] }
+    expect(playerPlaybackResources([inspected], playback, 8, currentScope)[0]?.variants).toEqual(variants)
+    const siblingResource = { ...inspected, tabId: 10, frameId: 2 }
+    expect(playerPlaybackResources([siblingResource], playback, 8, scope)[0]?.variants).toBeUndefined()
   })
 
   it('keeps ambiguous exact MSE correlations and resources outside the local YouTube page unresolved', () => {
@@ -521,10 +539,10 @@ describe('resource rules', () => {
       ...playback, sourceUrls: ['blob:https://unrelated.test/player'],
     }, 8, scope)).toEqual([])
     expect(playerPlaybackResources([], playback, 8, {
-      ...scope, localMetadata: localMetadata.map(item => ({ ...item, pageUrl: otherPage })),
+      ...scope, localMetadata: scope.localMetadata.map(item => ({ ...item, pageUrl: otherPage })),
     })).toEqual([])
-    expect(playerPlaybackResources([], playback, 8, {
-      ...scope, localMetadata: localMetadata.map(item => ({ ...item, tabId: 10, frameId: 2 })),
+    expect(playerPlaybackResources(localMetadata.map(item => ({ ...item, tabId: 10, frameId: 2 })), playback, 8, {
+      ...scope, frameResources: [],
     })).toEqual([])
     const unrelatedManifests = ['one', 'two'].map(name => resource({
       kind: 'hls', url: `https://other.test/${name}.m3u8`, playbackUrls: playback.mseResourceUrls,
@@ -535,8 +553,11 @@ describe('resource rules', () => {
   it('does not promote SABR or DRM-protected manifests into the YouTube overlay', () => {
     const { slice, playback, scope, localMetadata } = youtubeMetadataFixture()
     const [hls, dash] = localMetadata
+    const raw = { ...dash, url: slice }
     expect(playerPlaybackResources([{ ...hls, drmProtected: true }], playback, 8, {
-      ...scope, localMetadata: [hls, { ...dash, url: slice }],
+      ...scope,
+      localMetadata: [...scope.localMetadata, { fingerprint: resourceFingerprint(raw), pageUrl: scope.pageUrl }],
+      frameResources: [hls, raw],
     })).toEqual([])
   })
   it('does not assign origin-only MSE evidence to either player', () => {

@@ -1,6 +1,6 @@
 import { browser } from 'wxt/browser'
 import { HOVER_DISMISS_DELAY_MS, clampOverlayPosition, mediaElementAtPoint, mediaOverlayAncestors, overlayActionFallback, overlayQualityOptions, overlayResourceDetails, overlaySendKey, safeResourceLocation, shouldKeepHoverOpen, shouldShowMediaOverlay, visibleMediaRect, type OverlayAction, type OverlayQualityOption, type OverlayRect } from '../lib/mediaOverlay'
-import { boundedConfidence, classifyPlaybackSource, classifyResource, compactResources, isGenericMediaName, isPlayableMediaResource, isSameDocumentPlaybackFallback, isSiteHostExcluded, mergeResources, normalizeHost, playerPlaybackResources, resourceFingerprint, resourceId, resourceMatchesPlaybackSource, resourceRank, selectMediaVariant, visiblePlaybackResources, type MediaResource, type PlaybackContext } from '../lib/resources'
+import { boundedConfidence, canonicalMediaUrl, classifyPlaybackSource, classifyResource, compactResources, isGenericMediaName, isPlayableMediaResource, isSameDocumentPlaybackFallback, isSiteHostExcluded, mergeResources, normalizeHost, playerPlaybackResources, resourceFingerprint, resourceId, resourceMatchesPlaybackSource, resourceRank, selectMediaVariant, visiblePlaybackResources, type MediaResource, type PlaybackContext } from '../lib/resources'
 import { patchKeyedChildren, setAttrIfChanged, setTextIfChanged, syncSelectOptions } from '../lib/domPatch'
 import { resourceQuality } from '../lib/hlsManifest'
 import { isMseMediaSliceUrl } from '../lib/manifestSniff'
@@ -138,7 +138,9 @@ export default defineContentScript({
     ctx.addEventListener(document, 'play', rememberPendingPlayback, { capture: true })
     ctx.addEventListener(document, 'playing', rememberPendingPlayback, { capture: true })
     const resources = new Map<string, MediaResource>()
-    const youtubeMetadata = new Map<'hls' | 'dash', MediaResource>()
+    const youtubeMetadata = new Map<'hls' | 'dash', { fingerprint: string; pageUrl: string }>()
+    // Tab-wide panel results can merge sibling-frame observations into resources.
+    const youtubeFrameResources = new Map<string, MediaResource>()
     const youtubePlaybackPages = new WeakMap<HTMLVideoElement, { blobUrl: string, pageUrl: string }>()
     let playbackByVideo = new WeakMap<HTMLVideoElement, PlaybackContext>()
     const discoverSubtitlePlayers = installSubtitleContent(ctx, media => {
@@ -1492,6 +1494,7 @@ export default defineContentScript({
           pageUrl: location.href,
           playbackPageUrl: binding.pageUrl,
           localMetadata: [...youtubeMetadata.values()],
+          frameResources: [...youtubeFrameResources.values()],
         })
       }
       return strict ?? playerPlaybackResources([...resources.values()], playback, 8)
@@ -2252,11 +2255,19 @@ export default defineContentScript({
       }
       const changed = addResource(resource)
       if (isLocalYouTubeMetadata && (kind === 'hls' || kind === 'dash') && isYouTubeManifestUrl(url, kind)) {
-        youtubeMetadata.set(kind, {
-          id: resource.id, url, kind, mimeType, pageUrl: resource.pageUrl, title: resource.title,
-          filename, seenAt: resource.seenAt, evidence: resource.evidence,
-          ...(resource.drmProtected ? { drmProtected: true } : {}),
-        })
+        const fingerprint = resourceFingerprint(resource)
+        const previous = youtubeMetadata.get(kind)
+        if (previous && previous.fingerprint !== fingerprint) youtubeFrameResources.delete(previous.fingerprint)
+        youtubeMetadata.set(kind, { fingerprint, pageUrl: resource.pageUrl })
+        const inspected = youtubeFrameResources.get(fingerprint)
+        if (!inspected?.inspected || inspected.url !== canonicalMediaUrl(url, kind)
+          || !sameSiteVideoIdentity(inspected.pageUrl || '', resource.pageUrl)) {
+          youtubeFrameResources.set(fingerprint, {
+            id: resource.id, url: canonicalMediaUrl(url, kind), kind, mimeType, pageUrl: resource.pageUrl, title: resource.title,
+            filename, seenAt: resource.seenAt, evidence: resource.evidence,
+            ...(resource.drmProtected ? { drmProtected: true } : {}),
+          })
+        }
         scheduleRender()
       }
       if (changed) {
@@ -2633,6 +2644,19 @@ export default defineContentScript({
           id: resourceId(message.resource.url),
           seenAt: Date.now(),
         } as MediaResource
+        if ((resource.kind === 'hls' || resource.kind === 'dash') && resource.inspected
+          && typeof resource.frameId === 'number' && Number.isInteger(resource.frameId) && resource.frameId >= 0
+          && resource.evidence?.includes('site_player_metadata')) {
+          const metadata = youtubeMetadata.get(resource.kind)
+          const fingerprint = resourceFingerprint(resource)
+          if (metadata?.fingerprint === fingerprint && youtubeFrameResources.get(fingerprint)?.url === resource.url
+            && sameSiteVideoIdentity(metadata.pageUrl, location.href)
+            && sameSiteVideoIdentity(resource.pageUrl || '', location.href)) {
+            const { requestHeaders: _headers, responseIdentity: _identity, replayContext: _replay, ...inspected } = resource
+            youtubeFrameResources.set(fingerprint, inspected)
+            scheduleRender()
+          }
+        }
         if (addResource(resource)) scheduleRender()
         // The background already persisted captured-resource. Send a second
         // update only when this frame contributes a better human title.
@@ -2837,6 +2861,7 @@ export default defineContentScript({
       selectionResourceIds = null
       playbackByVideo = new WeakMap<HTMLVideoElement, PlaybackContext>()
       youtubeMetadata.clear()
+      youtubeFrameResources.clear()
       for (const blobUrl of [...mseEvidenceByBlob.keys()]) {
         if (!activeBlobs.has(blobUrl)) mseEvidenceByBlob.delete(blobUrl)
       }
