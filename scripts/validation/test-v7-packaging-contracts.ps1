@@ -225,6 +225,8 @@ try {
     $portableFfmpegDir = Join-Path $portableStageDir 'HLSDownloader\app\resources'
     New-Item -ItemType Directory -Force -Path $portableFfmpegDir | Out-Null
     Copy-Item -LiteralPath $okCmd -Destination (Join-Path $portableFfmpegDir 'ffmpeg.exe') -Force
+    $runtimeFixture = Join-Path $portableFfmpegDir 'vcruntime140.dll'
+    [IO.File]::WriteAllBytes($runtimeFixture, [byte[]](0, 128, 255))
     $portableZip = Join-Path $ffmpegTestTemp 'HLSDownloader-10.1.0-Windows-x64-Portable.zip'
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     [IO.Compression.ZipFile]::CreateFromDirectory($portableStageDir, $portableZip)
@@ -293,6 +295,11 @@ print(json.dumps({'components': items, 'identity': identity}))
         & $pythonCmd.Source (Join-Path $repo 'scripts\release\generate_sbom.py') --version 10.1.0 --output $sbomTemp --ui-runtime native --artifact-manifest $artifactManifestPath --portable-zip $portableZip
         if ($LASTEXITCODE -ne 0) { throw "generate_sbom.py failed with exit code $LASTEXITCODE" }
         $sbom = Get-Content -LiteralPath $sbomTemp -Raw -Encoding UTF8 | ConvertFrom-Json
+        $runtime = @($sbom.components | Where-Object { $_.name -eq 'vcruntime140.dll' })
+        $runtimeHash = (Get-FileHash -LiteralPath $runtimeFixture -Algorithm SHA256).Hash.ToLowerInvariant()
+        if ($runtime.Count -ne 1 -or $runtime[0].hashes[0].alg -ne 'SHA-256' -or $runtime[0].hashes[0].content -cne $runtimeHash) {
+            throw 'Generated SBOM does not identify the packaged VC runtime by its SHA-256.'
+        }
         $byName = @{}
         foreach ($comp in @($sbom.components)) {
             $byName["$($comp.name)@$($comp.version)"] = $comp

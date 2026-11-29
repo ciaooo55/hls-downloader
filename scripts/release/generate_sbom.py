@@ -381,16 +381,31 @@ def build_sbom(
     *,
     ffmpeg_identity: dict[str, str],
     third_party_manifest: Path | None = None,
+    portable_zip_path: Path | None = None,
 ) -> dict:
     manifest_path = (
         third_party_manifest
         if third_party_manifest is not None
         else ROOT / "config" / "release" / "third-party-components.json"
     )
+    # The VC runtime comes from the build machine's redistributable. Its version
+    # is not pinned in the dependency locks; identify the shipped file by its bytes.
+    runtime_path = "app/resources/vcruntime140.dll"
+    runtime = {
+        "type": "file",
+        "bom-ref": f"file:{runtime_path}",
+        "name": "vcruntime140.dll",
+        "publisher": "Microsoft Corporation",
+        "properties": [{"name": "hls-downloader:packaged-path", "value": runtime_path}],
+    }
+    if portable_zip_path is not None:
+        digest = sha256_from_portable_zip(portable_zip_path, runtime_path)
+        runtime["hashes"] = [{"alg": "SHA-256", "content": digest}]
     values = [
         *cargo_components(ROOT / "Cargo.lock"),
         *npm_components(ROOT / "extension" / "pnpm-lock.yaml"),
         *bundled_third_party_components(manifest_path, ffmpeg_identity=ffmpeg_identity),
+        runtime,
     ]
     unique = {item["bom-ref"]: item for item in values}
     components = [unique[key] for key in sorted(unique)]
@@ -439,6 +454,7 @@ def main() -> int:
         args.ui_runtime,
         ffmpeg_identity=ffmpeg_identity,
         third_party_manifest=args.third_party_manifest,
+        portable_zip_path=args.portable_zip,
     )
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(
