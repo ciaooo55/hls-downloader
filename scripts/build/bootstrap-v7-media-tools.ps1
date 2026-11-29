@@ -3,6 +3,7 @@ param()
 
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot '..\V7HashFunctions.ps1')
+. (Join-Path $PSScriptRoot 'V7FfmpegIdentity.ps1')
 $repo = (Resolve-Path "$PSScriptRoot\..\..").Path
 
 if ($env:HLS_V7_BUILD_CACHE -and -not [IO.Path]::IsPathRooted($env:HLS_V7_BUILD_CACHE)) {
@@ -15,12 +16,16 @@ $cacheRoot = if ($env:HLS_V7_BUILD_CACHE) {
 }
 
 # BtbN 每月最后一次构建保留两年，日常构建只保留 14 天。
-# 使用月末固定构建及摘要，避免清洁 CI 随日常资产删除而立即失效。
-$ffmpegRelease = 'autobuild-2026-09-30-13-08'
-$ffmpegArchiveName = 'ffmpeg-n9.0.2-17-g2a571b6068-win64-gpl-9.0.zip'
-$ffmpegArchiveUrl = "https://github.com/BtbN/FFmpeg-Builds/releases/download/$ffmpegRelease/$ffmpegArchiveName"
-$ffmpegSha256 = 'a0e45723c72141975f51d8666302e614711745f3102b704ca3f82c897a58d278'
-$toolRoot = Join-Path $cacheRoot 'ffmpeg-n9.0.2-17-g2a571b6068-win64-gpl-9.0'
+# 归档版本、URL 与摘要统一由 config/release/third-party-components.json 驱动，
+# 确保构建与 SBOM 绑定同一受控 FFmpeg 身份。
+$thirdPartyManifestPath = Join-Path $repo 'config\release\third-party-components.json'
+$ffmpegSpec = Get-V7ThirdPartyFfmpegSpec -ManifestPath $thirdPartyManifestPath
+$ffmpegExpectedVersion = [string]$ffmpegSpec.version
+$ffmpegExpectedBinarySha256 = if ($ffmpegSpec.PSObject.Properties['binary_sha256']) { [string]$ffmpegSpec.binary_sha256 } else { '' }
+$ffmpegArchiveName = [string]$ffmpegSpec.archive_name
+$ffmpegArchiveUrl = [string]$ffmpegSpec.archive_url
+$ffmpegSha256 = ([string]$ffmpegSpec.archive_sha256).ToLowerInvariant()
+$toolRoot = Join-Path $cacheRoot ([string]$ffmpegSpec.cache_dir)
 $downloadsRoot = Join-Path $cacheRoot 'downloads'
 $archivePath = Join-Path $downloadsRoot $ffmpegArchiveName
 
@@ -37,8 +42,14 @@ function Get-MediaBin([string]$Root) {
 
 $ready = Get-MediaBin $toolRoot
 if ($ready) {
-    Write-Output $ready
-    exit 0
+    try {
+        [void](Assert-V7FfmpegBinaryIdentity -FfmpegPath (Join-Path $ready 'ffmpeg.exe') -ExpectedVersion $ffmpegExpectedVersion -ExpectedSha256 $ffmpegExpectedBinarySha256 -WorkingDirectory $ready)
+        Write-Output $ready
+        exit 0
+    } catch {
+        Write-Warning "Cached FFmpeg at $ready failed identity verification and will be re-extracted: $($_.Exception.Message)"
+        $ready = $null
+    }
 }
 
 if (Test-Path -LiteralPath $toolRoot) {
@@ -80,4 +91,5 @@ try {
 
 $ready = Get-MediaBin $toolRoot
 if (-not $ready) { throw "FFmpeg installation verification failed: $toolRoot" }
+[void](Assert-V7FfmpegBinaryIdentity -FfmpegPath (Join-Path $ready 'ffmpeg.exe') -ExpectedVersion $ffmpegExpectedVersion -ExpectedSha256 $ffmpegExpectedBinarySha256 -WorkingDirectory $ready)
 Write-Output $ready

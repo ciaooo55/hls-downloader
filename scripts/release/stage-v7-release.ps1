@@ -83,8 +83,11 @@ try {
 
     $sbom = Join-Path $stage "HLSDownloader-$version-SBOM.cdx.json"
     if ([string]$manifest.ui_runtime -ne 'native') { throw 'Release requires the native UI runtime.' }
+    if ($null -eq $manifest.third_party -or $null -eq $manifest.third_party.ffmpeg) {
+        throw 'Release staging requires third_party.ffmpeg identity in ARTIFACT-MANIFEST.json.'
+    }
     $uiRuntime = 'native'
-    & $Python (Join-Path $PSScriptRoot 'generate_sbom.py') --version $version --output $sbom --ui-runtime $uiRuntime
+    & $Python (Join-Path $PSScriptRoot 'generate_sbom.py') --version $version --output $sbom --ui-runtime $uiRuntime --artifact-manifest $manifestFullPath --portable-zip $portable
     if ($LASTEXITCODE -ne 0) { throw "SBOM generation failed with exit code $LASTEXITCODE." }
 
     $notesPath = Join-Path $stage "README-$version.txt"
