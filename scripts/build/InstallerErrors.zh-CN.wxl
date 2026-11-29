@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<WixLocalization Culture="zh-cn" xmlns="http://schemas.microsoft.com/wix/2006/localization">
+  <String Id="HlsCustomActionFailure">HLS Downloader 无法完成操作。如果程序文件仍被占用或相关进程无法退出，请关闭 HLS Downloader、播放器和浏览器后重试。如有预检日志，可在 %TEMP% 中查看 HLSInstaller-*.log。</String>
+</WixLocalization>
