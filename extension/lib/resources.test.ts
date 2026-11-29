@@ -21,6 +21,7 @@ import {
   selectMediaVariant,
   resourceId,
   playerPlaybackResources,
+  hasProtectedYouTubeManifest,
   refreshedYouTubeFrameResource,
   resourceMatchesPlaybackSource,
   capturedRequestIdentity,
@@ -582,6 +583,18 @@ describe('resource rules', () => {
       frameResources: [hls, raw],
     })).toEqual([])
   })
+
+  it('retains manifest protection for the hover hint only on its own YouTube video', () => {
+    const { scope, localMetadata } = youtubeMetadataFixture()
+    const [manifest] = localMetadata
+    const protectedManifests = new Map([[resourceFingerprint(manifest), { ...manifest, drmProtected: true }]])
+    const empty = new Map<string, MediaResource>()
+    expect(hasProtectedYouTubeManifest(scope.pageUrl, scope.localMetadata, protectedManifests, empty)).toBe(true)
+    expect(hasProtectedYouTubeManifest(scope.pageUrl, scope.localMetadata, empty, protectedManifests)).toBe(true)
+    expect(hasProtectedYouTubeManifest(scope.pageUrl, [], protectedManifests, protectedManifests)).toBe(false)
+    expect(hasProtectedYouTubeManifest('https://www.youtube.com/watch?v=next', scope.localMetadata, protectedManifests, protectedManifests)).toBe(false)
+  })
+
   it('does not assign origin-only MSE evidence to either player', () => {
     const now = Date.now()
     const first = resource({

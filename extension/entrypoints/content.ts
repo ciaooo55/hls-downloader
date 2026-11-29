@@ -1,6 +1,6 @@
 import { browser } from 'wxt/browser'
 import { HOVER_DISMISS_DELAY_MS, clampOverlayPosition, mediaElementAtPoint, mediaOverlayAncestors, mediaOverlayMode, overlayActionFallback, overlayQualityOptions, overlayResourceDetails, overlaySendKey, safeResourceLocation, shouldKeepHoverOpen, visibleMediaRect, type OverlayAction, type OverlayQualityOption, type OverlayRect } from '../lib/mediaOverlay'
-import { boundedConfidence, canonicalMediaUrl, classifyPlaybackSource, classifyResource, compactResources, isGenericMediaName, isPlayableMediaResource, isSameDocumentPlaybackFallback, isSiteHostExcluded, mergeResources, normalizeHost, playerPlaybackResources, refreshedYouTubeFrameResource, resourceFingerprint, resourceId, resourceMatchesPlaybackSource, resourceRank, selectMediaVariant, visiblePlaybackResources, type MediaResource, type PlaybackContext } from '../lib/resources'
+import { boundedConfidence, canonicalMediaUrl, classifyPlaybackSource, classifyResource, compactResources, hasProtectedYouTubeManifest, isGenericMediaName, isPlayableMediaResource, isSameDocumentPlaybackFallback, isSiteHostExcluded, mergeResources, normalizeHost, playerPlaybackResources, refreshedYouTubeFrameResource, resourceFingerprint, resourceId, resourceMatchesPlaybackSource, resourceRank, selectMediaVariant, visiblePlaybackResources, type MediaResource, type PlaybackContext } from '../lib/resources'
 import { patchKeyedChildren, setAttrIfChanged, setTextIfChanged, syncSelectOptions } from '../lib/domPatch'
 import { resourceQuality } from '../lib/hlsManifest'
 import { isMseMediaSliceUrl } from '../lib/manifestSniff'
@@ -1565,7 +1565,8 @@ export default defineContentScript({
                 isMainPlayer: video.matches('#movie_player video.html5-main-video'),
                 isPlaying: !video.paused && !video.ended,
                 isAd: Boolean(video.closest('.ad-showing, .ad-interrupting')),
-                isProtected: Boolean(video.mediaKeys) || allChoices.some(resource => resource.drmProtected),
+                isProtected: Boolean(video.mediaKeys) || allChoices.some(resource => resource.drmProtected)
+                  || (!choices.length && hasProtectedYouTubeManifest(location.href, youtubeMetadata.values(), resources, youtubeFrameResources)),
               })
               return { ...item, choices, mode }
             })

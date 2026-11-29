@@ -890,6 +890,20 @@ interface YouTubePlaybackScope {
   frameResources: readonly MediaResource[]
 }
 
+/** A manifest can be marked protected before the player attaches MediaKeys. */
+export function hasProtectedYouTubeManifest(
+  pageUrl: string,
+  localMetadata: Iterable<{ fingerprint: string; pageUrl: string }>,
+  resources: ReadonlyMap<string, MediaResource>,
+  frameResources: ReadonlyMap<string, MediaResource>,
+): boolean {
+  for (const manifest of localMetadata) {
+    if ((resources.get(manifest.fingerprint)?.drmProtected || frameResources.get(manifest.fingerprint)?.drmProtected)
+      && sameSiteVideoIdentity(manifest.pageUrl, pageUrl)) return true
+  }
+  return false
+}
+
 export function refreshedYouTubeFrameResource(
   current: MediaResource | undefined,
   resource: MediaResource,
