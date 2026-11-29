@@ -80,6 +80,8 @@ def run(args):
               'checks': [], 'components': {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in [cli, engine]}}
     requests = []
     payload = bytes(range(256)) * 32768
+    lifecycle_cutoff = len(payload) - 256 * 1024
+    release_lifecycle_tail = threading.Event()
     large_zip = archive([('目录/文件.txt', b'hello'), ('payload.bin', payload)])
     central_zip = archive([(f'entry-{i:05}.txt', b'') for i in range(2200)])
     state = {'version': 1, 'broken': False, 'outside': 0, 'changing': 0}
@@ -159,12 +161,12 @@ def run(args):
                 return
             for offset in range(start, end + 1, 32768):
                 chunk = data[offset:min(offset + 32768, end + 1)]
+                if path == '/fixture.bin' and offset + len(chunk) > lifecycle_cutoff:
+                    release_lifecycle_tail.wait()
                 try:
                     self.wfile.write(chunk); self.wfile.flush(); record['bytes'] += len(chunk)
                 except OSError:
                     break
-                if path == '/fixture.bin':
-                    time.sleep(.004)
 
     def save():
         args.report.write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding='utf-8')
@@ -231,12 +233,15 @@ def run(args):
             item=invoke('add',base+'/fixture.bin','--name','中文 文件.bin','--dir',args.work/'downloads'/'中文 空格','--paused')['tasks'][0]
             task_id=item['task_id']; assert item['status']=='paused'
             assert task(task_id)['downloaded_bytes']==0
-            invoke('resume', task_id)
-            until(lambda:task(task_id),lambda t:t['downloaded_bytes']>0)
-            invoke('pause',task_id)
-            until(lambda:task(task_id),lambda t:t['status']=='paused' and t['active_workers']==0)
-            stop_core(); invoke('list')
-            assert invoke('show',task_id)['tasks'][0]['status']=='paused'
+            try:
+                invoke('resume', task_id)
+                until(lambda:task(task_id),lambda t:t['status']=='downloading' and 0 < t['downloaded_bytes'] < len(payload))
+                invoke('pause',task_id)
+                until(lambda:task(task_id),lambda t:t['status']=='paused' and t['active_workers']==0)
+                stop_core(); invoke('list')
+                assert invoke('show',task_id)['tasks'][0]['status']=='paused'
+            finally:
+                release_lifecycle_tail.set()
             invoke('resume',task_id)
             complete=until(lambda:task(task_id),lambda t:t['status'] in ['completed','failed'])
             assert complete['status']=='completed',complete
@@ -358,15 +363,15 @@ def run(args):
         def crawl_limits():
             before = len(requests)
             p = create_project('/site/index.html', max_pages=1)
-            p = until(lambda:project(p['id']), lambda q:q['status']=='paused')
-            assert p['visited_pages']==1 and '上限' in p['reason'], p
+            p = until(lambda:project(p['id']), lambda q:q['status']=='ready')
+            assert p['visited_pages']==1 and p['reason']=='达到页面数量上限', p
             assert not any(r['path']=='/site/next.html' for r in requests[before:])
             invoke('crawl','resume',p['id'],code=4)
             before = len(requests)
             depth = create_project('/site/index.html', offline=True, max_depth=0)
             depth = until(lambda:project(depth['id']), lambda q:q['status']=='ready')
             assert depth['visited_pages']==1 and not any(r['path']=='/site/next.html' for r in requests[before:])
-            return {'page_limit_paused':True,'limit_resume_refused':True,'depth_boundary_preserved':True}
+            return {'page_limit_ready':True,'limit_resume_refused':True,'depth_boundary_preserved':True}
         check('crawl-page-and-depth-limits',crawl_limits)
 
         def scheduled_context_and_periodic_sync():
