@@ -34,6 +34,8 @@ struct SubmittingHandoff {
     abandoned: bool,
 }
 
+const DETAILS_LOG_REFRESHING: &str = "正在刷新任务日志…";
+
 pub struct Workbench {
     pub window: WorkbenchWindow,
     state: Rc<RefCell<TaskList>>,
@@ -1454,6 +1456,9 @@ impl Workbench {
     }
 
     fn job(&self, job: WorkbenchJob) -> bool {
+        if job_opens_shell_target(&job) {
+            native_window::allow_foreground_handoff();
+        }
         self.enqueue(&self.commands.borrow(), job)
     }
 
@@ -2043,6 +2048,10 @@ impl Workbench {
                             if *id == task_id {
                                 self.details_full_log.set(true);
                                 window.set_logs(lines.join("\n").into());
+                                if window.get_footer_status() == DETAILS_LOG_REFRESHING {
+                                    window.set_footer_tone("success".into());
+                                    window.set_footer_status("任务日志已刷新".into());
+                                }
                             }
                         }
                     }
@@ -2631,7 +2640,7 @@ impl Workbench {
                     }
                     "logs" => {
                         window.set_footer_tone("info".into());
-                        window.set_footer_status("正在刷新任务日志…".into());
+                        window.set_footer_status(DETAILS_LOG_REFRESHING.into());
                         this.send(CoreCommand::GetTaskLog {
                             task_id: id.clone(),
                         });
@@ -3392,6 +3401,25 @@ pub(crate) fn apply_passive_clipboard_prefill(editor: &TaskEditorWindow, raw: &s
     editor.set_result_tone("info".into());
     editor.set_result("已自动填入剪贴板链接".into());
     true
+}
+
+fn command_opens_shell_target(command: &CoreCommand) -> bool {
+    match command {
+        CoreCommand::OpenCompleted { .. } => true,
+        CoreCommand::TaskAction { action, .. } => matches!(action.as_str(), "open" | "open_folder"),
+        _ => false,
+    }
+}
+
+fn job_opens_shell_target(job: &WorkbenchJob) -> bool {
+    match job {
+        WorkbenchJob::Request(request) => matches!(
+            request.as_ref(),
+            CorePipeRequest::Command { command, .. } if command_opens_shell_target(command)
+        ),
+        WorkbenchJob::Batch(_, commands) => commands.iter().any(command_opens_shell_target),
+        WorkbenchJob::Snapshot(_) => false,
+    }
 }
 
 fn kind_label(kind: ResourceKind) -> &'static str {

@@ -235,6 +235,18 @@ pub(crate) fn repaint_video_parent(window: &Window) {
     window.request_redraw();
 }
 
+/// Lets Core hand the foreground to the Explorer or viewer window it opens on the
+/// user's behalf; without this Windows leaves that window behind the workbench.
+pub fn allow_foreground_handoff() {
+    #[cfg(windows)]
+    // SAFETY: `AllowSetForegroundWindow` takes a plain process id and has no pointer arguments.
+    unsafe {
+        windows_sys::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow(
+            windows_sys::Win32::UI::WindowsAndMessaging::ASFW_ANY,
+        );
+    }
+}
+
 pub fn activate(window: &Window) {
     if let Some(handle) = hwnd(window) {
         hls_client::activate_window(handle);

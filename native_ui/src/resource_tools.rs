@@ -487,6 +487,7 @@ impl ResourceTools {
                             *item = project.clone();
                         }
                     }
+                    self.set_project_labels(&current);
                     drop(current);
                     self.render_project();
                 }
@@ -561,19 +562,7 @@ impl ResourceTools {
                         current.push(project.clone());
                     }
                 }
-                self.window.set_projects(ModelRc::new(VecModel::from(
-                    current
-                        .iter()
-                        .map(|p| {
-                            format!(
-                                "{} · {}",
-                                crate::safe_display_url(&p.spec.entry_url),
-                                p.status
-                            )
-                            .into()
-                        })
-                        .collect::<Vec<_>>(),
-                )));
+                self.set_project_labels(&current);
                 let index = selected
                     .and_then(|id| current.iter().position(|p| p.id == id))
                     .unwrap_or(current.len().saturating_sub(1));
@@ -735,6 +724,22 @@ impl ResourceTools {
             )
             .into(),
         );
+    }
+
+    fn set_project_labels(&self, projects: &[CrawlProject]) {
+        self.window.set_projects(ModelRc::new(VecModel::from(
+            projects
+                .iter()
+                .map(|p| {
+                    format!(
+                        "{} · {}",
+                        crate::safe_display_url(&p.spec.entry_url),
+                        p.status
+                    )
+                    .into()
+                })
+                .collect::<Vec<_>>(),
+        )));
     }
 
     fn render_project(&self) {
