@@ -1019,13 +1019,18 @@ fn download_hls_scoped_with_control(
                 .any(|item| item.segment.is_part);
         if previewable {
             let marker_root = control.parent().unwrap_or(task_dir);
+            let mut ready_maps = HashSet::new();
             for item in prepared.iter().chain(&audio_prepared) {
                 if item.needs_download {
                     super::preview::reset_ready(marker_root, &item.path)?;
                 } else {
                     super::preview::mark_ready(marker_root, &item.path)?;
                 }
-                if let Some(map) = &item.init_map_path {
+                if let Some(map) = item
+                    .init_map_path
+                    .as_ref()
+                    .filter(|map| ready_maps.insert(*map))
+                {
                     super::preview::mark_ready(marker_root, map)?;
                 }
             }
@@ -4924,9 +4929,15 @@ mod tests {
         let server_phase = Arc::clone(&phase);
         let preview_seen = Arc::new(AtomicBool::new(false));
         let server_preview_seen = Arc::clone(&preview_seen);
+        let flushes_at_first_segment = Arc::new(std::sync::OnceLock::new());
+        let server_flushes = Arc::clone(&flushes_at_first_segment);
         let origin = super::super::harness::serve_dynamic(Arc::new(move |path, _| {
             seen.lock().unwrap().push(path.to_string());
             let phase = server_phase.load(Ordering::SeqCst);
+            if path.ends_with(".ts") {
+                server_flushes
+                    .get_or_init(|| super::super::preview::ready_disk_flushes(&server_root));
+            }
             if (phase == 0 && path == "/a1.ts") || (phase == 1 && path == "/v1.ts") {
                 if phase == 0 {
                     server_preview_seen
@@ -4936,7 +4947,7 @@ mod tests {
             }
             Some(match path {
                 "/master.m3u8" => b"#EXTM3U\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"a\",NAME=\"Audio\",DEFAULT=YES,URI=\"audio.m3u8\"\n#EXT-X-STREAM-INF:BANDWIDTH=800000,AUDIO=\"a\"\nvideo.m3u8\n".to_vec(),
-                "/video.m3u8" => b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXTINF:4,\nv0.ts\n#EXTINF:4,\nv1.ts\n#EXT-X-ENDLIST\n".to_vec(),
+                "/video.m3u8" => b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-MAP:URI=\"init.mp4\"\n#EXTINF:4,\nv0.ts\n#EXTINF:4,\nv1.ts\n#EXT-X-ENDLIST\n".to_vec(),
                 "/audio.m3u8" => b"#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXTINF:1,\na0.ts\n#EXTINF:1,\na1.ts\n#EXTINF:1,\na2.ts\n#EXTINF:1,\na3.ts\n#EXTINF:1,\na4.ts\n#EXT-X-ENDLIST\n".to_vec(),
                 _ => b"fragment bytes".to_vec(),
             })
@@ -4957,6 +4968,7 @@ mod tests {
         };
         assert_eq!(run().unwrap_err(), "paused");
         assert!(preview_seen.load(Ordering::SeqCst));
+        assert_eq!(flushes_at_first_segment.get(), Some(&1));
         let video = root.join("segments/000000.ts");
         let audio = root.join("audio/segments/000000.ts");
         assert_eq!(fs::read(&video).unwrap(), b"fragment bytes");

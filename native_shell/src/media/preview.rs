@@ -710,7 +710,7 @@ fn ready_disk_loads(root: &Path) -> u64 {
 }
 
 #[cfg(test)]
-fn ready_disk_flushes(root: &Path) -> u64 {
+pub(super) fn ready_disk_flushes(root: &Path) -> u64 {
     ready_segments()
         .lock()
         .unwrap_or_else(|error| error.into_inner())
