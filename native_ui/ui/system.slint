@@ -43,9 +43,10 @@ export component SystemWindow inherits Window {
             HotScrollView {
                 x: 16px; y: 16px; width: parent.width - 32px; height: parent.height - 32px;
                 horizontal-scrollbar-policy: always-off;
-                viewport-width: self.width;
+                viewport-width: self.visible-width;
                 viewport-height: contents.min-height;
                 contents := VerticalLayout {
+                    width: parent.visible-width;
                     height: self.min-height; spacing: 14px; alignment: start;
                     if root.page == "browser": VerticalLayout {
                         spacing: 14px; alignment: start;

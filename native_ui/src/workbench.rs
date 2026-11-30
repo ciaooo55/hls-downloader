@@ -3205,7 +3205,8 @@ fn sync_settings_edit_status(editor: &SettingsEditor) {
         editor
             .window
             .set_status("有未保存的更改，点击「保存设置」生效".into());
-    } else {
+    } else if editor.window.get_status_tone() != "success" {
+        // Keep "设置已保存" when the SettingsChanged reload that follows a save arrives.
         editor.window.set_status("".into());
     }
 }

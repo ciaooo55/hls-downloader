@@ -176,6 +176,29 @@ fn apply_caption_theme(
                 };
                 crate::trace(&format!("native caption dark={dark} attribute={attribute} value={value:#010x} hresult={result:#010x}"));
             }
+            // Windows 10 only repaints the caption on the next activation change; force a frame
+            // refresh on visible windows so switching themes does not leave a stale title bar.
+            // Hidden windows get a fresh frame on show; refreshing them clears the client area
+            // that the partial software renderer would not repaint.
+            if window.is_visible() {
+                use windows_sys::Win32::UI::WindowsAndMessaging::{
+                    SetWindowPos, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+                    SWP_NOZORDER,
+                };
+                // SAFETY: `handle` is the live window handle for `window`; only the frame is refreshed.
+                unsafe {
+                    SetWindowPos(
+                        handle as _,
+                        std::ptr::null_mut(),
+                        0,
+                        0,
+                        0,
+                        0,
+                        SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+                    );
+                }
+                repaint_video_parent(window);
+            }
         }
     }
     #[cfg(not(windows))]
