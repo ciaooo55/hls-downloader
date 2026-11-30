@@ -25,13 +25,13 @@ try {
     )
     $regressionRuns = @{}
     foreach ($check in @(
-        @{ Workflow = 'verify-v7-candidate-browsers.yml'; Artifact = "HLSDownloader-browser-regression-$sha"; Directory = 'browser-regression' },
-        @{ Workflow = 'verify-v7-native-candidate.yml'; Artifact = "HLSDownloader-v7-native-acceptance-$sha"; Directory = 'native-regression' }
+        @{ Workflow = 'verify-v7-candidate-browsers.yml'; Title = "Browser candidate $($run[0].id)"; Artifact = "HLSDownloader-browser-regression-$sha"; Directory = 'browser-regression' },
+        @{ Workflow = 'verify-v7-native-candidate.yml'; Title = "Native candidate $($run[0].id) (full)"; Artifact = "HLSDownloader-v7-native-acceptance-$sha"; Directory = 'native-regression' }
     )) {
-        $checks = & gh.exe api "repos/$Repository/actions/workflows/$($check.Workflow)/runs?head_sha=$sha&status=success&per_page=100" | ConvertFrom-Json
+        $checks = & gh.exe api --paginate --slurp "repos/$Repository/actions/workflows/$($check.Workflow)/runs?head_sha=$sha&branch=main&event=workflow_dispatch&status=success&per_page=100" | ConvertFrom-Json
         if ($LASTEXITCODE -ne 0) { throw "Could not query $($check.Workflow)." }
-        $checkRun = @($checks.workflow_runs | Where-Object { $_.head_sha -eq $sha -and $_.head_branch -eq 'main' -and $_.event -eq 'workflow_dispatch' -and $_.conclusion -eq 'success' } | Sort-Object run_number -Descending | Select-Object -First 1)
-        if ($checkRun.Count -ne 1) { throw "No successful same-source $($check.Workflow) exists for $sha." }
+        $checkRun = @($checks.workflow_runs | Where-Object { $_.display_title -ceq $check.Title } | Sort-Object run_number -Descending | Select-Object -First 1)
+        if ($checkRun.Count -ne 1) { throw "No successful '$($check.Title)' run exists for main $sha." }
         $metadata = & gh.exe api "repos/$Repository/actions/runs/$($checkRun[0].id)/artifacts?per_page=100" | ConvertFrom-Json
         if ($LASTEXITCODE -ne 0) { throw 'Could not query regression artifacts.' }
         $entries += @{ Name = $check.Artifact; Directory = $check.Directory; Available = $metadata.artifacts }

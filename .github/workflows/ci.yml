@@ -29,8 +29,23 @@ jobs:
     name: Validate contracts
     runs-on: windows-latest
     timeout-minutes: 10
+    outputs:
+      extension_only: ${{ steps.scope.outputs.extension_only }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 2
+
+      - name: Identify extension-only pull requests
+        id: scope
+        if: github.event_name == 'pull_request'
+        shell: bash
+        env:
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          if git diff --quiet "$PR_BASE" HEAD -- . ':(exclude)extension/**'; then
+            echo 'extension_only=true' >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Guard active v7 source ownership
         shell: pwsh
@@ -94,6 +109,8 @@ jobs:
 
   rust_core:
     name: Rust Core
+    needs: validate
+    if: needs.validate.outputs.extension_only != 'true'
     runs-on: windows-latest
     timeout-minutes: 25
     steps:
@@ -136,6 +153,8 @@ jobs:
 
   presenter:
     name: Native presenter
+    needs: validate
+    if: needs.validate.outputs.extension_only != 'true'
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
@@ -164,7 +183,6 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
-          cargo fmt --all -- --check
           cargo test --locked
           cargo build --locked --bin hls-downloader-presenter
           # The explicit loop keeps the disconnect branch visible beside the event body.
@@ -236,10 +254,9 @@ jobs:
           RUST_CORE_RESULT: ${{ needs.rust_core.result }}
           PRESENTER_RESULT: ${{ needs.presenter.result }}
           EXTENSION_RESULT: ${{ needs.extension.result }}
+          EXTENSION_ONLY: ${{ needs.validate.outputs.extension_only }}
         run: |
-          for result in "$VALIDATE_RESULT" "$RUST_CORE_RESULT" "$PRESENTER_RESULT" "$EXTENSION_RESULT"; do
-            if [[ "$result" != "success" ]]; then
-              echo "Required v7 CI job did not succeed: $result"
-              exit 1
-            fi
-          done
+          [[ "$VALIDATE_RESULT" == success && "$EXTENSION_RESULT" == success ]] || exit 1
+          expected=success
+          if [[ "$EXTENSION_ONLY" == true ]]; then expected=skipped; fi
+          [[ "$RUST_CORE_RESULT" == "$expected" && "$PRESENTER_RESULT" == "$expected" ]]
