@@ -1837,31 +1837,35 @@ impl Workbench {
                 self.job(WorkbenchJob::Snapshot(self.id()));
             }
             "import" => {
-                match file_dialogs::files(native_window::hwnd(self.window.window()), false) {
+                match file_dialogs::files(
+                    native_window::hwnd(self.window.window()),
+                    file_dialogs::FileDialog::ImportTasks,
+                ) {
                     Ok(paths) if !paths.is_empty() => self.send(CoreCommand::ImportPaths { paths }),
                     Err(error) => self.show_notice("error", error),
                     _ => {}
                 }
             }
             "export" => {
-                match file_dialogs::files(native_window::hwnd(self.window.window()), true) {
+                match file_dialogs::files(
+                    native_window::hwnd(self.window.window()),
+                    file_dialogs::FileDialog::ExportTasks,
+                ) {
                     Ok(paths) if !paths.is_empty() => {
                         let id = self.id();
                         let path = PathBuf::from(&paths[0]);
-                        let format = if path.extension().is_some_and(|ext| ext == "txt") {
-                            "txt"
-                        } else {
-                            "json"
-                        };
+                        let format = path
+                            .extension()
+                            .and_then(|ext| ext.to_str())
+                            .unwrap_or_default()
+                            .to_owned();
                         let task_ids = self.state.borrow().selected.iter().cloned().collect();
-                        self.exports.borrow_mut().insert(id, path);
-                        self.request(CorePipeRequest::Command {
+                        if self.request(CorePipeRequest::Command {
                             request_id: id,
-                            command: CoreCommand::ExportTasks {
-                                task_ids,
-                                format: format.into(),
-                            },
-                        });
+                            command: CoreCommand::ExportTasks { task_ids, format },
+                        }) {
+                            self.exports.borrow_mut().insert(id, path);
+                        }
                     }
                     Err(error) => self.show_notice("error", error),
                     _ => {}
@@ -2184,6 +2188,7 @@ impl Workbench {
                 }
                 self.show_notice("error", message.clone());
                 if let Some(req_id) = request_id {
+                    self.exports.borrow_mut().remove(&req_id);
                     if let Some(submitting) =
                         self.editor_submitting_handoffs.borrow_mut().remove(&req_id)
                     {
@@ -2378,7 +2383,7 @@ impl Workbench {
                     _ => {}
                 }
             } else {
-                let picked = file_dialogs::files(owner, false);
+                let picked = file_dialogs::files(owner, file_dialogs::FileDialog::RequestBody);
                 let editor = self.editor.borrow();
                 let Some(editor) = editor.as_ref() else {
                     return;
@@ -4894,11 +4899,16 @@ mod file_selection_tests {
 
         // Transport connection failure flips engine-online to false and shows an error notice
         // that does NOT auto-expire after 5s.
+        workbench
+            .exports
+            .borrow_mut()
+            .insert(99, PathBuf::from("tasks.csv"));
         workbench.response(CorePipeResponse::Error {
             request_id: Some(99),
             code: "ui_connection".into(),
             message: "命名管道连接中断".into(),
         });
+        assert!(workbench.exports.borrow().is_empty());
         assert!(!workbench.window.get_engine_online());
         assert_eq!(
             workbench.window.get_connection().as_str(),

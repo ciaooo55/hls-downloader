@@ -1,6 +1,6 @@
 use crate::{ResourceKind, TaskSnapshot, TaskSpec, DEFAULT_QUEUE_ID};
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::Read;
 use std::path::Path;
@@ -53,6 +53,10 @@ struct ExportTask {
     filename: String,
     #[serde(default)]
     url: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    audio_url: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    source_page_url: String,
     #[serde(default = "default_resource_kind")]
     resource_kind: ResourceKind,
     #[serde(default)]
@@ -96,6 +100,8 @@ impl From<&TaskSnapshot> for ExportTask {
             title: task.title.clone(),
             filename: task.filename.clone(),
             url: redact_export_url(&task.url),
+            audio_url: String::new(),
+            source_page_url: String::new(),
             resource_kind: task.resource_kind,
             status: task.status.clone(),
             downloaded_bytes: task.downloaded_bytes,
@@ -185,6 +191,8 @@ pub fn import_tasks(text: &str) -> Result<Vec<TaskSpec>, String> {
             }
             Ok(TaskSpec {
                 url,
+                audio_url: task.audio_url,
+                source_page_url: crate::motw::redact_url(&task.source_page_url),
                 resource_kind: task.resource_kind,
                 title: task.title,
                 filename: task.filename,
@@ -213,6 +221,15 @@ pub fn export_tasks(
     tasks: &[TaskSnapshot],
     task_ids: &[String],
     requested_format: &str,
+) -> Result<(String, String, usize), String> {
+    export_tasks_with_audio(tasks, task_ids, requested_format, &HashMap::new())
+}
+
+pub(crate) fn export_tasks_with_audio(
+    tasks: &[TaskSnapshot],
+    task_ids: &[String],
+    requested_format: &str,
+    audio_urls: &HashMap<String, String>,
 ) -> Result<(String, String, usize), String> {
     let selected: HashSet<&str> = task_ids.iter().map(String::as_str).collect();
     let mut tasks: Vec<&TaskSnapshot> = tasks
@@ -252,7 +269,17 @@ pub fn export_tasks(
         "json" => serde_json::to_string_pretty(&ExportDocument {
             schema: "hls-downloader.tasks.v1".into(),
             product_version: env!("CARGO_PKG_VERSION").into(),
-            tasks: tasks.into_iter().map(ExportTask::from).collect(),
+            tasks: tasks
+                .into_iter()
+                .map(|task| {
+                    let mut entry = ExportTask::from(task);
+                    if let Some(url) = audio_urls.get(&task.task_id) {
+                        entry.audio_url = redact_export_url(url);
+                        entry.source_page_url = crate::motw::redact_url(&task.source_page_url);
+                    }
+                    entry
+                })
+                .collect(),
         })
         .map_err(|error| format!("任务序列化失败: {error}"))?,
         "csv" => export_csv(&tasks),

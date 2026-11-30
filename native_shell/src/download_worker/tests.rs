@@ -5504,10 +5504,12 @@ fn coordinator_reimports_its_exported_json_as_new_tasks() {
     let source = CoreCoordinator::new(PersistentCore::in_memory().unwrap());
     source
         .dispatch_created(TaskSpec {
-            url: "https://cdn.test/archive.zip".into(),
+            url: "https://cdn.test/video.mp4".into(),
+            audio_url: "https://audio.bilivideo.com/audio.m4a".into(),
+            source_page_url: "https://www.bilibili.com/video/BV1test?session=private".into(),
             resource_kind: crate::ResourceKind::File,
             title: "Archive".into(),
-            filename: "archive.zip".into(),
+            filename: "video.mp4".into(),
             speed_limit_kib: 256,
             download_dir: std::env::temp_dir()
                 .join("hls-import-old-computer")
@@ -5556,7 +5558,15 @@ fn coordinator_reimports_its_exported_json_as_new_tasks() {
             _ => None,
         })
         .unwrap();
-    assert_eq!(snapshot.filename, "archive.zip");
+    assert_eq!(snapshot.filename, "video.mp4");
+    let core = target.lock().unwrap();
+    let spec = core.task_spec(&snapshot.task_id).unwrap();
+    assert_eq!(spec.audio_url, "https://audio.bilivideo.com/audio.m4a");
+    assert!(!data.contains("session=private"));
+    assert_eq!(
+        build_audio_track_headers(spec, &HashMap::new(), &spec.audio_url)["Referer"],
+        "https://www.bilibili.com/video/BV1test"
+    );
     assert_eq!(snapshot.speed_limit_kib, 256);
     assert_eq!(snapshot.download_dir, download_dir.to_string_lossy());
     assert_eq!(snapshot.scheduled_start_at, "2999-01-01T00:00:00Z");

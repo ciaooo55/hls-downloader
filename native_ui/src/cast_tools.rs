@@ -477,7 +477,7 @@ impl CastTools {
                     .borrow()
                     .as_ref()
                     .and_then(|w| native_window::hwnd(w.window()));
-                match file_dialogs::files(owner, false) {
+                match file_dialogs::files(owner, file_dialogs::FileDialog::OpenFile) {
                     Ok(paths) => {
                         if let Some(path) = paths.first() {
                             let path = path.clone();
