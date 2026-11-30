@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -1460,6 +1460,18 @@ fn token_user_sid(token: windows_sys::Win32::Foundation::HANDLE) -> Option<Vec<u
     Some(sid.to_vec())
 }
 
+/// PID of the last Core pipe server that passed the same-user owner check; 0 when none.
+static VERIFIED_CORE_SERVER_PID: AtomicU32 = AtomicU32::new(0);
+
+/// The Core process this client last connected to over the named pipe, after verifying it
+/// runs as the current user. `None` before a pipe connection or over TCP loopback.
+pub fn verified_core_server_pid() -> Option<u32> {
+    match VERIFIED_CORE_SERVER_PID.load(Ordering::Relaxed) {
+        0 => None,
+        pid => Some(pid),
+    }
+}
+
 #[cfg(windows)]
 fn verify_pipe_server_owner(handle: windows_sys::Win32::Foundation::HANDLE) -> Result<(), String> {
     use windows_sys::Win32::Foundation::CloseHandle;
@@ -1517,6 +1529,7 @@ fn verify_pipe_server_owner(handle: windows_sys::Win32::Foundation::HANDLE) -> R
     if server_sid.as_deref() != Some(current_sid.as_slice()) {
         return Err("Core pipe server belongs to a different user".into());
     }
+    VERIFIED_CORE_SERVER_PID.store(server_pid, Ordering::Relaxed);
     Ok(())
 }
 

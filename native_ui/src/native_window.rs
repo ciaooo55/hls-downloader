@@ -258,15 +258,16 @@ pub(crate) fn repaint_video_parent(window: &Window) {
     window.request_redraw();
 }
 
-/// Lets Core hand the foreground to the Explorer or viewer window it opens on the
-/// user's behalf; without this Windows leaves that window behind the workbench.
+/// Lets the verified Core process hand the foreground to the Explorer or viewer window it
+/// opens on the user's behalf; without this Windows leaves that window behind the workbench.
+/// Only that PID is granted, never `ASFW_ANY`, so unrelated processes cannot steal focus.
 pub fn allow_foreground_handoff() {
     #[cfg(windows)]
-    // SAFETY: `AllowSetForegroundWindow` takes a plain process id and has no pointer arguments.
-    unsafe {
-        windows_sys::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow(
-            windows_sys::Win32::UI::WindowsAndMessaging::ASFW_ANY,
-        );
+    if let Some(pid) = hls_client::verified_core_server_pid() {
+        // SAFETY: `AllowSetForegroundWindow` takes a plain process id and has no pointer arguments.
+        unsafe {
+            windows_sys::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow(pid);
+        }
     }
 }
 
