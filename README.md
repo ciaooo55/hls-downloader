@@ -45,7 +45,7 @@ Windows x64 用户请前往 [GitHub Releases](https://github.com/ciaooo55/hls-do
 | 操作系统 | Windows 10 或 Windows 11（64 位） |
 | 处理器架构 | **仅 x64**（内置 `ffmpeg`、`libmpv` 与 `curl-impersonate` 原生组件均为 x64 构建） |
 | 运行环境 | 纯原生 Rust + Slint 构建，无需安装 Java / JRE 或额外运行库 |
-| 安装权限 | EXE / MSI 安装与升级需管理员权限；Portable 便携版解压即用 |
+| 安装权限 | EXE / MSI 默认安装到当前用户的 `%LOCALAPPDATA%\HLSDownloader`。首次安装时 Windows 可能提示提升权限。覆盖升级需要 Windows Installer 的提升权限。Portable ZIP 可解压到用户可写目录直接运行。 |
 | 浏览器扩展 | Chrome、Edge 等 Chromium 系浏览器或 Firefox（Manifest V3） |
 | 显示与缩放 | 最低分辨率 1024×600，支持系统高 DPI 缩放与浅色 / 深色 / 跟随系统主题 |
 

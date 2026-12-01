@@ -45,7 +45,7 @@ The setup wizard supports choosing a custom installation directory. By default, 
 | Operating system | Windows 10 or Windows 11 (64-bit) |
 | CPU architecture | **x64 only** (bundled native `ffmpeg`, `libmpv`, and `curl-impersonate` binaries target x64) |
 | Runtime | Pure native Rust + Slint — no Java / JRE or external runtime required |
-| Privileges | Administrator rights for EXE / MSI install or upgrade; none required for Portable ZIP |
+| Privileges | The EXE and MSI install to `%LOCALAPPDATA%\HLSDownloader` for the current user by default. Windows may prompt for elevation on first install. In-place upgrades require elevated installation privileges. To use the Portable ZIP, extract it to a folder you can write to. |
 | Browser | Chrome, Edge (Chromium), or Firefox (Manifest V3) for browser integration |
 | Display | 1024×600 minimum; automatic system DPI scaling with Light, Dark, and System themes |
 
