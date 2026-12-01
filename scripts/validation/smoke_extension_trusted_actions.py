@@ -22,6 +22,7 @@ from selenium.webdriver.common.keys import Keys
 from selenium.webdriver.support.ui import WebDriverWait
 
 from validation_workspace import test_tmp
+from smoke_extension_tvbox_real import click_tvbox_action
 
 
 BRIDGE = """
@@ -68,7 +69,10 @@ def run(args):
         server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), handler)
         threading.Thread(target=server.serve_forever, daemon=True).start()
         options = Options()
+        options.page_load_strategy = 'eager'
         options.add_argument('--headless=new')
+        options.add_argument('--no-first-run')
+        options.add_argument('--disable-default-apps')
         options.add_argument('--autoplay-policy=no-user-gesture-required')
         options.add_argument('--window-size=1280,800')
         options.add_argument(f'--user-data-dir={root / "profile"}')
@@ -76,6 +80,7 @@ def run(args):
         try:
             service = Service(executable_path=str(args.driver)) if args.driver else Service()
             with webdriver.Edge(options=options, service=service) as driver:
+                driver.set_page_load_timeout(20)
                 wait = WebDriverWait(driver, 10)
 
                 def load():
@@ -120,6 +125,11 @@ def run(args):
                 wait.until(lambda d: action_count() == 1)
                 assert driver.execute_script('return actions()[0].type') == 'download-now'
                 print(json.dumps({'webdriver_download_allowed': True}), flush=True)
+
+                assert click_tvbox_action(driver), 'TVBox action was not found'
+                wait.until(lambda d: action_count() == 2)
+                assert driver.execute_script('return actions()[1].type') == 'push-to-tv'
+                print(json.dumps({'tvbox_acceptance_click_allowed': True}), flush=True)
 
                 driver.get(f'http://127.0.0.1:{server.server_port}/index.html')
                 driver.execute_script(BRIDGE)
