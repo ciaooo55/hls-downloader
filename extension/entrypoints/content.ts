@@ -1029,6 +1029,7 @@ export default defineContentScript({
       cta.textContent = '下载'
       pill.append(main, cta)
       pill.addEventListener('click', event => {
+        if (!event.isTrusted) return
         event.preventDefault()
         event.stopPropagation()
         const current = qualityPillOptions.get(pill)
@@ -1247,6 +1248,7 @@ export default defineContentScript({
       })
 
       button.addEventListener('click', event => {
+        if (!event.isTrusted) return
         if (state.videoDragged) {
           event.preventDefault()
           event.stopImmediatePropagation()
@@ -1272,16 +1274,19 @@ export default defineContentScript({
       })
 
       hoverDownload.addEventListener('click', event => {
+        if (!event.isTrusted) return
         event.preventDefault()
         event.stopPropagation()
         if (state.choices[0]) sendResource(state.choices[0], hoverDownload)
       })
       hoverCast.addEventListener('click', event => {
+        if (!event.isTrusted) return
         event.preventDefault()
         event.stopPropagation()
         if (state.choices[0]) castResource(resolvePreferredVariant(state.choices[0]), hoverCast)
       })
       hoverTvbox.addEventListener('click', event => {
+        if (!event.isTrusted) return
         event.preventDefault()
         event.stopPropagation()
         if (state.choices[0]) pushToTv(resolvePreferredVariant(state.choices[0]), hoverTvbox)
@@ -1669,7 +1674,8 @@ export default defineContentScript({
       scheduleRender()
     })
 
-    harvestBatchBtn?.addEventListener('click', () => {
+    harvestBatchBtn?.addEventListener('click', event => {
+      if (!event.isTrusted) return
       if (harvestBatchBusy) return
       const selectedItems = currentAllHarvestEntries
         .filter(item => harvestCheckedIds.has(resourceFingerprint(item)))
@@ -1782,10 +1788,18 @@ export default defineContentScript({
         else harvestCheckedIds.delete(fp)
         scheduleRender()
       })
-      downloadBtn.addEventListener('click', () => sendResource(rowState.selected, downloadBtn))
-      resendBtn.addEventListener('click', () => sendResource(rowState.selected, downloadBtn, true))
-      castBtn.addEventListener('click', () => castResource(rowState.selected, castBtn))
-      pushBtn.addEventListener('click', () => pushToTv(rowState.selected, pushBtn))
+      downloadBtn.addEventListener('click', event => {
+        if (event.isTrusted) sendResource(rowState.selected, downloadBtn)
+      })
+      resendBtn.addEventListener('click', event => {
+        if (event.isTrusted) sendResource(rowState.selected, downloadBtn, true)
+      })
+      castBtn.addEventListener('click', event => {
+        if (event.isTrusted) castResource(rowState.selected, castBtn)
+      })
+      pushBtn.addEventListener('click', event => {
+        if (event.isTrusted) pushToTv(rowState.selected, pushBtn)
+      })
       select.addEventListener('change', () => {
         const current = rowState.resource
         const variant = current.variants?.[Number(select.value)]
