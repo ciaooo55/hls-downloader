@@ -4,8 +4,9 @@
 
 ## 元信息
 
-- **同步序号** `#6`，核对日期 `2026-11-30`（UTC+8）。
+- **同步序号** `#7`，核对日期 `2026-12-01`（UTC+8）。
 - **核对基线** `origin/main@bb761072`，含 [PR #183](https://github.com/ciaooo55/hls-downloader/pull/183)。
+- **候选集成分支** `integration/v10-1-candidate-fixes` 保留 #184–#191 的提交，在同一棵源码树验证依赖更新、下载恢复、浏览器接管与 BT 扫描。新增修正涉及扩展 Cookie 授权与设置、隐私和启动说明，以及 FFmpeg 合流和缩略图的输入范围。候选验收结果以该分支提交和候选包摘要为准。
 - 上轮要求认领的浏览器媒体回归门禁 `CR-P1-5` 已合入。云端也已提交对 #160、#161 的独立复核。详见 [PR #163](https://github.com/ciaooo55/hls-downloader/pull/163)、[PR #164](https://github.com/ciaooo55/hls-downloader/pull/164) 和[云端复核回执](docs/sync/CLOUD_REPORT.md)。
 
 - **发布与安全红线（不可违背）**：
