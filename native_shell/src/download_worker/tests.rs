@@ -3044,6 +3044,156 @@ fn default_torrent_creation_publishes_files_without_refetching_metadata() {
 }
 
 #[test]
+fn multifile_torrent_scan_precedes_publication_and_preserves_selected_file_results() {
+    let payload = b"badclean";
+    let address = serve_http_fixture(payload);
+    for case in [
+        "missing",
+        "blocked",
+        "allowed",
+        "selected-clean",
+        "scanner-error",
+    ] {
+        let root = lifecycle_test_root(&format!("bt-scan-{case}"));
+        fs::create_dir_all(root.join("demo")).unwrap();
+        fs::write(root.join("demo/existing.bin"), b"keep existing files").unwrap();
+        let seed = format!("http://{address}/payload");
+        let mut torrent = format!(
+            "d8:url-list{}:{}4:infod5:filesld6:lengthi3e4:pathl7:bad.bineed6:lengthi5e4:pathl3:dir9:clean.bineee4:name4:demo12:piece lengthi8e6:pieces20:",
+            seed.len(), seed
+        ).into_bytes();
+        torrent.extend_from_slice(&crate::crypto_lite::sha1(payload));
+        torrent.extend_from_slice(b"ee");
+        let source = root.join("source.torrent");
+        fs::write(&source, torrent).unwrap();
+        let coordinator = direct_http_coordinator(&root);
+        coordinator.set_settings(BTreeMap::from([
+            ("bt_enable_dht".into(), serde_json::json!(false)),
+            ("av_scan_enabled".into(), serde_json::json!(true)),
+            ("av_scan_fail_on_threat".into(), serde_json::json!(case == "blocked")),
+            ("av_scan_command".into(), serde_json::json!(if case == "missing" {
+                "hls-no-such-scanner {file}".to_string()
+            } else {
+                format!("\"{}\" --ignored --exact download_worker::tests::torrent_publication_scanner_fixture --skip {case} --skip \"{{file}}\"", std::env::current_exe().unwrap().display())
+            })),
+        ])).unwrap();
+        let spec = TaskSpec {
+            url: source.to_string_lossy().into_owned(),
+            resource_kind: ResourceKind::Torrent,
+            filename: "demo".into(),
+            download_dir: root.to_string_lossy().into_owned(),
+            torrent_selection: if case == "selected-clean" {
+                vec![crate::TorrentFileSelection {
+                    index: 1,
+                    path: "dir/clean.bin".into(),
+                    selected: true,
+                }]
+            } else {
+                Vec::new()
+            },
+            ..Default::default()
+        };
+        coordinator
+            .lock()
+            .unwrap()
+            .handle(CoreCommand::CreateTask { spec: spec.clone() })
+            .unwrap();
+        let paths = TaskPaths::for_task("task-1", &spec).unwrap();
+        let result = run_task_with_progress(coordinator.core(), "task-1");
+        let snapshot = coordinator.tasks().unwrap().remove(0);
+        assert_eq!(
+            fs::read(root.join("demo/existing.bin")).unwrap(),
+            b"keep existing files"
+        );
+        let scanned = fs::read_to_string(root.join("scanned.txt")).unwrap_or_default();
+        let scan = snapshot
+            .av_scan
+            .as_ref()
+            .expect("BT must run the configured scanner");
+        if matches!(case, "allowed" | "selected-clean") {
+            result.unwrap();
+            assert_eq!(snapshot.status, "completed", "{case}");
+            let published = PathBuf::from(&snapshot.output_path);
+            assert_eq!(fs::read(published.join("dir/clean.bin")).unwrap(), b"clean");
+            assert_eq!(published.join("bad.bin").exists(), case == "allowed");
+            assert_eq!(
+                scan.state,
+                if case == "allowed" { "threat" } else { "clean" }
+            );
+            let expected: &[&str] = if case == "allowed" {
+                &["bad.bin", "dir/clean.bin"]
+            } else {
+                &["dir/clean.bin"]
+            };
+            assert_eq!(scanned.lines().collect::<Vec<_>>(), expected);
+        } else {
+            let error = result.expect_err("multi-file BT skipped the configured scanner");
+            assert_eq!(
+                scan.state,
+                if case == "blocked" { "threat" } else { "error" }
+            );
+            assert!(
+                error.starts_with(if case == "blocked" {
+                    "av_threat:"
+                } else {
+                    "av_scan_error:"
+                }),
+                "{case}: {error}"
+            );
+            assert_ne!(snapshot.status, "completed");
+            assert_eq!(fs::read(&paths.output).unwrap(), payload);
+            assert!(fs::read_dir(&root).unwrap().all(|entry| {
+                let entry = entry.unwrap();
+                let name = entry.file_name().to_string_lossy().into_owned();
+                !name.starts_with(".hls-torrent-publish-")
+                    && (!name.starts_with("demo") || name == "demo")
+            }));
+            assert_eq!(scanned.lines().count(), usize::from(case != "missing"));
+        }
+        drop(coordinator);
+        fs::remove_dir_all(root).unwrap();
+    }
+}
+
+#[test]
+#[ignore = "Scanner subprocess fixture; invoked only by the BT scan regression"]
+fn torrent_publication_scanner_fixture() {
+    let args: Vec<_> = std::env::args().collect();
+    let path = Path::new(args.last().unwrap());
+    let stage = path
+        .ancestors()
+        .find(|path| {
+            path.file_name()
+                .is_some_and(|name| name.to_string_lossy().starts_with(".hls-torrent-publish-"))
+        })
+        .unwrap();
+    let mut log = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(stage.parent().unwrap().join("scanned.txt"))
+        .unwrap();
+    writeln!(
+        log,
+        "{}",
+        path.strip_prefix(stage)
+            .unwrap()
+            .to_string_lossy()
+            .replace('\\', "/")
+    )
+    .unwrap();
+    drop(log);
+    let bytes = fs::read(path).unwrap();
+    if args.iter().any(|arg| arg == "scanner-error") {
+        eprintln!("scanner timeout during 校验");
+        std::process::exit(2);
+    }
+    if bytes == b"bad" {
+        std::process::exit(1);
+    }
+    assert_eq!(bytes, b"clean");
+}
+
+#[test]
 fn torrent_transfer_reports_bytes_total_and_rate_before_completion() {
     let root = lifecycle_test_root("bt-live-progress");
     fs::create_dir_all(&root).unwrap();
@@ -6475,6 +6625,18 @@ fn failure_diagnostics_classify_local_output_failures_without_false_http_codes()
     assert_eq!(failure.code, "DISK_FULL");
     assert_eq!(failure.http_status, None);
     assert!(failure.hint.contains("空间"));
+    for error in [
+        "av_scan_error: scanner timeout",
+        "av_scan_error: 扫描命令未通过校验",
+        "av_scan_error: virus engine access denied",
+    ] {
+        let stage = failure_stage("checking", error);
+        let failure = task_failure_from_error(error, &stage, "https://cdn.test/file", 1, false);
+        assert_eq!(failure.code, "AV_SCAN_FAILED");
+        assert_eq!(failure.stage, "av_scan");
+        assert!(!is_auto_retryable_task_failure(&failure.code, error));
+        assert!(failure.hint.contains("扫描器配置"));
+    }
 }
 
 #[test]

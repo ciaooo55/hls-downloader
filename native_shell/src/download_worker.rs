@@ -4553,6 +4553,7 @@ fn run_task_with_throttle(
                     &meta,
                     &latest_spec.torrent_selection,
                     output_policy(&core).0 == "skip" && !latest_spec.preserve_existing_output,
+                    |files, total| scan_payloads(&core, task_id, &paths, files, total),
                 )?;
                 remember_published(&paths, &published);
                 finish_published_task(
@@ -5406,7 +5407,17 @@ fn task_failure_from_error(
 ) -> crate::TaskFailure {
     let lower = error.to_ascii_lowercase();
     let http_status = extract_http_status(error);
-    let (code, hint) = if lower.starts_with("range response rejected:") {
+    let (code, hint) = if lower.starts_with("av_scan_error:") {
+        (
+            "AV_SCAN_FAILED".into(),
+            "安全扫描未能完成，文件未发布；请检查扫描器配置后重试".into(),
+        )
+    } else if lower.starts_with("av_threat:") {
+        (
+            "AV_THREAT".into(),
+            "安全扫描发现风险，文件不会发布到最终目录".into(),
+        )
+    } else if lower.starts_with("range response rejected:") {
         (
             "RANGE_UNSUPPORTED".into(),
             "服务器未按请求返回有效的分段数据，无法安全续传。已下载的缓存会保留；请回到来源页面重新获取地址并新建任务，不要反复重试原任务".into(),
@@ -5564,6 +5575,7 @@ fn is_auto_retryable_task_failure(failure_code: &str, error: &str) -> bool {
             | "MEDIA_MERGE_FAILED"
             | "FFMPEG_MISSING"
             | "AV_THREAT"
+            | "AV_SCAN_FAILED"
             | "INVALID_URL"
             | "DRM_PROTECTED"
             | "NETWORK_POLICY"
@@ -5579,7 +5591,8 @@ fn is_auto_retryable_task_failure(failure_code: &str, error: &str) -> bool {
         }
     }
     let lower = error.to_ascii_lowercase();
-    if lower.starts_with("resource identity changed:")
+    if lower.starts_with("av_scan_error:")
+        || lower.starts_with("resource identity changed:")
         || lower.starts_with("range response rejected:")
         || lower.starts_with("ffmpeg ")
         || lower.contains("local playlist missing for ffmpeg")
@@ -5605,7 +5618,9 @@ fn is_size_disagreement(lower: &str) -> bool {
 }
 fn failure_stage(current: &str, error: &str) -> String {
     let lower = error.to_ascii_lowercase();
-    if lower.starts_with("ffmpeg ")
+    if lower.starts_with("av_scan_error:") || lower.starts_with("av_threat:") {
+        "av_scan".into()
+    } else if lower.starts_with("ffmpeg ")
         || is_missing_ffmpeg_error(&lower)
         || lower.contains("local playlist missing for ffmpeg")
     {
@@ -5703,6 +5718,57 @@ fn output_policy(core: &Arc<Mutex<PersistentCore>>) -> (String, bool) {
     )
 }
 
+fn scan_payloads(
+    core: &Arc<Mutex<PersistentCore>>,
+    task_id: &str,
+    paths: &TaskPaths,
+    payloads: &[PathBuf],
+    actual: u64,
+) -> Result<(), String> {
+    let (enabled, template, fail_on_threat) = {
+        let guard = core
+            .lock()
+            .map_err(|_| "v7 Core mutex poisoned".to_string())?;
+        let store = guard.store();
+        (
+            store.setting_bool("av_scan_enabled", false)?,
+            store.setting_string("av_scan_command", "")?,
+            store.setting_bool("av_scan_fail_on_threat", true)?,
+        )
+    };
+    if !enabled {
+        return Ok(());
+    }
+    mark_progress(core, task_id, actual, Some(actual), "av_scan", "checking")?;
+    let mut threat_seen = false;
+    for payload in payloads {
+        ensure_publish_allowed(&paths.control)?;
+        let result = crate::av_scan::scan_file(payload, &template);
+        // A later clean file must not hide a threat the user chose to allow.
+        if !threat_seen || result.state == "error" {
+            core.lock()
+                .map_err(|_| "v7 Core mutex poisoned".to_string())?
+                .set_av_scan_result(
+                    task_id,
+                    AvScanStatus {
+                        state: result.state.clone(),
+                        engine: result.engine.clone(),
+                        detail: result.detail.clone(),
+                    },
+                )?;
+        }
+        // Scanner failure is unknown safety, independent of the threat policy.
+        if result.state == "error" {
+            return Err(format!("av_scan_error: {}", result.detail));
+        }
+        if result.state == "threat" && fail_on_threat {
+            return Err(format!("av_threat: {}", result.detail));
+        }
+        threat_seen |= result.state == "threat";
+    }
+    Ok(())
+}
+
 fn complete_payload(
     core: &Arc<Mutex<PersistentCore>>,
     task_id: &str,
@@ -5759,51 +5825,7 @@ fn complete_payload(
             }
         }
     }
-    let scan_enabled = core
-        .lock()
-        .ok()
-        .and_then(|guard| guard.store().setting_bool("av_scan_enabled", false).ok())
-        .unwrap_or(false);
-    if scan_enabled {
-        let template = core
-            .lock()
-            .ok()
-            .and_then(|guard| guard.store().setting_string("av_scan_command", "").ok())
-            .unwrap_or_default();
-        let result = crate::av_scan::scan_file(payload, &template);
-        core.lock()
-            .map_err(|_| "v7 Core mutex poisoned".to_string())?
-            .set_av_scan_result(
-                task_id,
-                AvScanStatus {
-                    state: result.state.clone(),
-                    engine: result.engine.clone(),
-                    detail: result.detail.clone(),
-                },
-            )?;
-        let fail_on_threat = core
-            .lock()
-            .ok()
-            .and_then(|guard| {
-                guard
-                    .store()
-                    .setting_bool("av_scan_fail_on_threat", true)
-                    .ok()
-            })
-            .unwrap_or(true);
-        // `error` 不是扫描结果，是"扫描没跑起来"（引擎崩溃/超时、命令被校验
-        // 拒绝、产物消失）。用户把 av_scan_enabled 打开，产品就不能用"没查出
-        // 威胁"冒充"查过了"。这一条不受 fail_on_threat 影响：那个开关只决定
-        // "发现威胁时是否阻止"，不决定"扫描状态未知时是否放行"。
-        if result.state == "error" {
-            mark_progress(core, task_id, actual, Some(actual), "av_scan", "checking")?;
-            return Err(format!("av_scan_error: {}", result.detail));
-        }
-        if result.state == "threat" && fail_on_threat {
-            mark_progress(core, task_id, actual, Some(actual), "av_scan", "checking")?;
-            return Err(format!("av_threat: {}", result.detail));
-        }
-    }
+    scan_payloads(core, task_id, paths, &[payload.to_path_buf()], actual)?;
     let (policy, keep_temp) = output_policy(core);
     let policy = if spec.preserve_existing_output {
         "rename"
