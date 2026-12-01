@@ -554,6 +554,7 @@ pub(crate) fn publish_torrent_directory(
     meta: &TorrentMeta,
     selections: &[TorrentFileSelection],
     skip_existing: bool,
+    before_publish: impl FnOnce(&[PathBuf], u64) -> Result<(), String>,
 ) -> Result<(PathBuf, u64), String> {
     use std::io::{Seek, SeekFrom};
     static PUBLISH_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -572,6 +573,7 @@ pub(crate) fn publish_torrent_directory(
     fs::create_dir(&stage).map_err(|error| error.to_string())?;
     let result = (|| {
         let mut total = 0u64;
+        let mut staged_files = Vec::new();
         for selection in checked.iter().filter(|item| item.selected) {
             if !control.as_os_str().is_empty() {
                 check_torrent_control(control)?;
@@ -619,9 +621,13 @@ pub(crate) fn publish_torrent_directory(
                 return Err(format!("种子临时数据不完整: {}", file.path));
             }
             output.sync_all().map_err(|error| error.to_string())?;
+            drop(output);
+            staged_files.push(target);
             total += copied;
         }
 
+        // Check the actual selected files before publishing or holding the publication lock.
+        before_publish(&staged_files, total)?;
         // Publish the directory as a unit. Never merge into an existing tree:
         // it can contain unrelated user data or links outside the download root.
         let _guard = PUBLISH_LOCK
@@ -3119,10 +3125,16 @@ mod tests {
                 },
             ],
         };
-        assert!(
-            publish_torrent_directory(&payload, &destination, Path::new(""), &meta, &[], true)
-                .is_err()
-        );
+        assert!(publish_torrent_directory(
+            &payload,
+            &destination,
+            Path::new(""),
+            &meta,
+            &[],
+            true,
+            |_, _| Ok(())
+        )
+        .is_err());
         assert_eq!(fs::read(destination.join("one.bin")).unwrap(), b"old-one");
         assert_eq!(fs::read(destination.join("two.bin")).unwrap(), b"old-two");
         #[cfg(windows)]
@@ -3153,7 +3165,8 @@ mod tests {
                 Path::new(""),
                 &linked,
                 &[],
-                true
+                true,
+                |_, _| Ok(())
             )
             .is_err());
             assert_eq!(fs::read(outside.join("out.bin")).unwrap(), b"old-outside");
@@ -3470,6 +3483,7 @@ mod tests {
                 selected: true,
             }],
             true,
+            |_, _| Ok(()),
         )
         .unwrap();
         assert_eq!(total, 2);
@@ -4093,9 +4107,16 @@ mod tests {
                 selected: true,
             },
         ];
-        let (_, written) =
-            publish_torrent_directory(&output, &destination, Path::new(""), &meta, &selected, true)
-                .unwrap();
+        let (_, written) = publish_torrent_directory(
+            &output,
+            &destination,
+            Path::new(""),
+            &meta,
+            &selected,
+            true,
+            |_, _| Ok(()),
+        )
+        .unwrap();
         assert_eq!(written, meta.files[0].size + meta.files[2].size);
         assert_eq!(
             fs::read(destination.join("keep/alpha.bin")).unwrap(),
