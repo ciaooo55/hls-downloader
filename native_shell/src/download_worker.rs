@@ -1740,24 +1740,23 @@ impl CoreCoordinator {
             return self.import_curl_command(&command, options);
         }
         if let CoreCommand::ExportTasks { task_ids, format } = command {
-            let (tasks, audio_urls) = {
+            let (tasks, media) = {
                 let core = self.lock()?;
                 let tasks = core.tasks();
-                let audio_urls = tasks
+                let media = tasks
                     .iter()
                     .filter_map(|task| {
-                        let url = &core.task_spec(&task.task_id)?.audio_url;
-                        (!url.is_empty()).then(|| (task.task_id.clone(), url.clone()))
+                        let spec = core.task_spec(&task.task_id)?;
+                        Some((
+                            task.task_id.clone(),
+                            (spec.audio_url.clone(), spec.torrent_selection.clone()),
+                        ))
                     })
                     .collect();
-                (tasks, audio_urls)
+                (tasks, media)
             };
-            let (format, data, task_count) = crate::task_export::export_tasks_with_audio(
-                &tasks,
-                &task_ids,
-                &format,
-                &audio_urls,
-            )?;
+            let (format, data, task_count) =
+                crate::task_export::export_tasks_with_media(&tasks, &task_ids, &format, media)?;
             return self.lock()?.emit(CoreEvent::TaskExport {
                 format,
                 data,

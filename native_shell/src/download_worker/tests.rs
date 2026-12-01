@@ -5519,6 +5519,32 @@ fn coordinator_reimports_its_exported_json_as_new_tasks() {
             ..Default::default()
         })
         .unwrap();
+    let torrent = "d4:infod5:filesld6:lengthi3e4:pathl7:one.bineed6:lengthi2e4:pathl7:two.bineee4:name4:demo12:piece lengthi4e6:pieces40:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaee";
+    let (origin, server) = crate::http_engine::serve_redirect_test_responses(vec![format!(
+        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{torrent}",
+        torrent.len()
+    )]);
+    let selection = vec![
+        crate::TorrentFileSelection {
+            index: 0,
+            path: "one.bin".into(),
+            selected: false,
+        },
+        crate::TorrentFileSelection {
+            index: 1,
+            path: "two.bin".into(),
+            selected: true,
+        },
+    ];
+    source
+        .dispatch_created(TaskSpec {
+            url: format!("{origin}/demo.torrent"),
+            resource_kind: ResourceKind::Torrent,
+            torrent_selection: selection.clone(),
+            scheduled_start_at: "2999-01-01T00:00:00Z".into(),
+            ..Default::default()
+        })
+        .unwrap();
     let events = source
         .dispatch(CoreCommand::ExportTasks {
             task_ids: Vec::new(),
@@ -5551,15 +5577,27 @@ fn coordinator_reimports_its_exported_json_as_new_tasks() {
             paths: vec![path.to_string_lossy().into_owned()],
         })
         .unwrap();
-    let snapshot = imported
+    let snapshots: Vec<_> = imported
         .iter()
-        .find_map(|event| match &event.event {
+        .filter_map(|event| match &event.event {
             CoreEvent::TaskCreated { snapshot } => Some(snapshot),
             _ => None,
         })
+        .collect();
+    let snapshot = snapshots
+        .iter()
+        .find(|s| s.resource_kind == ResourceKind::File)
         .unwrap();
+    let bt = snapshots
+        .iter()
+        .find(|s| s.resource_kind == ResourceKind::Torrent)
+        .unwrap();
+    server.join().unwrap();
     assert_eq!(snapshot.filename, "video.mp4");
     let core = target.lock().unwrap();
+    let restored = core.task_spec(&bt.task_id).unwrap();
+    assert_eq!(restored.torrent_selection, selection);
+    assert_eq!(restored.expected_size, Some(2));
     let spec = core.task_spec(&snapshot.task_id).unwrap();
     assert_eq!(spec.audio_url, "https://audio.bilivideo.com/audio.m4a");
     assert!(!data.contains("session=private"));

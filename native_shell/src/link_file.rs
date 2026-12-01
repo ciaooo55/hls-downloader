@@ -5,11 +5,11 @@ use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
-const MAX_LINK_FILE_BYTES: u64 = 256 * 1024;
+pub(crate) const MAX_LINK_FILE_BYTES: u64 = 256 * 1024;
 const MEDIA_PROBE_BYTES: u64 = 4 * 1024;
 const MAX_TORRENT_FILE_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_LINK_URLS: usize = 100;
-const MAX_TEXT_URLS: usize = 1_000;
+pub(crate) const MAX_TEXT_URLS: usize = 1_000;
 const UNSUPPORTED_MEDIA_IMPORT: &str =
     "无法将此本地媒体文件导入为下载任务，请拖入链接文件、种子（.torrent）或下载清单";
 
