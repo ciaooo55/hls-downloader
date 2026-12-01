@@ -268,13 +268,14 @@ def run(args):
                     assert output.stat().st_size == len(payload) and hashlib.sha256(output.read_bytes()).hexdigest() == expected
 
                 def resumed(url, kind, offsets):
+                    # Keep the limit through completion so the old worker cannot drain
+                    # the transfer between the pause response and worker shutdown.
                     task = create(url, resource_kind=kind, speed_limit_kib=256)
                     action(task, "start")
                     wait_task(ipc, task["task_id"], lambda t: t["downloaded_bytes"] >= 262144 or t["status"] == "failed", 4)
                     action(task, "pause")
                     paused = wait_task(ipc, task["task_id"], lambda t: t["status"] == "paused" and t["active_workers"] == 0, 5)
                     assert 0 < paused["downloaded_bytes"] < len(payload), paused
-                    action(task, "speed:0")
                     boundary = len(offsets)
                     action(task, "resume")
                     done = terminal(task)
@@ -569,7 +570,7 @@ def run(args):
                         import ipaddress
                         from pyftpdlib.handlers import TLS_FTPHandler
 
-                        ftps_payload = payload
+                        ftps_payload = payload[:2*1024*1024]
                         ftps_file = root/"ftps-payload.bin"
                         ftps_file.write_bytes(ftps_payload)
                         segmented_payload = (bytes(range(251))*20906)[:5*1024*1024+4321]
@@ -599,7 +600,7 @@ def run(args):
 
                         def run_certutil(arguments):
                             process = subprocess.Popen(["certutil.exe", *arguments], stdout=subprocess.PIPE,
-                                stderr=subprocess.PIPE, text=True,
+                                stderr=subprocess.PIPE, text=True, errors="replace",
                                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
                             try:
                                 stdout, stderr = process.communicate(timeout=30)
@@ -664,14 +665,16 @@ def run(args):
                                     lambda t: t["status"] == "paused" and t["active_workers"] == 0, 11)
                                 checkpoint = paused["downloaded_bytes"]
                                 assert 0 < checkpoint < len(ftps_payload), paused
-                                action(task, "speed:0")
                                 boundary = len(commands)
                                 action(task, "resume")
                                 done = terminal(task)
                                 assert done["status"] == "completed", done
                                 assert Path(done["output_path"]).read_bytes() == ftps_payload
-                                assert any(cmd == "REST" and int(arg) > 0 for cmd, arg in commands[boundary:]), commands[boundary:]
-                                checkpoints.append({"mode": mode, "paused_bytes": checkpoint})
+                                offsets = [int(arg) for cmd, arg in commands[boundary:] if cmd == "REST"]
+                                assert len(offsets) == 1 and checkpoint <= offsets[0] < len(ftps_payload), (
+                                    mode, checkpoint, commands[boundary:])
+                                checkpoints.append({"mode": mode, "paused_bytes": checkpoint,
+                                    "resume_offset": offsets[0]})
                                 boundary = len(transfers)
                                 task = create(f"ftps://qa:test-password@localhost:{port}/ftps-segmented.bin",
                                               resource_kind="ftp", concurrency=4, speed_limit_kib=512)
@@ -694,7 +697,6 @@ def run(args):
                                 paused = wait_task(ipc, task["task_id"], checkpointed, 15)
                                 assert paused["downloaded_bytes"] < len(segmented_payload), paused
                                 saved = json.loads(ranges_file.read_text(encoding="utf-8"))["done"]
-                                action(task, "speed:0")
                                 boundary = len(commands)
                                 action(task, "resume")
                                 done = wait_task(ipc, task["task_id"],
