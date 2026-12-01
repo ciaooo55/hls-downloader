@@ -124,3 +124,43 @@ pub(crate) fn decode(source: &str, seconds: f64) -> Result<String, String> {
     }
     Ok(base64::engine::general_purpose::STANDARD.encode(bytes))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "requires packaged FFmpeg"]
+    fn decodes_elementary_mpeg_video_thumbnail() {
+        let ffmpeg = crate::media::locate_ffmpeg().expect("packaged FFmpeg");
+        let path = std::env::temp_dir().join(format!(
+            "thumbnail-{}.mpg",
+            crate::playback::random_mount_token()
+        ));
+        let encoded = Command::new(ffmpeg)
+            .args([
+                "-nostdin",
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=s=64x48:d=1",
+                "-c:v",
+                "mpeg2video",
+                "-f",
+                "mpeg2video",
+            ])
+            .arg(&path)
+            .output()
+            .unwrap();
+        assert!(
+            encoded.status.success(),
+            "{}",
+            String::from_utf8_lossy(&encoded.stderr)
+        );
+        let thumbnail = decode(path.to_str().unwrap(), 0.0);
+        std::fs::remove_file(path).unwrap();
+        assert!(!thumbnail.unwrap().is_empty());
+    }
+}
