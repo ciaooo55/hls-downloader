@@ -66,6 +66,7 @@ describe('visible media geometry', () => {
         clientWidth: width, clientHeight: height, clientLeft: 0, clientTop: 0,
         getBoundingClientRect: () => ({ x: left, y: top, left, top, right: left + width, bottom: top + height, width, height }) }
       styles.set(element, { visibility: 'visible', display: 'block', opacity: '1',
+        contain: 'none', containerType: 'normal', contentVisibility: 'visible',
         overflowX: 'visible', overflowY: 'visible', ...style })
       return element as unknown as HTMLElement
     }
@@ -87,6 +88,21 @@ describe('visible media geometry', () => {
   it.each([{ display: 'none' }, { opacity: '0' }, { contentVisibility: 'hidden' }])('rejects hidden ancestors: %j', style => {
     const { node } = fixture()
     expect(visibleMediaRect(node(0, 0, 400, 300, node(0, 0, 400, 300, null, style)), viewport)).toBeNull()
+  })
+
+  it.each([
+    [{}, {}, true],
+    [{ overflowY: 'auto' }, {}, false],
+    [{ contain: 'layout' }, {}, false],
+    [{}, { contain: 'paint' }, false],
+  ] as const)('uses the viewport only when body overflow propagates (%j, %j)', (rootStyle, bodyStyle, propagates) => {
+    const { node, document } = fixture()
+    const html = Object.assign(node(0, 0, 800, 600, null, rootStyle), { localName: 'html' })
+    const body = Object.assign(node(0, 0, 800, 0, html, { overflowY: 'scroll', ...bodyStyle }), { localName: 'body' })
+    Object.assign(document, { documentElement: html, body })
+    const rect = visibleMediaRect(node(16, 68, 640, 360, body), viewport)
+    if (propagates) expect(rect).toMatchObject({ x: 16, y: 68, width: 640, height: 360 })
+    else expect(rect).toBeNull()
   })
 
   it('rejects hidden media, inactive documents and removed nodes without rejecting cover or portrait video', () => {
