@@ -97,6 +97,17 @@ describe('cookie site permissions', () => {
     )).toBe(true)
   })
 
+  it('keeps grants within the registered site and ignores old public-suffix grants', () => {
+    for (const suffix of ['com', 'co.uk', 'github.io']) {
+      const site = `www.${suffix}`
+      expect(normalizeCookiePermissionHosts([site, suffix, `*.${suffix}`])).toEqual([site])
+      expect(isCookieHostAuthorized(site, [site])).toBe(true)
+      expect(cookiePermissionAllows(`https://other.${suffix}/`, '', [site, suffix])).toBe(false)
+    }
+    expect(isCookieHostAuthorized('printer', ['printer'])).toBe(true)
+    expect(isCookieHostAuthorized('other.printer', ['printer'])).toBe(false)
+  })
+
   it('normalizes, deduplicates, and bounds persisted hosts', () => {
     expect(normalizeCookiePermissionHosts([
       'WWW.Site.Test:443',

@@ -1,4 +1,4 @@
-import { getDomain } from 'tldts'
+import { getDomain, parse } from 'tldts'
 
 export function cookieLookupUrl(value = ''): string {
   try {
@@ -97,10 +97,12 @@ export function cookieHeaderForUrl(cookies: ReplayCookie[], url: string): string
 export function cookiePermissionHost(value = ''): string {
   const raw = String(value || '').trim().toLowerCase()
   if (!raw) return ''
-  const normalize = (host: string) => host
-    .replace(/^(?:\*\.|\.+)+/, '')
-    .replace(/^www\./, '')
-    .replace(/\.+$/, '')
+  const normalize = (hostname: string) => {
+    const host = hostname.replace(/\.+$/, '')
+    const { domain, isIcann, isPrivate } = parse(host, { allowPrivateDomains: true, extractHostname: false })
+    if (!domain && (isIcann || isPrivate)) return ''
+    return domain && host === `www.${domain}` ? domain : host
+  }
   if (raw.includes('://')) {
     try {
       const sanitized = raw.replace(/^(https?:\/\/)(?:\*\.|\.+)+/i, '$1')
@@ -126,7 +128,7 @@ export function cookiePermissionHost(value = ''): string {
   try {
     return normalize(new URL(`https://${cleaned}`).hostname)
   } catch {
-    return normalize(cleaned.split(/[/?#]/, 1)[0].replace(/:\d+$/, ''))
+    return ''
   }
 }
 
@@ -135,11 +137,15 @@ export function normalizeCookiePermissionHosts(values: unknown): string[] {
   return [...new Set(values.map(value => cookiePermissionHost(String(value || ''))).filter(Boolean))].slice(0, 256)
 }
 
+function matchesCookieHost(host: string, rule: string): boolean {
+  return host === rule || (rule.includes('.') && host.endsWith(`.${rule}`))
+}
+
 export function isCookieHostAuthorized(value: string, authorizedHosts: unknown): boolean {
   const host = cookiePermissionHost(value)
   if (!host) return false
   const rules = normalizeCookiePermissionHosts(authorizedHosts)
-  return rules.some(rule => host === rule || host.endsWith(`.${rule}`))
+  return rules.some(rule => matchesCookieHost(host, rule))
 }
 
 export function cookiePermissionAllows(
@@ -151,6 +157,6 @@ export function cookiePermissionAllows(
   const pageHost = cookiePermissionHost(pageUrl)
   const rules = normalizeCookiePermissionHosts(authorizedHosts)
   return rules.some(rule => [resourceHost, pageHost].some(host => (
-    Boolean(host) && (host === rule || host.endsWith(`.${rule}`))
+    matchesCookieHost(host, rule)
   )))
 }

@@ -61,8 +61,10 @@ automated tests so an update cannot accidentally create a second listing.
   and transferred without launching a new helper process for every request.
 - `webRequest` and `<all_urls>`: observe response metadata to identify downloadable
   files and media on the page the user visits.
-- `cookies`: read cookies only for hosts the user explicitly authorizes in the
-  popup, then pass them to the local downloader for authenticated requests.
+- `cookies`: the popup and link takeover logic may query cookies locally to
+  determine whether the page or download needs a site grant. Before a grant,
+  only the presence result is used. Sending cookie values to the local
+  downloader for an authenticated download requires an explicit site grant.
 - `storage`: store takeover preferences, authorized hosts, and the current tab's
   detected-resource list locally.
 - `contextMenus`: send a selected link, media element, or selected links to the
