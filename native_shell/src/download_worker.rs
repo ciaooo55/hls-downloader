@@ -1116,14 +1116,14 @@ impl CoreCoordinator {
             Ok(pair) => pair,
             Err(_) => return Ok(None),
         };
-        let (expanded, explicit_proxy) = match self.expand_create_with_explicit_and_proxy(
+        let (expanded, explicit_proxy, _) = match self.expand_create_with_explicit_and_proxy(
             base_spec,
             &ExplicitTaskSpecOverrides::default(),
             &base_explicit_proxy,
             false,
         ) {
             Ok(mut list) if list.len() == 1 => match list.pop() {
-                Some(pair) => pair,
+                Some(triple) => triple,
                 None => return Ok(None),
             },
             _ => return Ok(None),
@@ -1903,7 +1903,7 @@ impl CoreCoordinator {
     ) -> Result<Vec<EventEnvelope>, String> {
         let parent_url = spec.url.clone();
         let mut events = Vec::new();
-        for (item, item_ep) in self.expand_create_with_explicit_and_proxy(
+        for (item, item_ep, torrent_file_count) in self.expand_create_with_explicit_and_proxy(
             spec,
             explicit,
             parent_explicit_proxy,
@@ -1919,6 +1919,7 @@ impl CoreCoordinator {
                 None,
                 &child_explicit,
                 &item_ep,
+                torrent_file_count,
             )?);
         }
         self.start_next_queued(false)?;
@@ -1930,7 +1931,7 @@ impl CoreCoordinator {
         let explicit = ExplicitTaskSpecOverrides::default();
         let ep = self.uncollapsed_proxy_for_ephemeral_spec(&spec)?;
         self.expand_create_with_explicit_and_proxy(spec, &explicit, &ep, false)
-            .map(|items| items.into_iter().map(|(item, _)| item).collect())
+            .map(|items| items.into_iter().map(|(item, _, _)| item).collect())
     }
 
     fn expand_create_with_explicit_and_proxy(
@@ -1939,9 +1940,9 @@ impl CoreCoordinator {
         explicit: &ExplicitTaskSpecOverrides,
         parent_explicit_proxy: &str,
         trust_download_dir: bool,
-    ) -> Result<Vec<(TaskSpec, String)>, String> {
+    ) -> Result<Vec<(TaskSpec, String, Option<usize>)>, String> {
         if spec.local_source_path.is_some() {
-            return Ok(vec![(spec, String::new())]);
+            return Ok(vec![(spec, String::new(), None)]);
         }
         let (auto, dirs) = {
             let core = self.lock()?;
@@ -1990,13 +1991,13 @@ impl CoreCoordinator {
                     });
                     let (imported, imported_ep) =
                         self.apply_defaults_to_spec_with_explicit_proxy(imported, false)?;
-                    let imported = validate_torrent_spec_with_policy(
+                    let (imported, torrent_file_count) = validate_torrent_spec_with_policy(
                         self,
                         imported,
                         &imported_ep,
                         settings.bt_enable_dht,
                     )?;
-                    Ok((imported, imported_ep))
+                    Ok((imported, imported_ep, torrent_file_count))
                 })
                 .collect();
         }
@@ -2057,7 +2058,7 @@ impl CoreCoordinator {
                     crate::http_engine::http_fetch_url_allowed(mirror)
                         && crate::net_policy::url_allowed(mirror, &settings.allowed_hosts)
                 });
-                let mut child =
+                let (mut child, torrent_file_count) =
                     validate_torrent_spec_with_policy(self, child, &child_ep, enable_dht)?;
                 if child.resource_kind == crate::ResourceKind::Torrent
                     && child.crawl_resource_key.is_empty()
@@ -2079,7 +2080,7 @@ impl CoreCoordinator {
                     child.work_dir = child.download_dir.clone();
                 }
                 reject_path_escape(&child.work_dir)?;
-                Ok((child, child_ep))
+                Ok((child, child_ep, torrent_file_count))
             })
             .collect()
     }
@@ -2193,6 +2194,7 @@ impl CoreCoordinator {
             expected_handoff_id,
             &BTreeMap::new(),
             &ep,
+            None,
         )
     }
 
@@ -2202,6 +2204,7 @@ impl CoreCoordinator {
         expected_handoff_id: Option<&str>,
         explicit_headers: &BTreeMap<String, String>,
         explicit_proxy: &str,
+        torrent_file_count: Option<usize>,
     ) -> Result<Vec<EventEnvelope>, String> {
         let start_paused = spec.start_paused;
         let mut spec = seal_spec_secrets_with_explicit(self, spec, explicit_headers)?;
@@ -2214,7 +2217,7 @@ impl CoreCoordinator {
             }
             let lookup = crate::url_credentials::redact_urls(spec.clone())?;
             let duplicate = if lookup.local_source_path.is_none() && !lookup.allow_duplicate {
-                Self::duplicate_of(&core, &lookup)
+                Self::duplicate_of_with_torrent_file_count(&core, &lookup, torrent_file_count)
             } else {
                 None
             };
@@ -3160,7 +3163,16 @@ impl CoreCoordinator {
         Ok((spec, explicit_proxy))
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     fn duplicate_request_identity_matches(incoming: &TaskSpec, stored: &TaskSpec) -> bool {
+        Self::duplicate_request_identity_matches_with_torrent_file_count(incoming, stored, None)
+    }
+
+    fn duplicate_request_identity_matches_with_torrent_file_count(
+        incoming: &TaskSpec,
+        stored: &TaskSpec,
+        torrent_file_count: Option<usize>,
+    ) -> bool {
         let method = |spec: &TaskSpec| {
             crate::http_engine::sanitize_http_method(&spec.request_method).to_ascii_uppercase()
         };
@@ -3188,11 +3200,16 @@ impl CoreCoordinator {
             selected.sort_unstable();
             selected
         }
-        fn all_torrent_files_selected(spec: &TaskSpec) -> bool {
+        fn all_torrent_files_selected(spec: &TaskSpec, total_files: Option<usize>) -> bool {
             if spec.torrent_selection.is_empty() {
                 return true;
             }
-            if !spec.torrent_selection.iter().all(|item| item.selected) {
+            let Some(total) = total_files.filter(|&count| count > 0) else {
+                return false;
+            };
+            if spec.torrent_selection.len() != total
+                || !spec.torrent_selection.iter().all(|item| item.selected)
+            {
                 return false;
             }
             let mut indices: Vec<u32> = spec
@@ -3206,8 +3223,8 @@ impl CoreCoordinator {
                 .enumerate()
                 .all(|(expected, &actual)| actual == expected as u32)
         }
-        let torrent_selection_matches = (all_torrent_files_selected(incoming)
-            && all_torrent_files_selected(stored))
+        let torrent_selection_matches = (all_torrent_files_selected(incoming, torrent_file_count)
+            && all_torrent_files_selected(stored, torrent_file_count))
             || normalized_torrent_selection(incoming) == normalized_torrent_selection(stored);
         safe(incoming)
             && safe(stored)
@@ -3221,7 +3238,16 @@ impl CoreCoordinator {
             && torrent_selection_matches
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     fn duplicate_of(core: &PersistentCore, spec: &TaskSpec) -> Option<(String, String)> {
+        Self::duplicate_of_with_torrent_file_count(core, spec, None)
+    }
+
+    fn duplicate_of_with_torrent_file_count(
+        core: &PersistentCore,
+        spec: &TaskSpec,
+        torrent_file_count: Option<usize>,
+    ) -> Option<(String, String)> {
         let without_password = |url: &str| {
             crate::duplicate::canonicalize_url(&hls_client::url_credentials::redact_ftp_passwords(
                 url,
@@ -3234,7 +3260,11 @@ impl CoreCoordinator {
         for task in core.tasks() {
             if let Some(stored) = core.task_spec(&task.task_id) {
                 if without_password(&stored.url) == want
-                    && Self::duplicate_request_identity_matches(spec, stored)
+                    && Self::duplicate_request_identity_matches_with_torrent_file_count(
+                        spec,
+                        stored,
+                        torrent_file_count,
+                    )
                 {
                     return Some((task.task_id, task.status));
                 }
@@ -3406,7 +3436,7 @@ impl CoreCoordinator {
             trust_download_dir,
         )?;
         let mut events = Vec::new();
-        for (index, (item, item_ep)) in expanded.into_iter().enumerate() {
+        for (index, (item, item_ep, torrent_file_count)) in expanded.into_iter().enumerate() {
             let guard_id = (index == 0).then_some(handoff_id.as_str());
             let child_explicit = if item.url == parent_url {
                 explicit.headers.clone()
@@ -3418,6 +3448,7 @@ impl CoreCoordinator {
                 guard_id,
                 &child_explicit,
                 &item_ep,
+                torrent_file_count,
             )?);
         }
         self.start_next_queued(false)?;
@@ -4048,9 +4079,9 @@ fn validate_torrent_spec_with_policy(
     spec: TaskSpec,
     explicit_proxy: &str,
     enable_dht: bool,
-) -> Result<TaskSpec, String> {
+) -> Result<(TaskSpec, Option<usize>), String> {
     if spec.resource_kind != crate::ResourceKind::Torrent {
-        return Ok(spec);
+        return Ok((spec, None));
     }
     let explicit_headers = spec.headers.clone();
     let (mut hydrated, replay) = hydrate_replay_headers(&coordinator.core, spec.clone())?;
@@ -4095,7 +4126,8 @@ fn validate_torrent_spec_with_policy(
     } else if meta.length > 0 {
         checked.expected_size = Some(meta.length);
     }
-    Ok(checked)
+    let file_count = (!meta.files.is_empty()).then_some(meta.files.len());
+    Ok((checked, file_count))
 }
 
 fn resolved_torrent_filename(spec: &TaskSpec, metadata_name: &str) -> String {

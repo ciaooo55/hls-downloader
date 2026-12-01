@@ -684,6 +684,88 @@ fn equivalent_torrent_selections_deduplicate_across_order_sparsity_and_select_al
 }
 
 #[test]
+fn legacy_sparse_prefix_torrent_selection_in_db_never_collides_with_full_torrent() {
+    let torrent = "d4:infod5:filesld6:lengthi3e4:pathl7:one.bineed6:lengthi2e4:pathl7:two.bineee4:name4:demo12:piece lengthi4e6:pieces40:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaee";
+    let response = format!(
+        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{torrent}",
+        torrent.len()
+    );
+    let (origin, server) = crate::http_engine::serve_redirect_test_responses(vec![response; 2]);
+    let url = format!("{origin}/demo.torrent");
+    let coordinator = CoreCoordinator::new(PersistentCore::in_memory().unwrap());
+    coordinator
+        .set_setting("legal_terms_accepted", serde_json::json!(true))
+        .unwrap();
+
+    // Simulate a legacy DB record that persisted a sparse prefix (only file 0 of a 2-file torrent).
+    coordinator
+        .dispatch_created(TaskSpec {
+            url: url.clone(),
+            resource_kind: ResourceKind::Torrent,
+            start_paused: true,
+            torrent_selection: vec![crate::TorrentFileSelection {
+                index: 0,
+                path: "one.bin".into(),
+                selected: true,
+            }],
+            ..Default::default()
+        })
+        .unwrap();
+
+    // Requesting the full torrent (default empty selection) must NOT collide with the legacy partial task.
+    let full_default = coordinator
+        .dispatch(CoreCommand::CreateTask {
+            spec: TaskSpec {
+                url: url.clone(),
+                resource_kind: ResourceKind::Torrent,
+                start_paused: true,
+                ..Default::default()
+            },
+        })
+        .unwrap();
+    assert!(
+        full_default
+            .iter()
+            .any(|event| matches!(event.event, CoreEvent::TaskCreated { .. })),
+        "{full_default:?}"
+    );
+
+    // Explicitly selecting all 2 files deduplicates with the newly created full task (not the legacy partial one).
+    let full_explicit = coordinator
+        .dispatch(CoreCommand::CreateTask {
+            spec: TaskSpec {
+                url,
+                resource_kind: ResourceKind::Torrent,
+                start_paused: true,
+                torrent_selection: vec![
+                    crate::TorrentFileSelection {
+                        index: 1,
+                        path: "two.bin".into(),
+                        selected: true,
+                    },
+                    crate::TorrentFileSelection {
+                        index: 0,
+                        path: "one.bin".into(),
+                        selected: true,
+                    },
+                ],
+                ..Default::default()
+            },
+        })
+        .unwrap();
+    assert!(
+        full_explicit.iter().any(|event| matches!(
+            &event.event,
+            CoreEvent::DuplicateOffered { task_id, action, .. }
+                if task_id == "task-2" && action == "none"
+        )),
+        "{full_explicit:?}"
+    );
+    server.join().unwrap();
+    assert_eq!(coordinator.tasks().unwrap().len(), 2);
+}
+
+#[test]
 fn missing_local_absolute_path_is_rejected_without_creating_a_corrupt_task() {
     let root = lifecycle_test_root("missing-local-path");
     fs::create_dir_all(&root).unwrap();
