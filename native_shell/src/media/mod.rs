@@ -283,6 +283,7 @@ fn has_absolute_scheme(reference: &str) -> bool {
     bytes.get(index) == Some(&b':')
 }
 
+pub(crate) use dash::parse_mpd_document;
 pub use dash::{
     audio_choices as dash_audio_choices, download_dash_selected, parse_mpd, representation_choices,
 };

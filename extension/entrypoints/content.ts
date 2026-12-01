@@ -1559,7 +1559,7 @@ export default defineContentScript({
               const allChoices = videoPlaybackChoices(item.video, item.playback, confirmPlaybackChoices(item.playback))
               const choices = allChoices.filter(resource => !resource.drmProtected)
               const { video, playback } = item
-              const mode = mediaOverlayMode({ hasPlayback: true, hasActiveVideo: true, resourceCount: choices.length }, {
+              const mode = mediaOverlayMode(choices.length, {
                 pageUrl: location.href,
                 sourceUrl: playback.sourceUrls.includes(video.currentSrc) ? video.currentSrc : '',
                 isMainPlayer: video.matches('#movie_player video.html5-main-video'),

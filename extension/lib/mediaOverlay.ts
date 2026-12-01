@@ -325,16 +325,7 @@ export function overlayActionFallback(action: OverlayAction): string {
   return '下载'
 }
 
-/** Only show an actionable control after matching the player's actual source. */
-export function shouldShowMediaOverlay(input: {
-  hasPlayback: boolean
-  hasActiveVideo: boolean
-  resourceCount: number
-}): boolean {
-  return input.hasPlayback && input.hasActiveVideo && input.resourceCount > 0
-}
-
-export function mediaOverlayMode(input: Parameters<typeof shouldShowMediaOverlay>[0], player: {
+export function mediaOverlayMode(resourceCount: number, player: {
   pageUrl: string
   sourceUrl: string
   isMainPlayer: boolean
@@ -342,8 +333,8 @@ export function mediaOverlayMode(input: Parameters<typeof shouldShowMediaOverlay
   isAd: boolean
   isProtected: boolean
 }): 'download' | 'unavailable' | 'hidden' {
-  if (shouldShowMediaOverlay(input)) return 'download'
-  if (!input.hasPlayback || !input.hasActiveVideo || !player.isPlaying || !player.isMainPlayer
+  if (resourceCount > 0) return 'download'
+  if (!player.isPlaying || !player.isMainPlayer
     || player.isAd || player.isProtected || !youtubePageVideoId(player.pageUrl)) return 'hidden'
   const page = new URL(player.pageUrl)
   return (page.pathname === '/watch' || page.pathname.startsWith('/embed/'))

@@ -165,7 +165,7 @@ class ReceivedRegressionTests(unittest.TestCase):
         self.write('range-tail.json', {'passed': True, 'engine_sha256': {'candidate': engine}})
         self.write('sustained-downloads.json', {'passed': True, 'engine_sha256': engine,
             'actual_seconds': 60, 'restarts': [{}], 'downloads': [{}]})
-        with self.assertRaisesRegex(ValueError, 'incomplete'):
+        with self.assertRaisesRegex(ValueError, 'Sustained populated download run is incomplete'):
             verify('native', self.manifest, self.root, '123')
 
 

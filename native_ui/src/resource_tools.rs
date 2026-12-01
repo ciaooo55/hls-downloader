@@ -227,8 +227,11 @@ impl ResourceTools {
         let source = self.window.get_source().trim().to_owned();
         match action {
             "file" => {
-                if let Some(path) =
-                    file_dialogs::files(native_window::hwnd(self.window.window()), false)?.first()
+                if let Some(path) = file_dialogs::files(
+                    native_window::hwnd(self.window.window()),
+                    file_dialogs::FileDialog::OpenFile,
+                )?
+                .first()
                 {
                     self.window.set_source(path.clone().into());
                 }

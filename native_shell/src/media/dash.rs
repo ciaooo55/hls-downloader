@@ -360,13 +360,7 @@ fn cleanup_multi_period_temp_files(dir: &Path) {
     }
 }
 
-fn parse_mpd_for_recording(
-    xml: &str,
-    base: &str,
-    now: f64,
-    mut url_budget: usize,
-    cursors: &[LiveTrackCursor],
-) -> Result<DashManifest, String> {
+pub(crate) fn parse_mpd_document(xml: &str) -> Result<roxmltree::Document<'_>, String> {
     let document = roxmltree::Document::parse_with_options(
         xml,
         roxmltree::ParsingOptions {
@@ -384,6 +378,18 @@ fn parse_mpd_for_recording(
             "检测到受 DRM 加密保护的流媒体（Widevine/PlayReady），不支持直接解密下载".into(),
         );
     }
+    Ok(document)
+}
+
+fn parse_mpd_for_recording(
+    xml: &str,
+    base: &str,
+    now: f64,
+    mut url_budget: usize,
+    cursors: &[LiveTrackCursor],
+) -> Result<DashManifest, String> {
+    let document = parse_mpd_document(xml)?;
+    let root = document.root_element();
     let dynamic = root.attribute("type") == Some("dynamic");
     let periods: Vec<_> = root
         .children()

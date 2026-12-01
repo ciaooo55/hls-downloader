@@ -519,8 +519,8 @@ pub fn validate_torrent_selection(
         }
         return Ok(every);
     }
-    let mut selected = Vec::with_capacity(selections.len());
     let mut seen = BTreeSet::new();
+    let mut chosen = BTreeSet::new();
     for item in selections {
         if !seen.insert(item.index) {
             return Err("种子文件重复选择".into());
@@ -535,16 +535,24 @@ pub fn validate_torrent_selection(
         if !torrent_path_is_safe(&item.path) {
             return Err(format!("种子文件路径无效: {}", item.path));
         }
-        selected.push(TorrentFileSelection {
-            index: file.index,
-            path: file.path.clone(),
-            selected: item.selected,
-        });
+        if item.selected {
+            chosen.insert(file.index);
+        }
     }
-    if !selected.iter().any(|item| item.selected) {
+    if chosen.is_empty() {
         return Err("至少选择一个种子文件".into());
     }
-    Ok(selected)
+    let mut normalized: Vec<_> = meta
+        .files
+        .iter()
+        .map(|file| TorrentFileSelection {
+            index: file.index,
+            path: file.path.clone(),
+            selected: chosen.contains(&file.index),
+        })
+        .collect();
+    normalized.sort_by_key(|item| item.index);
+    Ok(normalized)
 }
 
 pub(crate) fn publish_torrent_directory(
@@ -3368,6 +3376,50 @@ mod tests {
             }]
         )
         .is_err());
+
+        let expected_second = vec![
+            TorrentFileSelection {
+                index: 0,
+                path: "one.bin".into(),
+                selected: false,
+            },
+            TorrentFileSelection {
+                index: 1,
+                path: "dir/two.bin".into(),
+                selected: true,
+            },
+        ];
+        assert_eq!(
+            validate_torrent_selection(
+                &meta,
+                &[
+                    TorrentFileSelection {
+                        index: 1,
+                        path: "dir/two.bin".into(),
+                        selected: true,
+                    },
+                    TorrentFileSelection {
+                        index: 0,
+                        path: "one.bin".into(),
+                        selected: false,
+                    },
+                ],
+            )
+            .unwrap(),
+            expected_second
+        );
+        assert_eq!(
+            validate_torrent_selection(
+                &meta,
+                &[TorrentFileSelection {
+                    index: 1,
+                    path: "dir/two.bin".into(),
+                    selected: true,
+                }],
+            )
+            .unwrap(),
+            expected_second
+        );
     }
 
     #[test]

@@ -1,6 +1,6 @@
-use crate::{ResourceKind, TaskSnapshot, TaskSpec, DEFAULT_QUEUE_ID};
+use crate::{ResourceKind, TaskSnapshot, TaskSpec, TorrentFileSelection, DEFAULT_QUEUE_ID};
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::Read;
 use std::path::Path;
@@ -53,6 +53,12 @@ struct ExportTask {
     filename: String,
     #[serde(default)]
     url: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    audio_url: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    source_page_url: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    torrent_selection: Vec<TorrentFileSelection>,
     #[serde(default = "default_resource_kind")]
     resource_kind: ResourceKind,
     #[serde(default)]
@@ -96,6 +102,9 @@ impl From<&TaskSnapshot> for ExportTask {
             title: task.title.clone(),
             filename: task.filename.clone(),
             url: redact_export_url(&task.url),
+            audio_url: String::new(),
+            source_page_url: String::new(),
+            torrent_selection: Vec::new(),
             resource_kind: task.resource_kind,
             status: task.status.clone(),
             downloaded_bytes: task.downloaded_bytes,
@@ -175,6 +184,10 @@ pub fn import_tasks(text: &str) -> Result<Vec<TaskSpec>, String> {
             if !crate::http_engine::remote_resource_url_allowed(&url) {
                 return Err("任务 JSON 包含不受支持的链接".to_string());
             }
+            let audio_url = task.audio_url.trim().to_string();
+            if !audio_url.is_empty() && !crate::http_engine::http_fetch_url_allowed(&audio_url) {
+                return Err("任务 JSON 包含不受支持的音轨链接".to_string());
+            }
             if task.mirrors.len() > 16
                 || task
                     .mirrors
@@ -185,6 +198,9 @@ pub fn import_tasks(text: &str) -> Result<Vec<TaskSpec>, String> {
             }
             Ok(TaskSpec {
                 url,
+                audio_url,
+                source_page_url: crate::motw::redact_url(&task.source_page_url),
+                torrent_selection: task.torrent_selection,
                 resource_kind: task.resource_kind,
                 title: task.title,
                 filename: task.filename,
@@ -214,6 +230,15 @@ pub fn export_tasks(
     task_ids: &[String],
     requested_format: &str,
 ) -> Result<(String, String, usize), String> {
+    export_tasks_with_media(tasks, task_ids, requested_format, HashMap::new())
+}
+
+pub(crate) fn export_tasks_with_media(
+    tasks: &[TaskSnapshot],
+    task_ids: &[String],
+    requested_format: &str,
+    mut media: HashMap<String, (String, Vec<TorrentFileSelection>)>,
+) -> Result<(String, String, usize), String> {
     let selected: HashSet<&str> = task_ids.iter().map(String::as_str).collect();
     let mut tasks: Vec<&TaskSnapshot> = tasks
         .iter()
@@ -238,21 +263,48 @@ pub fn export_tasks(
             "JSON 一次最多导出 {MAX_IMPORT_TASKS} 项任务，请分批选择后导出"
         ));
     }
-    if format == "json"
-        && tasks
+    if matches!(format, "json" | "urls") {
+        let label = if format == "json" {
+            "JSON"
+        } else {
+            "URL 列表"
+        };
+        if tasks
             .iter()
             .any(|task| task.request_method.eq_ignore_ascii_case("POST"))
-    {
-        return Err(
-            "选中任务包含 POST 请求，JSON 不保存请求正文；请排除这些任务，或导出 CSV 作为记录"
-                .into(),
-        );
+        {
+            return Err(format!(
+                "选中任务包含 POST 请求，{label} 不保存请求正文；请排除这些任务，或导出 CSV 作为记录"
+            ));
+        }
+        if let Some(task) = tasks
+            .iter()
+            .find(|task| !crate::http_engine::remote_resource_url_allowed(&task.url))
+        {
+            return Err(format!(
+                "任务 {} 没有可重新下载的远程链接；请排除该任务后导出 {label}，或选择 CSV 保存记录",
+                task.task_id
+            ));
+        }
     }
     let data = match format {
         "json" => serde_json::to_string_pretty(&ExportDocument {
             schema: "hls-downloader.tasks.v1".into(),
             product_version: env!("CARGO_PKG_VERSION").into(),
-            tasks: tasks.into_iter().map(ExportTask::from).collect(),
+            tasks: tasks
+                .into_iter()
+                .map(|task| {
+                    let mut entry = ExportTask::from(task);
+                    if let Some((audio_url, torrent_selection)) = media.remove(&task.task_id) {
+                        entry.audio_url = redact_export_url(&audio_url);
+                        if !audio_url.is_empty() {
+                            entry.source_page_url = crate::motw::redact_url(&task.source_page_url);
+                        }
+                        entry.torrent_selection = torrent_selection;
+                    }
+                    entry
+                })
+                .collect(),
         })
         .map_err(|error| format!("任务序列化失败: {error}"))?,
         "csv" => export_csv(&tasks),
@@ -265,6 +317,17 @@ pub fn export_tasks(
     };
     if format == "json" && data.len() as u64 > MAX_IMPORT_BYTES {
         return Err("任务 JSON 超过 1 MiB，请分批选择后导出".into());
+    }
+    if format == "urls" {
+        if data.len() as u64 > crate::link_file::MAX_LINK_FILE_BYTES {
+            return Err("URL 列表超过 256 KiB，请分批选择后导出".into());
+        }
+        if data.lines().collect::<HashSet<_>>().len() > crate::link_file::MAX_TEXT_URLS {
+            return Err(format!(
+                "URL 列表一次最多导出 {} 个不同链接，请分批选择后导出",
+                crate::link_file::MAX_TEXT_URLS
+            ));
+        }
     }
     if data.len() > MAX_EXPORT_BYTES {
         return Err("导出内容超过 2 MiB，请分批选择后导出".into());
@@ -460,17 +523,38 @@ mod tests {
                 )
             })
             .collect();
-        let (_, data, count) = export_tasks(&tasks, &[], "json").unwrap();
-        let imported = import_tasks(&data).unwrap();
-        assert_eq!(imported.len(), count);
-        assert_eq!(imported.last().unwrap().url, "https://cdn.test/999");
+        for format in ["json", "txt", "urls"] {
+            let (_, data, count) = export_tasks(&tasks, &[], format).unwrap();
+            let urls = if format == "json" {
+                import_tasks(&data)
+                    .unwrap()
+                    .into_iter()
+                    .map(|task| task.url)
+                    .collect()
+            } else {
+                crate::link_file::extract_download_urls(&data, format).unwrap()
+            };
+            assert_eq!(urls.len(), count);
+            assert_eq!(urls.last().unwrap(), "https://cdn.test/999");
+        }
     }
 
     #[test]
-    fn oversized_json_export_is_rejected_before_creating_an_unusable_backup() {
+    fn oversized_export_is_rejected_before_creating_an_unusable_backup() {
         let mut source = task("one", 0, "one.bin", "https://cdn.test/one");
         source.title = "x".repeat(MAX_IMPORT_BYTES as usize);
         assert!(export_tasks(&[source], &[], "json").is_err());
+        let prefix = "https://cdn.test/file?signature=";
+        let url = format!(
+            "{prefix}{}",
+            "x".repeat(crate::link_file::MAX_LINK_FILE_BYTES as usize - prefix.len())
+        );
+        let mut source = task("one", 0, "one.bin", &url);
+        assert!(export_tasks(std::slice::from_ref(&source), &[], "txt").is_ok());
+        source.url.push('x');
+        assert!(export_tasks(&[source], &[], "urls")
+            .unwrap_err()
+            .contains("256 KiB"));
     }
 
     #[test]
@@ -491,6 +575,13 @@ mod tests {
         })
         .to_string();
         assert!(import_tasks(&data).is_err());
+        for format in ["txt", "urls"] {
+            assert!(export_tasks(&tasks, &[], format)
+                .unwrap_err()
+                .contains("不同链接"));
+        }
+        let repeated = vec![task("one", 0, "one.bin", "https://cdn.test/one"); 1_001];
+        assert!(export_tasks(&repeated, &[], "urls").is_ok());
     }
 
     #[test]
@@ -500,15 +591,58 @@ mod tests {
             r#"{"schema":"hls-downloader.tasks.v1","tasks":[{"url":"file:///secret"}]}"#
         )
         .is_err());
+        for bad_audio in ["file:///secret.m4a", "ftp://cdn.test/audio.m4a"] {
+            let payload = serde_json::json!({
+                "schema": "hls-downloader.tasks.v1",
+                "tasks": [{"url": "https://cdn.test/video.mp4", "audio_url": bad_audio}]
+            })
+            .to_string();
+            assert!(import_tasks(&payload).is_err(), "{bad_audio}");
+        }
+    }
+
+    #[test]
+    fn mixed_local_and_remote_tasks_cannot_produce_an_unusable_export() {
+        for url in [
+            r"C:\downloads\demo.torrent",
+            "blob:https://example.test/local",
+        ] {
+            let tasks = [
+                task("remote", 0, "photo.jpg", "https://example.test/photo.jpg"),
+                task("local", 1, "demo", url),
+            ];
+            for format in ["json", "txt", "urls"] {
+                assert!(
+                    export_tasks(&tasks, &[], format)
+                        .unwrap_err()
+                        .contains("local"),
+                    "{format} / {url}"
+                );
+            }
+            assert_eq!(export_tasks(&tasks, &[], "csv").unwrap().2, 2);
+            let (_, data, _) = export_tasks(&tasks, &["remote".into()], "json").unwrap();
+            assert_eq!(import_tasks(&data).unwrap()[0].filename, "photo.jpg");
+            let (_, urls, _) = export_tasks(&tasks, &["remote".into()], "urls").unwrap();
+            assert_eq!(
+                crate::link_file::extract_download_urls(&urls, "urls").unwrap(),
+                vec!["https://example.test/photo.jpg".to_string()]
+            );
+        }
     }
 
     #[test]
     fn task_lists_do_not_replay_requests_without_their_body() {
         let mut source = task("post", 0, "report.bin", "https://cdn.test/report");
         source.request_method = "POST".into();
-        assert!(export_tasks(&[source], &[], "json")
-            .unwrap_err()
-            .contains("POST"));
+        for format in ["json", "txt", "urls"] {
+            assert!(
+                export_tasks(std::slice::from_ref(&source), &[], format)
+                    .unwrap_err()
+                    .contains("POST"),
+                "{format}"
+            );
+        }
+        assert_eq!(export_tasks(&[source], &[], "csv").unwrap().2, 1);
         let error = import_tasks(
             r#"{"schema":"hls-downloader.tasks.v1","tasks":[{"url":"https://cdn.test/report","request_method":"POST"}]}"#,
         ).unwrap_err();

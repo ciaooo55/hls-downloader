@@ -11,7 +11,7 @@ use std::path::Path;
 use std::time::Duration;
 
 const HELP: &str = "HLSDownloaderCli [--json] COMMAND
-  add URL [--dir PATH] [--name NAME] [--queue ID] [--paused] [--kind file|hls|dash]
+  add URL|FILE [--dir PATH] [--name NAME] [--queue ID] [--paused] [--kind file|hls|dash]
           [--variant ID] [--context FILE|-]  (JSON: url, headers, request_method, body_path, preferred_variant_id)
   list | show TASK_ID
   pause|resume|retry TASK_ID
@@ -288,6 +288,9 @@ fn run(args: &[String]) -> Result<Value> {
             }
             if spec.url.is_empty() {
                 return Err(usage("add 需要 URL 或含 url 的 --context"));
+            }
+            if Path::new(&spec.url).is_file() {
+                spec.url = absolute(&spec.url)?;
             }
         }
         "list" if args.len() == 1 => {}

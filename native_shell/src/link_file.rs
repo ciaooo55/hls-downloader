@@ -5,11 +5,11 @@ use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
-const MAX_LINK_FILE_BYTES: u64 = 256 * 1024;
+pub(crate) const MAX_LINK_FILE_BYTES: u64 = 256 * 1024;
 const MEDIA_PROBE_BYTES: u64 = 4 * 1024;
 const MAX_TORRENT_FILE_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_LINK_URLS: usize = 100;
-const MAX_TEXT_URLS: usize = 1_000;
+pub(crate) const MAX_TEXT_URLS: usize = 1_000;
 const UNSUPPORTED_MEDIA_IMPORT: &str =
     "无法将此本地媒体文件导入为下载任务，请拖入链接文件、种子（.torrent）或下载清单";
 
@@ -337,24 +337,84 @@ fn extract_playlist_urls(text: &str) -> Result<Vec<String>, String> {
 }
 
 fn extract_mpd_urls(text: &str) -> Result<Vec<String>, String> {
-    let urls = collect_absolute_urls(text);
-    let playlists: Vec<_> = urls
-        .iter()
-        .filter(|url| path_suffix(url) == ".mpd")
-        .cloned()
+    let document = crate::media::parse_mpd_document(text)
+        .map_err(|error| format!("DASH 清单解析失败: {error}"))?;
+    let root = document.root_element();
+    let mut seen = BTreeSet::new();
+    let locations: Vec<_> = root
+        .children()
+        .filter(|node| {
+            node.has_tag_name("Location")
+                && node.tag_name().namespace() == root.tag_name().namespace()
+        })
+        .filter_map(|node| normalize_download_url(node.text()?).ok())
+        .filter(|url| crate::http_engine::http_fetch_url_allowed(url))
+        .filter(|url| seen.insert(url.clone()))
+        .take(MAX_LINK_URLS)
         .collect();
-    if !playlists.is_empty() {
-        return Ok(playlists);
+    if !locations.is_empty() {
+        return Ok(locations);
     }
-    let files: Vec<_> = urls
-        .iter()
-        .filter(|url| !is_segment_url(url))
-        .cloned()
-        .collect();
+    let mut files = Vec::new();
+    collect_mpd_files(root, "", false, &mut seen, &mut files);
     if files.is_empty() {
         Err("DASH 清单里没有可单独下载的远程地址".into())
     } else {
         Ok(files)
+    }
+}
+
+fn collect_mpd_files(
+    scope: roxmltree::Node<'_, '_>,
+    parent_url: &str,
+    segmented: bool,
+    seen: &mut BTreeSet<String>,
+    files: &mut Vec<String>,
+) {
+    let children = || {
+        scope
+            .children()
+            .filter(|n| n.is_element() && n.tag_name().namespace() == scope.tag_name().namespace())
+    };
+    let resolved = children()
+        .find(|n| n.has_tag_name("BaseURL"))
+        .and_then(|n| n.text())
+        .map(|value| crate::media::resolve_http_uri(parent_url, value))
+        .filter(|value| !value.is_empty());
+    let url = resolved.as_deref().unwrap_or(parent_url);
+    let segmented = children()
+        .find_map(|n| match n.tag_name().name() {
+            "SegmentTemplate" | "SegmentList" => Some(true),
+            "SegmentBase" => Some(false),
+            _ => None,
+        })
+        .unwrap_or(segmented);
+    if scope.has_tag_name("Representation") {
+        let has_file_path = url
+            .split(['?', '#'])
+            .next()
+            .and_then(|base| base.split_once("://"))
+            .and_then(|(_, rest)| rest.split_once('/'))
+            .is_some_and(|(_, path)| !path.is_empty() && !path.ends_with('/'));
+        if has_file_path && !segmented && !is_segment_url(url) {
+            if let Ok(file) = normalize_download_url(url) {
+                if seen.insert(file.clone()) {
+                    files.push(file);
+                }
+            }
+        }
+        return;
+    }
+    let child_tags: &[&str] = match scope.tag_name().name() {
+        "Period" => &["AdaptationSet", "Representation"],
+        "AdaptationSet" => &["Representation"],
+        _ => &["Period"],
+    };
+    for child in children().filter(|n| child_tags.contains(&n.tag_name().name())) {
+        if files.len() >= MAX_LINK_URLS {
+            break;
+        }
+        collect_mpd_files(child, url, segmented, seen, files);
     }
 }
 
@@ -502,6 +562,27 @@ fn is_segment_url(url: &str) -> bool {
 mod tests {
     use super::*;
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn mpd_import_uses_media_addresses_and_decodes_xml_entities() {
+        let xml = r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+          <BaseURL>https://cdn.test/files/</BaseURL><Period><BaseURL>   </BaseURL><AdaptationSet>
+          <Representation><BaseURL>movie.mp4?a=1&amp;b=2</BaseURL></Representation>
+          <Representation><SegmentTemplate media="https://cdn.test/$Number$.m4s"/></Representation>
+          </AdaptationSet><Representation><BaseURL>https://edge.test</BaseURL></Representation>
+          <Representation><BaseURL>trailer.mp4</BaseURL></Representation></Period></MPD>"#;
+        assert_eq!(
+            extract_download_urls(xml, "mpd").unwrap(),
+            [
+                "https://cdn.test/files/movie.mp4?a=1&b=2",
+                "https://cdn.test/files/trailer.mp4"
+            ]
+        );
+        let protected = xml.replace("<Period>", r#"<Period><ContentProtection value="cenc"/>"#);
+        assert!(extract_download_urls(&protected, "mpd")
+            .unwrap_err()
+            .contains("DRM"));
+    }
 
     #[test]
     fn internet_shortcut_reads_url() {

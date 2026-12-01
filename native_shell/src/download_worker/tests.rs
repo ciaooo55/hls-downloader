@@ -434,6 +434,376 @@ fn duplicate_identity_requires_same_safe_request_shape() {
         &same,
         &stored_credential
     ));
+
+    let mut sparse_one = plain.clone();
+    sparse_one.resource_kind = ResourceKind::Torrent;
+    sparse_one.torrent_selection = vec![crate::TorrentFileSelection {
+        index: 1,
+        path: "two.bin".into(),
+        selected: true,
+    }];
+    let mut full_reordered = sparse_one.clone();
+    full_reordered.torrent_selection = vec![
+        crate::TorrentFileSelection {
+            index: 1,
+            path: "two.bin".into(),
+            selected: true,
+        },
+        crate::TorrentFileSelection {
+            index: 0,
+            path: "one.bin".into(),
+            selected: false,
+        },
+    ];
+    let mut default_all = sparse_one.clone();
+    default_all.torrent_selection.clear();
+    assert!(CoreCoordinator::duplicate_request_identity_matches(
+        &sparse_one,
+        &full_reordered
+    ));
+    assert!(!CoreCoordinator::duplicate_request_identity_matches(
+        &default_all,
+        &sparse_one
+    ));
+}
+
+#[test]
+fn same_url_with_different_media_selections_creates_separate_tasks() {
+    for mut original in [
+        TaskSpec {
+            url: "https://cdn.test/video.mp4".into(),
+            audio_url: "https://cdn.test/english.m4a".into(),
+            ..Default::default()
+        },
+        TaskSpec {
+            url: "https://cdn.test/demo.torrent".into(),
+            resource_kind: ResourceKind::Torrent,
+            torrent_selection: vec![crate::TorrentFileSelection {
+                index: 0,
+                path: "one.bin".into(),
+                selected: true,
+            }],
+            ..Default::default()
+        },
+    ] {
+        original.start_paused = true;
+        let mut changed = original.clone();
+        if changed.resource_kind == ResourceKind::Torrent {
+            changed.torrent_selection = vec![crate::TorrentFileSelection {
+                index: 1,
+                path: "two.bin".into(),
+                selected: true,
+            }];
+        } else {
+            changed.audio_url = "https://cdn.test/chinese.m4a".into();
+        }
+        let coordinator = CoreCoordinator::new(PersistentCore::in_memory().unwrap());
+        coordinator.dispatch_created(original).unwrap();
+        let events = coordinator.dispatch_created(changed.clone()).unwrap();
+        assert!(
+            events
+                .iter()
+                .any(|event| matches!(event.event, CoreEvent::TaskCreated { .. })),
+            "{events:?}"
+        );
+        let repeated = coordinator.dispatch_created(changed.clone()).unwrap();
+        assert!(repeated.iter().any(|event| matches!(&event.event,
+            CoreEvent::DuplicateOffered { action, .. } if action == "none"
+        )));
+        let core = coordinator.lock().unwrap();
+        assert_eq!(core.tasks().len(), 2);
+        let stored = core.task_spec("task-2").unwrap();
+        assert_eq!(stored.audio_url, changed.audio_url);
+        assert_eq!(stored.torrent_selection, changed.torrent_selection);
+    }
+}
+
+#[test]
+fn equivalent_torrent_selections_deduplicate_across_order_sparsity_and_select_all() {
+    let torrent = "d4:infod5:filesld6:lengthi3e4:pathl7:one.bineed6:lengthi2e4:pathl7:two.bineee4:name4:demo12:piece lengthi4e6:pieces40:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaee";
+    let response = format!(
+        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{torrent}",
+        torrent.len()
+    );
+    let (origin, server) = crate::http_engine::serve_redirect_test_responses(vec![response; 6]);
+    let url = format!("{origin}/demo.torrent");
+    let coordinator = CoreCoordinator::new(PersistentCore::in_memory().unwrap());
+    coordinator
+        .set_setting("legal_terms_accepted", serde_json::json!(true))
+        .unwrap();
+
+    // 1. Default empty selection (all files) vs explicit all-selected list deduplicate.
+    let first = coordinator
+        .dispatch(CoreCommand::CreateTask {
+            spec: TaskSpec {
+                url: url.clone(),
+                resource_kind: ResourceKind::Torrent,
+                start_paused: true,
+                ..Default::default()
+            },
+        })
+        .unwrap();
+    assert!(first
+        .iter()
+        .any(|event| matches!(event.event, CoreEvent::TaskCreated { .. })));
+
+    let explicit_all = coordinator
+        .dispatch(CoreCommand::CreateTask {
+            spec: TaskSpec {
+                url: url.clone(),
+                resource_kind: ResourceKind::Torrent,
+                start_paused: true,
+                torrent_selection: vec![
+                    crate::TorrentFileSelection {
+                        index: 1,
+                        path: "two.bin".into(),
+                        selected: true,
+                    },
+                    crate::TorrentFileSelection {
+                        index: 0,
+                        path: "one.bin".into(),
+                        selected: true,
+                    },
+                ],
+                ..Default::default()
+            },
+        })
+        .unwrap();
+    assert!(
+        explicit_all.iter().any(|event| matches!(
+            &event.event,
+            CoreEvent::DuplicateOffered { action, .. } if action == "none"
+        )),
+        "{explicit_all:?}"
+    );
+
+    // 2. Partial subset creates a separate task; reordered and sparse equivalents deduplicate.
+    let partial_full = coordinator
+        .dispatch(CoreCommand::CreateTask {
+            spec: TaskSpec {
+                url: url.clone(),
+                resource_kind: ResourceKind::Torrent,
+                start_paused: true,
+                torrent_selection: vec![
+                    crate::TorrentFileSelection {
+                        index: 0,
+                        path: "one.bin".into(),
+                        selected: false,
+                    },
+                    crate::TorrentFileSelection {
+                        index: 1,
+                        path: "two.bin".into(),
+                        selected: true,
+                    },
+                ],
+                ..Default::default()
+            },
+        })
+        .unwrap();
+    assert!(partial_full
+        .iter()
+        .any(|event| matches!(event.event, CoreEvent::TaskCreated { .. })));
+
+    let partial_reordered = coordinator
+        .dispatch(CoreCommand::CreateTask {
+            spec: TaskSpec {
+                url: url.clone(),
+                resource_kind: ResourceKind::Torrent,
+                start_paused: true,
+                torrent_selection: vec![
+                    crate::TorrentFileSelection {
+                        index: 1,
+                        path: "two.bin".into(),
+                        selected: true,
+                    },
+                    crate::TorrentFileSelection {
+                        index: 0,
+                        path: "one.bin".into(),
+                        selected: false,
+                    },
+                ],
+                ..Default::default()
+            },
+        })
+        .unwrap();
+    assert!(
+        partial_reordered.iter().any(|event| matches!(
+            &event.event,
+            CoreEvent::DuplicateOffered { action, .. } if action == "none"
+        )),
+        "{partial_reordered:?}"
+    );
+
+    let partial_sparse = coordinator
+        .dispatch(CoreCommand::CreateTask {
+            spec: TaskSpec {
+                url: url.clone(),
+                resource_kind: ResourceKind::Torrent,
+                start_paused: true,
+                torrent_selection: vec![crate::TorrentFileSelection {
+                    index: 1,
+                    path: "two.bin".into(),
+                    selected: true,
+                }],
+                ..Default::default()
+            },
+        })
+        .unwrap();
+    assert!(
+        partial_sparse.iter().any(|event| matches!(
+            &event.event,
+            CoreEvent::DuplicateOffered { action, .. } if action == "none"
+        )),
+        "{partial_sparse:?}"
+    );
+
+    // 3. Sparse selection of index 0 alone must NOT collide with default all-selected.
+    let partial_first_only = coordinator
+        .dispatch(CoreCommand::CreateTask {
+            spec: TaskSpec {
+                url,
+                resource_kind: ResourceKind::Torrent,
+                start_paused: true,
+                torrent_selection: vec![crate::TorrentFileSelection {
+                    index: 0,
+                    path: "one.bin".into(),
+                    selected: true,
+                }],
+                ..Default::default()
+            },
+        })
+        .unwrap();
+    assert!(
+        partial_first_only
+            .iter()
+            .any(|event| matches!(event.event, CoreEvent::TaskCreated { .. })),
+        "{partial_first_only:?}"
+    );
+    server.join().unwrap();
+    assert_eq!(coordinator.tasks().unwrap().len(), 3);
+}
+
+#[test]
+fn legacy_sparse_prefix_torrent_selection_in_db_never_collides_with_full_torrent() {
+    let torrent = "d4:infod5:filesld6:lengthi3e4:pathl7:one.bineed6:lengthi2e4:pathl7:two.bineee4:name4:demo12:piece lengthi4e6:pieces40:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaee";
+    let response = format!(
+        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{torrent}",
+        torrent.len()
+    );
+    let (origin, server) = crate::http_engine::serve_redirect_test_responses(vec![response; 2]);
+    let url = format!("{origin}/demo.torrent");
+    let coordinator = CoreCoordinator::new(PersistentCore::in_memory().unwrap());
+    coordinator
+        .set_setting("legal_terms_accepted", serde_json::json!(true))
+        .unwrap();
+
+    // Simulate a legacy DB record that persisted a sparse prefix (only file 0 of a 2-file torrent).
+    coordinator
+        .dispatch_created(TaskSpec {
+            url: url.clone(),
+            resource_kind: ResourceKind::Torrent,
+            start_paused: true,
+            torrent_selection: vec![crate::TorrentFileSelection {
+                index: 0,
+                path: "one.bin".into(),
+                selected: true,
+            }],
+            ..Default::default()
+        })
+        .unwrap();
+
+    // Requesting the full torrent (default empty selection) must NOT collide with the legacy partial task.
+    let full_default = coordinator
+        .dispatch(CoreCommand::CreateTask {
+            spec: TaskSpec {
+                url: url.clone(),
+                resource_kind: ResourceKind::Torrent,
+                start_paused: true,
+                ..Default::default()
+            },
+        })
+        .unwrap();
+    assert!(
+        full_default
+            .iter()
+            .any(|event| matches!(event.event, CoreEvent::TaskCreated { .. })),
+        "{full_default:?}"
+    );
+
+    // Explicitly selecting all 2 files deduplicates with the newly created full task (not the legacy partial one).
+    let full_explicit = coordinator
+        .dispatch(CoreCommand::CreateTask {
+            spec: TaskSpec {
+                url,
+                resource_kind: ResourceKind::Torrent,
+                start_paused: true,
+                torrent_selection: vec![
+                    crate::TorrentFileSelection {
+                        index: 1,
+                        path: "two.bin".into(),
+                        selected: true,
+                    },
+                    crate::TorrentFileSelection {
+                        index: 0,
+                        path: "one.bin".into(),
+                        selected: true,
+                    },
+                ],
+                ..Default::default()
+            },
+        })
+        .unwrap();
+    assert!(
+        full_explicit.iter().any(|event| matches!(
+            &event.event,
+            CoreEvent::DuplicateOffered { task_id, action, .. }
+                if task_id == "task-2" && action == "none"
+        )),
+        "{full_explicit:?}"
+    );
+    server.join().unwrap();
+    assert_eq!(coordinator.tasks().unwrap().len(), 2);
+}
+
+#[test]
+fn missing_local_absolute_path_is_rejected_without_creating_a_corrupt_task() {
+    let root = lifecycle_test_root("missing-local-path");
+    fs::create_dir_all(&root).unwrap();
+    let missing_json = root.join("missing.json");
+    let coordinator = CoreCoordinator::new(PersistentCore::in_memory().unwrap());
+    coordinator
+        .set_setting("legal_terms_accepted", serde_json::json!(true))
+        .unwrap();
+
+    for path in [missing_json.as_path(), root.as_path()] {
+        let path_str = path.to_string_lossy().into_owned();
+        let error = coordinator
+            .dispatch(CoreCommand::CreateTask {
+                spec: TaskSpec {
+                    url: path_str.clone(),
+                    start_paused: true,
+                    ..Default::default()
+                },
+            })
+            .unwrap_err();
+        assert!(error.contains("本地文件"), "{error}");
+
+        let events = coordinator
+            .dispatch(CoreCommand::ImportPaths {
+                paths: vec![path_str],
+            })
+            .unwrap();
+        assert!(
+            events.iter().any(|event| matches!(
+                &event.event,
+                CoreEvent::Error { code, message }
+                    if code == "import_partial_failure" && message.contains("本地文件")
+            )),
+            "{events:?}"
+        );
+    }
+    assert!(coordinator.tasks().unwrap().is_empty());
+    let _ = fs::remove_dir_all(root);
 }
 
 #[test]
@@ -5504,15 +5874,43 @@ fn coordinator_reimports_its_exported_json_as_new_tasks() {
     let source = CoreCoordinator::new(PersistentCore::in_memory().unwrap());
     source
         .dispatch_created(TaskSpec {
-            url: "https://cdn.test/archive.zip".into(),
+            url: "https://cdn.test/video.mp4".into(),
+            audio_url: "https://audio.bilivideo.com/audio.m4a".into(),
+            source_page_url: "https://www.bilibili.com/video/BV1test?session=private".into(),
             resource_kind: crate::ResourceKind::File,
             title: "Archive".into(),
-            filename: "archive.zip".into(),
+            filename: "video.mp4".into(),
             speed_limit_kib: 256,
             download_dir: std::env::temp_dir()
                 .join("hls-import-old-computer")
                 .to_string_lossy()
                 .into_owned(),
+            scheduled_start_at: "2999-01-01T00:00:00Z".into(),
+            ..Default::default()
+        })
+        .unwrap();
+    let torrent = "d4:infod5:filesld6:lengthi3e4:pathl7:one.bineed6:lengthi2e4:pathl7:two.bineee4:name4:demo12:piece lengthi4e6:pieces40:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaee";
+    let (origin, server) = crate::http_engine::serve_redirect_test_responses(vec![format!(
+        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{torrent}",
+        torrent.len()
+    )]);
+    let selection = vec![
+        crate::TorrentFileSelection {
+            index: 0,
+            path: "one.bin".into(),
+            selected: false,
+        },
+        crate::TorrentFileSelection {
+            index: 1,
+            path: "two.bin".into(),
+            selected: true,
+        },
+    ];
+    source
+        .dispatch_created(TaskSpec {
+            url: format!("{origin}/demo.torrent"),
+            resource_kind: ResourceKind::Torrent,
+            torrent_selection: selection.clone(),
             scheduled_start_at: "2999-01-01T00:00:00Z".into(),
             ..Default::default()
         })
@@ -5549,14 +5947,34 @@ fn coordinator_reimports_its_exported_json_as_new_tasks() {
             paths: vec![path.to_string_lossy().into_owned()],
         })
         .unwrap();
-    let snapshot = imported
+    let snapshots: Vec<_> = imported
         .iter()
-        .find_map(|event| match &event.event {
+        .filter_map(|event| match &event.event {
             CoreEvent::TaskCreated { snapshot } => Some(snapshot),
             _ => None,
         })
+        .collect();
+    let snapshot = snapshots
+        .iter()
+        .find(|s| s.resource_kind == ResourceKind::File)
         .unwrap();
-    assert_eq!(snapshot.filename, "archive.zip");
+    let bt = snapshots
+        .iter()
+        .find(|s| s.resource_kind == ResourceKind::Torrent)
+        .unwrap();
+    server.join().unwrap();
+    assert_eq!(snapshot.filename, "video.mp4");
+    let core = target.lock().unwrap();
+    let restored = core.task_spec(&bt.task_id).unwrap();
+    assert_eq!(restored.torrent_selection, selection);
+    assert_eq!(restored.expected_size, Some(2));
+    let spec = core.task_spec(&snapshot.task_id).unwrap();
+    assert_eq!(spec.audio_url, "https://audio.bilivideo.com/audio.m4a");
+    assert!(!data.contains("session=private"));
+    assert_eq!(
+        build_audio_track_headers(spec, &HashMap::new(), &spec.audio_url)["Referer"],
+        "https://www.bilibili.com/video/BV1test"
+    );
     assert_eq!(snapshot.speed_limit_kib, 256);
     assert_eq!(snapshot.download_dir, download_dir.to_string_lossy());
     assert_eq!(snapshot.scheduled_start_at, "2999-01-01T00:00:00Z");
@@ -5608,6 +6026,122 @@ fn import_paths_continues_after_a_bad_file_and_reports_partial_success() {
             && message.contains("2 项任务") && message.contains("第 2 项")
     )));
     fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn json_task_import_honors_paused_creation_and_does_not_resume_duplicates() {
+    let root = lifecycle_test_root("json-import-paused");
+    fs::create_dir_all(&root).unwrap();
+    let path = root.join("tasks.json");
+    fs::write(
+        &path,
+        serde_json::json!({"schema":"hls-downloader.tasks.v1", "tasks":[
+            {"url":"https://cdn.test/first.bin", "scheduled_start_at":"2999-01-01T00:00:00Z"},
+            {"url":"https://cdn.test/last.bin", "scheduled_start_at":"2999-01-01T00:00:00Z"}
+        ]})
+        .to_string(),
+    )
+    .unwrap();
+    let target = CoreCoordinator::new(PersistentCore::in_memory().unwrap());
+    target
+        .set_setting("legal_terms_accepted", serde_json::json!(true))
+        .unwrap();
+    let command = CoreCommand::CreateTask {
+        spec: TaskSpec {
+            url: path.to_string_lossy().into_owned(),
+            start_paused: true,
+            ..Default::default()
+        },
+    };
+    let created = target.dispatch(command.clone()).unwrap();
+    let repeated = target.dispatch(command).unwrap();
+    fs::remove_dir_all(root).unwrap();
+
+    assert_eq!(created.len(), 2);
+    assert!(created.iter().all(|event| matches!(&event.event,
+        CoreEvent::TaskCreated { snapshot } if snapshot.status == "paused"
+    )));
+    assert_eq!(repeated.len(), 2);
+    assert!(repeated.iter().all(|event| matches!(&event.event,
+        CoreEvent::DuplicateOffered { action, .. } if action == "none"
+    )));
+    let tasks = target.tasks().unwrap();
+    assert_eq!(tasks.len(), 2);
+    assert!(tasks.iter().all(|task| task.status == "paused"));
+}
+
+#[test]
+fn json_task_import_classifies_omitted_resource_kind_and_validates_torrent() {
+    let root = lifecycle_test_root("json-import-classify");
+    fs::create_dir_all(&root).unwrap();
+    let torrent = "d4:infod5:filesld6:lengthi3e4:pathl7:one.bineed6:lengthi2e4:pathl7:two.bineee4:name4:demo12:piece lengthi4e6:pieces40:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaee";
+    let (origin, server) = crate::http_engine::serve_redirect_test_responses(vec![format!(
+        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{torrent}",
+        torrent.len()
+    )]);
+    let torrent_url = format!("{origin}/demo.torrent");
+    let path = root.join("minimal.json");
+    fs::write(
+        &path,
+        serde_json::json!({"schema":"hls-downloader.tasks.v1", "tasks":[
+            {"url":"https://cdn.test/movie.m3u8"},
+            {"url":"https://cdn.test/live/stream.m3u8"},
+            {"url":"https://cdn.test/custom-stream.m3u8", "resource_kind":"live"},
+            {"url":"https://cdn.test/movie.mpd"},
+            {"url":"ftp://ftp.test/archive.zip"},
+            {"url":"sftp://sftp.test/archive.zip"},
+            {
+                "url": torrent_url,
+                "torrent_selection": [
+                    {"index": 0, "path": "one.bin", "selected": false},
+                    {"index": 1, "path": "two.bin", "selected": true}
+                ]
+            }
+        ]})
+        .to_string(),
+    )
+    .unwrap();
+    let target = CoreCoordinator::new(PersistentCore::in_memory().unwrap());
+    target
+        .set_setting("legal_terms_accepted", serde_json::json!(true))
+        .unwrap();
+    let created = target
+        .dispatch(CoreCommand::CreateTask {
+            spec: TaskSpec {
+                url: path.to_string_lossy().into_owned(),
+                start_paused: true,
+                ..Default::default()
+            },
+        })
+        .unwrap();
+    let _ = fs::remove_dir_all(root);
+
+    assert_eq!(created.len(), 7);
+    let tasks = target.tasks().unwrap();
+    let kind_for = |url: &str| {
+        tasks
+            .iter()
+            .find(|task| task.url == url)
+            .expect(url)
+            .resource_kind
+    };
+    assert_eq!(kind_for("https://cdn.test/movie.m3u8"), ResourceKind::Hls);
+    assert_eq!(
+        kind_for("https://cdn.test/live/stream.m3u8"),
+        ResourceKind::Live
+    );
+    assert_eq!(
+        kind_for("https://cdn.test/custom-stream.m3u8"),
+        ResourceKind::Live
+    );
+    assert_eq!(kind_for("https://cdn.test/movie.mpd"), ResourceKind::Dash);
+    assert_eq!(kind_for("ftp://ftp.test/archive.zip"), ResourceKind::Ftp);
+    assert_eq!(kind_for("sftp://sftp.test/archive.zip"), ResourceKind::Sftp);
+    assert_eq!(kind_for(&torrent_url), ResourceKind::Torrent);
+    server.join().unwrap();
+    let bt = tasks.iter().find(|task| task.url == torrent_url).unwrap();
+    let core = target.lock().unwrap();
+    assert_eq!(core.task_spec(&bt.task_id).unwrap().expected_size, Some(2));
 }
 
 #[test]

@@ -1,8 +1,22 @@
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum FileDialog {
+    ImportTasks,
+    ExportTasks,
+    RequestBody,
+    OpenFile,
+}
+
 #[cfg(windows)]
-pub fn files(owner: Option<i64>, save: bool) -> Result<Vec<String>, String> {
+pub fn files(owner: Option<i64>, purpose: FileDialog) -> Result<Vec<String>, String> {
     use windows_sys::Win32::UI::Controls::Dialogs::*;
     let mut path = vec![0u16; 65_536];
-    let filter: Vec<u16> = if save { "任务列表 (*.json)\0*.json\0文本链接 (*.txt)\0*.txt\0\0" } else { "支持的文件\0*.torrent;*.magnet;*.url;*.txt;*.json;*.metalink;*.meta4;*.mp4;*.mkv;*.m3u8;*.zip\0所有文件\0*.*\0\0" }.encode_utf16().collect();
+    let save = purpose == FileDialog::ExportTasks;
+    let filter: Vec<u16> = match purpose {
+        FileDialog::ImportTasks => "可导入的文件\0*.torrent;*.magnet;*.url;*.urls;*.txt;*.json;*.metalink;*.meta4;*.m3u;*.m3u8;*.mpd;*.htm;*.html\0所有文件\0*.*\0\0",
+        FileDialog::ExportTasks => "任务列表 (*.json)\0*.json\0CSV 表格 (*.csv)\0*.csv\0文本链接 (*.txt;*.urls)\0*.txt;*.urls\0\0",
+        FileDialog::RequestBody => "所有文件\0*.*\0\0",
+        FileDialog::OpenFile => "支持的文件\0*.torrent;*.magnet;*.url;*.txt;*.json;*.metalink;*.meta4;*.mp4;*.mkv;*.m3u8;*.zip\0所有文件\0*.*\0\0",
+    }.encode_utf16().collect();
     let extension: Vec<u16> = "json\0".encode_utf16().collect();
     // SAFETY: `OPENFILENAMEW` is a `#[repr(C)]` struct of plain integers and pointers;
     // all-zero bits represent null pointers and zero flags prior to field initialization.
@@ -10,6 +24,7 @@ pub fn files(owner: Option<i64>, save: bool) -> Result<Vec<String>, String> {
     dialog.lStructSize = std::mem::size_of::<OPENFILENAMEW>() as u32;
     dialog.hwndOwner = owner.map_or(std::ptr::null_mut(), |handle| handle as _);
     dialog.lpstrFilter = filter.as_ptr();
+    dialog.nFilterIndex = 1;
     dialog.lpstrFile = path.as_mut_ptr();
     dialog.nMaxFile = path.len() as u32;
     dialog.lpstrDefExt = if save {
@@ -22,8 +37,10 @@ pub fn files(owner: Option<i64>, save: bool) -> Result<Vec<String>, String> {
         | OFN_PATHMUSTEXIST
         | if save {
             OFN_OVERWRITEPROMPT
-        } else {
+        } else if purpose == FileDialog::ImportTasks {
             OFN_ALLOWMULTISELECT | OFN_FILEMUSTEXIST
+        } else {
+            OFN_FILEMUSTEXIST
         };
     // SAFETY: `dialog.lStructSize` matches `OPENFILENAMEW`, `filter` is double-NUL-terminated,
     // `extension` is NUL-terminated, and `path` is a writable `nMaxFile`-unit UTF-16 buffer;
@@ -64,7 +81,7 @@ pub fn files(owner: Option<i64>, save: bool) -> Result<Vec<String>, String> {
 }
 
 #[cfg(not(windows))]
-pub fn files(_owner: Option<i64>, _save: bool) -> Result<Vec<String>, String> {
+pub fn files(_owner: Option<i64>, _purpose: FileDialog) -> Result<Vec<String>, String> {
     Err("文件选择器需要 Windows".into())
 }
 
