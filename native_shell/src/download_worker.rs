@@ -1973,6 +1973,7 @@ impl CoreCoordinator {
                         imported.queue_id = crate::DEFAULT_QUEUE_ID.into();
                     }
                     imported.allow_duplicate = spec.allow_duplicate;
+                    imported.start_paused = spec.start_paused;
                     imported.url = imported
                         .url
                         .trim_matches(|ch: char| ch.is_whitespace() || ch == '\u{feff}')
@@ -3179,6 +3180,8 @@ impl CoreCoordinator {
             && incoming.preferred_bandwidth == stored.preferred_bandwidth
             && incoming.preferred_height == stored.preferred_height
             && incoming.preferred_audio == stored.preferred_audio
+            && incoming.audio_url == stored.audio_url
+            && incoming.torrent_selection == stored.torrent_selection
     }
 
     fn duplicate_of(core: &PersistentCore, spec: &TaskSpec) -> Option<(String, String)> {

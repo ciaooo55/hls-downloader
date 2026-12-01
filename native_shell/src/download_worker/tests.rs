@@ -437,6 +437,57 @@ fn duplicate_identity_requires_same_safe_request_shape() {
 }
 
 #[test]
+fn same_url_with_different_media_selections_creates_separate_tasks() {
+    for mut original in [
+        TaskSpec {
+            url: "https://cdn.test/video.mp4".into(),
+            audio_url: "https://cdn.test/english.m4a".into(),
+            ..Default::default()
+        },
+        TaskSpec {
+            url: "https://cdn.test/demo.torrent".into(),
+            resource_kind: ResourceKind::Torrent,
+            torrent_selection: vec![crate::TorrentFileSelection {
+                index: 0,
+                path: "one.bin".into(),
+                selected: true,
+            }],
+            ..Default::default()
+        },
+    ] {
+        original.start_paused = true;
+        let mut changed = original.clone();
+        if changed.resource_kind == ResourceKind::Torrent {
+            changed.torrent_selection = vec![crate::TorrentFileSelection {
+                index: 1,
+                path: "two.bin".into(),
+                selected: true,
+            }];
+        } else {
+            changed.audio_url = "https://cdn.test/chinese.m4a".into();
+        }
+        let coordinator = CoreCoordinator::new(PersistentCore::in_memory().unwrap());
+        coordinator.dispatch_created(original).unwrap();
+        let events = coordinator.dispatch_created(changed.clone()).unwrap();
+        assert!(
+            events
+                .iter()
+                .any(|event| matches!(event.event, CoreEvent::TaskCreated { .. })),
+            "{events:?}"
+        );
+        let repeated = coordinator.dispatch_created(changed.clone()).unwrap();
+        assert!(repeated.iter().any(|event| matches!(&event.event,
+            CoreEvent::DuplicateOffered { action, .. } if action == "none"
+        )));
+        let core = coordinator.lock().unwrap();
+        assert_eq!(core.tasks().len(), 2);
+        let stored = core.task_spec("task-2").unwrap();
+        assert_eq!(stored.audio_url, changed.audio_url);
+        assert_eq!(stored.torrent_selection, changed.torrent_selection);
+    }
+}
+
+#[test]
 fn native_transfers_use_vaulted_proxy_auth_and_do_not_retry_direct() {
     for (scheme, kind) in [("ftp", ResourceKind::Ftp), ("sftp", ResourceKind::Sftp)] {
         let root = lifecycle_test_root(&format!("proxy-rejected-{scheme}"));
@@ -5656,6 +5707,48 @@ fn import_paths_continues_after_a_bad_file_and_reports_partial_success() {
             && message.contains("2 项任务") && message.contains("第 2 项")
     )));
     fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn json_task_import_honors_paused_creation_and_does_not_resume_duplicates() {
+    let root = lifecycle_test_root("json-import-paused");
+    fs::create_dir_all(&root).unwrap();
+    let path = root.join("tasks.json");
+    fs::write(
+        &path,
+        serde_json::json!({"schema":"hls-downloader.tasks.v1", "tasks":[
+            {"url":"https://cdn.test/first.bin", "scheduled_start_at":"2999-01-01T00:00:00Z"},
+            {"url":"https://cdn.test/last.bin", "scheduled_start_at":"2999-01-01T00:00:00Z"}
+        ]})
+        .to_string(),
+    )
+    .unwrap();
+    let target = CoreCoordinator::new(PersistentCore::in_memory().unwrap());
+    target
+        .set_setting("legal_terms_accepted", serde_json::json!(true))
+        .unwrap();
+    let command = CoreCommand::CreateTask {
+        spec: TaskSpec {
+            url: path.to_string_lossy().into_owned(),
+            start_paused: true,
+            ..Default::default()
+        },
+    };
+    let created = target.dispatch(command.clone()).unwrap();
+    let repeated = target.dispatch(command).unwrap();
+    fs::remove_dir_all(root).unwrap();
+
+    assert_eq!(created.len(), 2);
+    assert!(created.iter().all(|event| matches!(&event.event,
+        CoreEvent::TaskCreated { snapshot } if snapshot.status == "paused"
+    )));
+    assert_eq!(repeated.len(), 2);
+    assert!(repeated.iter().all(|event| matches!(&event.event,
+        CoreEvent::DuplicateOffered { action, .. } if action == "none"
+    )));
+    let tasks = target.tasks().unwrap();
+    assert_eq!(tasks.len(), 2);
+    assert!(tasks.iter().all(|task| task.status == "paused"));
 }
 
 #[test]
