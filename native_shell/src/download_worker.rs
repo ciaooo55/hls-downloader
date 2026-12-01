@@ -1978,6 +1978,9 @@ impl CoreCoordinator {
                         .url
                         .trim_matches(|ch: char| ch.is_whitespace() || ch == '\u{feff}')
                         .to_string();
+                    if imported.resource_kind == crate::ResourceKind::File {
+                        imported.resource_kind = crate::classify_url(&imported.url);
+                    }
                     if !crate::net_policy::url_allowed(&imported.url, &settings.allowed_hosts) {
                         return Err("地址不在允许的域名白名单中".into());
                     }

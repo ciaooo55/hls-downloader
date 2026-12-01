@@ -5752,6 +5752,80 @@ fn json_task_import_honors_paused_creation_and_does_not_resume_duplicates() {
 }
 
 #[test]
+fn json_task_import_classifies_omitted_resource_kind_and_validates_torrent() {
+    let root = lifecycle_test_root("json-import-classify");
+    fs::create_dir_all(&root).unwrap();
+    let torrent = "d4:infod5:filesld6:lengthi3e4:pathl7:one.bineed6:lengthi2e4:pathl7:two.bineee4:name4:demo12:piece lengthi4e6:pieces40:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaee";
+    let (origin, server) = crate::http_engine::serve_redirect_test_responses(vec![format!(
+        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{torrent}",
+        torrent.len()
+    )]);
+    let torrent_url = format!("{origin}/demo.torrent");
+    let path = root.join("minimal.json");
+    fs::write(
+        &path,
+        serde_json::json!({"schema":"hls-downloader.tasks.v1", "tasks":[
+            {"url":"https://cdn.test/movie.m3u8"},
+            {"url":"https://cdn.test/live/stream.m3u8"},
+            {"url":"https://cdn.test/custom-stream.m3u8", "resource_kind":"live"},
+            {"url":"https://cdn.test/movie.mpd"},
+            {"url":"ftp://ftp.test/archive.zip"},
+            {"url":"sftp://sftp.test/archive.zip"},
+            {
+                "url": torrent_url,
+                "torrent_selection": [
+                    {"index": 0, "path": "one.bin", "selected": false},
+                    {"index": 1, "path": "two.bin", "selected": true}
+                ]
+            }
+        ]})
+        .to_string(),
+    )
+    .unwrap();
+    let target = CoreCoordinator::new(PersistentCore::in_memory().unwrap());
+    target
+        .set_setting("legal_terms_accepted", serde_json::json!(true))
+        .unwrap();
+    let created = target
+        .dispatch(CoreCommand::CreateTask {
+            spec: TaskSpec {
+                url: path.to_string_lossy().into_owned(),
+                start_paused: true,
+                ..Default::default()
+            },
+        })
+        .unwrap();
+    let _ = fs::remove_dir_all(root);
+
+    assert_eq!(created.len(), 7);
+    let tasks = target.tasks().unwrap();
+    let kind_for = |url: &str| {
+        tasks
+            .iter()
+            .find(|task| task.url == url)
+            .expect(url)
+            .resource_kind
+    };
+    assert_eq!(kind_for("https://cdn.test/movie.m3u8"), ResourceKind::Hls);
+    assert_eq!(
+        kind_for("https://cdn.test/live/stream.m3u8"),
+        ResourceKind::Live
+    );
+    assert_eq!(
+        kind_for("https://cdn.test/custom-stream.m3u8"),
+        ResourceKind::Live
+    );
+    assert_eq!(kind_for("https://cdn.test/movie.mpd"), ResourceKind::Dash);
+    assert_eq!(kind_for("ftp://ftp.test/archive.zip"), ResourceKind::Ftp);
+    assert_eq!(kind_for("sftp://sftp.test/archive.zip"), ResourceKind::Sftp);
+    assert_eq!(kind_for(&torrent_url), ResourceKind::Torrent);
+    server.join().unwrap();
+    let bt = tasks.iter().find(|task| task.url == torrent_url).unwrap();
+    let core = target.lock().unwrap();
+    assert_eq!(core.task_spec(&bt.task_id).unwrap().expected_size, Some(2));
+}
+
+#[test]
 fn automatic_batch_urls_are_classified_independently_by_core() {
     let root = std::env::temp_dir().join(format!("hls-auto-batch-{}", std::process::id()));
     fs::create_dir_all(&root).unwrap();
