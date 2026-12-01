@@ -33,7 +33,7 @@ def sample(engine, root, task_count):
                     'log_tail': ['fixture history ' + 'x'*100]*12}
             connection.execute('INSERT INTO tasks VALUES(?,?,?,?,?)',
                                (tid, json.dumps(task), index, index, 0))
-            connection.execute('INSERT INTO task_specs VALUES(?,?)',
+            connection.execute('INSERT INTO task_specs(task_id, spec_json) VALUES(?,?)',
                                (tid, json.dumps({'url': 'http://127.0.0.1:9/fixture',
                                                 'resource_kind': 'file'})))
     with Core(engine, root) as core:

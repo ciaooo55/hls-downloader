@@ -51,6 +51,9 @@ def run(runtime,report_path,ffprobe):
             video_done=task(tid)
             assert video_done['status']=='downloading',video_done
             assert 0<video_done['completed_ranges']<video_done['total_ranges'],'Video completion incorrectly reports whole download at 100%'
+            settings=core({'type':'load_settings','request_id':3})
+            task_dir=Path(settings.get('temp_dir') or video_done['download_dir'])/'.hls-tasks'/tid
+            checkpoint=task_dir/('audio/vod_segments.json' if kind=='hls' else 'dash_vod_segments.json')
             gate.set();samples=[];paused=False;deadline=time.monotonic()+90
             while time.monotonic()<deadline:
                 current=task(tid)
@@ -60,7 +63,14 @@ def run(runtime,report_path,ffprobe):
                     action(tid,'pause')
                     def checkpointed():
                         snapshot=task(tid)
-                        return snapshot if snapshot['status']=='paused' and snapshot['log_tail'][-1].startswith('paused waiting') else None
+                        if snapshot['status']!='paused' or snapshot['active_workers']!=0 or not checkpoint.is_file():
+                            return None
+                        saved=json.loads(checkpoint.read_text(encoding='utf-8'))
+                        if kind=='hls':
+                            audio_segments=saved['segments'].values()
+                        else:
+                            audio_segments=(record for path,record in saved['files'].items() if path.startswith('audio/seg-'))
+                        return snapshot if any(record['size']>0 for record in audio_segments) else None
                     settled=wait(checkpointed,'Audio worker did not finish saving its pause checkpoint',15)
                     time.sleep(1)
                     assert task(tid)['status']=='paused','Pause incorrectly published a truncated success'
