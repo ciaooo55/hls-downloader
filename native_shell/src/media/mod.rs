@@ -11,6 +11,10 @@ pub(crate) use merge::{
 };
 mod subtitles;
 
+// Inputs probed as individual audio/video files must not open nested manifests.
+pub(crate) const SINGLE_FILE_DEMUXERS: &str =
+    "mov,matroska,avi,flv,mpegts,mpeg,m4v,h264,hevc,aac,mp3,flac,ogg,wav,asf,ac3,eac3";
+
 const MAX_EXPANDED_MEDIA_BYTES: usize = 32 * 1024 * 1024;
 
 pub(crate) const MAX_MANIFEST_BYTES: u64 = 8 * 1024 * 1024;

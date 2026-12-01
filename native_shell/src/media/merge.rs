@@ -210,7 +210,7 @@ pub(crate) fn merge_with_ffmpeg_opts(
         "-loglevel",
         "error",
         "-protocol_whitelist",
-        "file,crypto",
+        "file",
     ]);
     // 清单由本程序生成，仅引用已下载的本地分片；站点后缀可能是 jpeg/bin。
     hls_local_merge_input_options(&mut command);
@@ -313,20 +313,29 @@ fn mux_input_args(
     if audio.is_some() && audio_offset < 0.0 {
         command.args(["-itsoffset", &format!("{:.9}", -audio_offset)]);
     }
-    command
-        .args(["-protocol_whitelist", "file,crypto", "-i"])
-        .arg(video);
+    let media_input = [
+        "-protocol_whitelist",
+        "file",
+        "-format_whitelist",
+        super::SINGLE_FILE_DEMUXERS,
+        "-i",
+    ];
+    command.args(media_input).arg(video);
     if let Some(audio) = audio {
         if audio_offset > 0.0 {
             command.args(["-itsoffset", &format!("{audio_offset:.9}")]);
         }
-        command
-            .args(["-protocol_whitelist", "file,crypto", "-i"])
-            .arg(audio);
+        command.args(media_input).arg(audio);
     }
     for subtitle in subtitles {
         command
-            .args(["-protocol_whitelist", "file,crypto", "-i"])
+            .args([
+                "-protocol_whitelist",
+                "file",
+                "-format_whitelist",
+                "webvtt,srt,ass",
+                "-i",
+            ])
             .arg(subtitle);
     }
 }
@@ -586,10 +595,22 @@ mod tests {
                 offset,
             );
             let expected: Vec<_> = expected
-                .into_iter()
-                .flat_map(|arg| {
+                .iter()
+                .enumerate()
+                .flat_map(|(index, &arg)| {
                     if arg == "-i" {
-                        vec!["-protocol_whitelist", "file,crypto", arg]
+                        let formats = if expected[index + 1] == "sub.srt" {
+                            "webvtt,srt,ass"
+                        } else {
+                            super::super::SINGLE_FILE_DEMUXERS
+                        };
+                        vec![
+                            "-protocol_whitelist",
+                            "file",
+                            "-format_whitelist",
+                            formats,
+                            arg,
+                        ]
                     } else {
                         vec![arg]
                     }
