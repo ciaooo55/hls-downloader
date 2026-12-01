@@ -3188,6 +3188,27 @@ impl CoreCoordinator {
             selected.sort_unstable();
             selected
         }
+        fn all_torrent_files_selected(spec: &TaskSpec) -> bool {
+            if spec.torrent_selection.is_empty() {
+                return true;
+            }
+            if !spec.torrent_selection.iter().all(|item| item.selected) {
+                return false;
+            }
+            let mut indices: Vec<u32> = spec
+                .torrent_selection
+                .iter()
+                .map(|item| item.index)
+                .collect();
+            indices.sort_unstable();
+            indices
+                .iter()
+                .enumerate()
+                .all(|(expected, &actual)| actual == expected as u32)
+        }
+        let torrent_selection_matches = (all_torrent_files_selected(incoming)
+            && all_torrent_files_selected(stored))
+            || normalized_torrent_selection(incoming) == normalized_torrent_selection(stored);
         safe(incoming)
             && safe(stored)
             && method(incoming) == method(stored)
@@ -3197,7 +3218,7 @@ impl CoreCoordinator {
             && incoming.preferred_height == stored.preferred_height
             && incoming.preferred_audio == stored.preferred_audio
             && incoming.audio_url == stored.audio_url
-            && normalized_torrent_selection(incoming) == normalized_torrent_selection(stored)
+            && torrent_selection_matches
     }
 
     fn duplicate_of(core: &PersistentCore, spec: &TaskSpec) -> Option<(String, String)> {
@@ -4065,15 +4086,12 @@ fn validate_torrent_spec_with_policy(
     }
     checked.torrent_piece_count = meta.pieces.len() as u64;
     if !checked.torrent_selection.is_empty() {
-        let validated =
-            crate::torrent_engine::validate_torrent_selection(&meta, &checked.torrent_selection)?;
-        checked.expected_size = Some(selected_torrent_bytes(&meta.files, &validated));
         checked.torrent_selection =
-            if !meta.files.is_empty() && validated.iter().all(|item| item.selected) {
-                Vec::new()
-            } else {
-                validated
-            };
+            crate::torrent_engine::validate_torrent_selection(&meta, &checked.torrent_selection)?;
+        checked.expected_size = Some(selected_torrent_bytes(
+            &meta.files,
+            &checked.torrent_selection,
+        ));
     } else if meta.length > 0 {
         checked.expected_size = Some(meta.length);
     }
@@ -7911,16 +7929,14 @@ fn set_task_torrent_files(
             )
         })
     })?;
-    let validated = crate::torrent_engine::validate_torrent_selection(&meta, selections)?;
-    if !validated.iter().any(|selection| selection.selected) {
+    spec.torrent_selection = crate::torrent_engine::validate_torrent_selection(&meta, selections)?;
+    if !spec
+        .torrent_selection
+        .iter()
+        .any(|selection| selection.selected)
+    {
         return Err("至少选择一个 BT 文件".into());
     }
-    spec.torrent_selection = if !meta.files.is_empty() && validated.iter().all(|item| item.selected)
-    {
-        Vec::new()
-    } else {
-        validated.clone()
-    };
     {
         let mut core = coordinator.lock()?;
         let current = core.snapshot(task_id).ok_or("BT 任务已不存在")?;
@@ -7935,12 +7951,12 @@ fn set_task_torrent_files(
         write_torrent_selection(&paths.torrent_selection, &spec.torrent_selection)?;
         core.replace_spec(task_id, spec.clone())?;
     }
-    let total_size = selected_torrent_bytes(&meta.files, &validated);
+    let total_size = selected_torrent_bytes(&meta.files, &spec.torrent_selection);
     let mut events = coordinator.lock()?.emit(CoreEvent::TaskTorrentFiles {
         task_id: task_id.to_string(),
         source: spec.url,
         files: meta.files,
-        selections: validated,
+        selections: spec.torrent_selection,
         total_size,
     })?;
     events.extend(coordinator.lock()?.emit(CoreEvent::Toast {

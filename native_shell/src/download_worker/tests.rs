@@ -525,7 +525,7 @@ fn equivalent_torrent_selections_deduplicate_across_order_sparsity_and_select_al
         "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{torrent}",
         torrent.len()
     );
-    let (origin, server) = crate::http_engine::serve_redirect_test_responses(vec![response; 5]);
+    let (origin, server) = crate::http_engine::serve_redirect_test_responses(vec![response; 6]);
     let url = format!("{origin}/demo.torrent");
     let coordinator = CoreCoordinator::new(PersistentCore::in_memory().unwrap());
     coordinator
@@ -637,7 +637,7 @@ fn equivalent_torrent_selections_deduplicate_across_order_sparsity_and_select_al
     let partial_sparse = coordinator
         .dispatch(CoreCommand::CreateTask {
             spec: TaskSpec {
-                url,
+                url: url.clone(),
                 resource_kind: ResourceKind::Torrent,
                 start_paused: true,
                 torrent_selection: vec![crate::TorrentFileSelection {
@@ -656,8 +656,31 @@ fn equivalent_torrent_selections_deduplicate_across_order_sparsity_and_select_al
         )),
         "{partial_sparse:?}"
     );
+
+    // 3. Sparse selection of index 0 alone must NOT collide with default all-selected.
+    let partial_first_only = coordinator
+        .dispatch(CoreCommand::CreateTask {
+            spec: TaskSpec {
+                url,
+                resource_kind: ResourceKind::Torrent,
+                start_paused: true,
+                torrent_selection: vec![crate::TorrentFileSelection {
+                    index: 0,
+                    path: "one.bin".into(),
+                    selected: true,
+                }],
+                ..Default::default()
+            },
+        })
+        .unwrap();
+    assert!(
+        partial_first_only
+            .iter()
+            .any(|event| matches!(event.event, CoreEvent::TaskCreated { .. })),
+        "{partial_first_only:?}"
+    );
     server.join().unwrap();
-    assert_eq!(coordinator.tasks().unwrap().len(), 2);
+    assert_eq!(coordinator.tasks().unwrap().len(), 3);
 }
 
 #[test]
