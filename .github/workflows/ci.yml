@@ -40,10 +40,8 @@ jobs:
         id: scope
         if: github.event_name == 'pull_request'
         shell: bash
-        env:
-          PR_BASE: ${{ github.event.pull_request.base.sha }}
         run: |
-          if git diff --quiet "$PR_BASE" HEAD -- . ':(exclude)extension/**'; then
+          if git rev-parse --verify -q HEAD^2 >/dev/null && git diff --quiet HEAD^1 HEAD -- . ':(exclude)extension/**'; then
             echo 'extension_only=true' >> "$GITHUB_OUTPUT"
           fi
 

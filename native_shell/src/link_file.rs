@@ -379,7 +379,8 @@ fn collect_mpd_files(
     let resolved = children()
         .find(|n| n.has_tag_name("BaseURL"))
         .and_then(|n| n.text())
-        .map(|value| crate::media::resolve_http_uri(parent_url, value));
+        .map(|value| crate::media::resolve_http_uri(parent_url, value))
+        .filter(|value| !value.is_empty());
     let url = resolved.as_deref().unwrap_or(parent_url);
     let segmented = children()
         .find_map(|n| match n.tag_name().name() {
@@ -565,7 +566,7 @@ mod tests {
     #[test]
     fn mpd_import_uses_media_addresses_and_decodes_xml_entities() {
         let xml = r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
-          <BaseURL>https://cdn.test/files/</BaseURL><Period><AdaptationSet>
+          <BaseURL>https://cdn.test/files/</BaseURL><Period><BaseURL>   </BaseURL><AdaptationSet>
           <Representation><BaseURL>movie.mp4?a=1&amp;b=2</BaseURL></Representation>
           <Representation><SegmentTemplate media="https://cdn.test/$Number$.m4s"/></Representation>
           </AdaptationSet><Representation><BaseURL>https://edge.test</BaseURL></Representation>
