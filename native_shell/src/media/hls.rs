@@ -820,14 +820,12 @@ fn download_hls_scoped_with_control(
     fs::create_dir_all(task_dir).map_err(|error| error.to_string())?;
     let saved_timeline = LiveTimeline::load(task_dir);
     let load_initial = |target: &str| -> Result<Option<Playlist>, String> {
-        match load_playlist(target, headers, proxy) {
-            Ok(pl) => Ok(Some(pl)),
-            Err(error) => match live_ctl.effective_action().as_str() {
-                "cancel" => Err("canceled".into()),
-                "pause" => Err("paused".into()),
-                "finish" if options.live || !saved_timeline.entries.is_empty() => Ok(None),
-                _ => Err(error),
-            },
+        let loaded = load_playlist(target, headers, proxy);
+        match live_ctl.effective_action().as_str() {
+            "cancel" => Err("canceled".into()),
+            "pause" => Err("paused".into()),
+            "finish" if options.live || !saved_timeline.entries.is_empty() => Ok(None),
+            _ => loaded.map(Some),
         }
     };
     let mut current = url.to_string();
@@ -7144,11 +7142,11 @@ mod tests {
                 let step = server_mode.fetch_add(1, Ordering::SeqCst);
                 if step == 1 {
                     let _ = fs::write(&ctrl, "pause");
-                } else if step >= 3 {
+                } else if step >= 2 {
                     let _ = fs::write(&ctrl, "finish");
                 }
                 // User stop controls still win if the response changes playlist type.
-                if step == 1 || step >= 3 {
+                if step >= 1 {
                     return Some(
                         b"#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000\nlive.m3u8\n".to_vec(),
                     );
