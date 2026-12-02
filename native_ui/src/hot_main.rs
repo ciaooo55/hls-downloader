@@ -157,16 +157,26 @@ fn normalized_target_path_key(dir: &str, filename: &str) -> Option<String> {
 }
 
 fn task_target_path_key(task: &TaskSnapshot) -> Option<String> {
-    if let Some(key) = normalized_target_path_key(&task.download_dir, &task.filename) {
-        return Some(key);
+    let output = task
+        .output_path
+        .trim()
+        .rsplit_once(['\\', '/'])
+        .and_then(|(dir, name)| normalized_target_path_key(dir, name));
+    if matches!(task.status.as_str(), "completed" | "done") && output.is_some() {
+        return output;
     }
-    let output = task.output_path.trim();
-    if output.is_empty() {
-        return None;
+    if !task.download_dir.trim().is_empty() {
+        let filename = hls_client::media_ext::download_output_filename(
+            &task.filename,
+            &task.url,
+            task.resource_kind,
+            false,
+        );
+        if let Some(key) = normalized_target_path_key(&task.download_dir, &filename) {
+            return Some(key);
+        }
     }
-    let split = output.rfind(['\\', '/'])?;
-    let (dir, name) = output.split_at(split);
-    normalized_target_path_key(dir, &name[1..])
+    output
 }
 
 fn explicit_filename_from_url(url: &str) -> Option<&str> {
@@ -198,7 +208,7 @@ fn find_duplicate_match<'a>(
     let is_adaptive = is_adaptive_kind(offer.resource_kind);
     if !want_url.is_empty() {
         if let Some(task) = tasks.iter().find(|task| {
-            if canonical_url(&task.url) != want_url {
+            if task.resource_kind != offer.resource_kind || canonical_url(&task.url) != want_url {
                 return false;
             }
             if let Some(existing) = task_variants.get(&task.task_id) {
@@ -215,9 +225,6 @@ fn find_duplicate_match<'a>(
             });
         }
     }
-    if is_adaptive {
-        return None;
-    }
     let offer_name = if !target_filename.trim().is_empty() {
         target_filename.trim()
     } else if !offer.filename.trim().is_empty() {
@@ -226,14 +233,16 @@ fn find_duplicate_match<'a>(
         explicit_filename_from_url(&offer.url).unwrap_or("")
     };
     let offer_name_lower = offer_name.to_lowercase();
-    let eligible = |task: &&TaskSnapshot| {
-        !is_adaptive_kind(task.resource_kind) && !is_cancelled_task(&task.status)
+    let same_kind = |task: &&TaskSnapshot| {
+        !is_adaptive
+            && task.resource_kind == offer.resource_kind
+            && !is_cancelled_task(&task.status)
     };
 
     // 4. Same URL after stripping rotating presigned CDN query params + same filename.
     let offer_stripped_url = url_without_signing_params(&offer.url);
     if !offer_stripped_url.is_empty() && !offer_name_lower.is_empty() {
-        if let Some(task) = tasks.iter().filter(eligible).find(|task| {
+        if let Some(task) = tasks.iter().filter(same_kind).find(|task| {
             task.filename.trim().to_lowercase() == offer_name_lower
                 && url_without_signing_params(&task.url) == offer_stripped_url
         }) {
@@ -247,7 +256,7 @@ fn find_duplicate_match<'a>(
     // 3. Same non-empty canonical source_page_url + same filename (e.g. GitHub Release clicks).
     let offer_page = canonical_url(&offer.source_page_url).trim();
     if !offer_page.is_empty() && !offer_name_lower.is_empty() {
-        if let Some(task) = tasks.iter().filter(eligible).find(|task| {
+        if let Some(task) = tasks.iter().filter(same_kind).find(|task| {
             task.filename.trim().to_lowercase() == offer_name_lower
                 && canonical_url(&task.source_page_url).trim() == offer_page
         }) {
@@ -259,10 +268,24 @@ fn find_duplicate_match<'a>(
     }
 
     // 2. Same resolved target file path (download_dir + filename, case-insensitive).
-    if let Some(want_path) = normalized_target_path_key(target_dir, offer_name) {
+    let want_path = if offer_name.is_empty() {
+        None
+    } else {
+        let output_name = hls_client::media_ext::download_output_filename(
+            offer_name,
+            &offer.url,
+            offer.resource_kind,
+            !offer.audio_url.trim().is_empty(),
+        );
+        normalized_target_path_key(target_dir, &output_name)
+    };
+    if let Some(want_path) = want_path {
         if let Some(task) = tasks
             .iter()
-            .filter(eligible)
+            .filter(|task| {
+                !is_cancelled_task(&task.status)
+                    && (!is_adaptive || task.resource_kind != offer.resource_kind)
+            })
             .find(|task| task_target_path_key(task).as_deref() == Some(want_path.as_str()))
         {
             return Some(DuplicateMatch {
@@ -7084,9 +7107,80 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(
-            evaluate_quick_download(&offer, &settings, &[existing], &HashMap::new()),
+            evaluate_quick_download(
+                &offer,
+                &settings,
+                std::slice::from_ref(&existing),
+                &HashMap::new(),
+            ),
             None
         );
+        let dash = ResourceOffer {
+            filename: "archive.mp4".into(),
+            resource_kind: ResourceKind::Dash,
+            ..offer.clone()
+        };
+        let existing_file = TaskSnapshot {
+            download_dir: dir.clone(),
+            ..existing
+        };
+        assert!(evaluate_quick_download(
+            &dash,
+            &settings,
+            std::slice::from_ref(&existing_file),
+            &HashMap::new(),
+        )
+        .is_some());
+        for (filename, existing_name, existing_url, existing_kind) in [
+            (
+                "archive.mp4",
+                "archive.mp4",
+                offer.url.as_str(),
+                ResourceKind::File,
+            ),
+            (
+                "archive.mpd",
+                "archive.mp4",
+                offer.url.as_str(),
+                ResourceKind::File,
+            ),
+            ("A&B.mpd", "A_B.mp4", offer.url.as_str(), ResourceKind::File),
+            (
+                "clip.mpd",
+                "",
+                "https://cdn.example.test/clip.m3u8",
+                ResourceKind::Hls,
+            ),
+        ] {
+            let existing = TaskSnapshot {
+                filename: existing_name.into(),
+                url: existing_url.into(),
+                resource_kind: existing_kind,
+                output_path: dir.clone(),
+                ..existing_file.clone()
+            };
+            let dash_same_target = ResourceOffer {
+                filename: filename.into(),
+                ..dash.clone()
+            };
+            let tasks = std::slice::from_ref(&existing);
+            assert_eq!(
+                evaluate_quick_download(&dash_same_target, &settings, tasks, &HashMap::new()),
+                None
+            );
+            assert_eq!(
+                super::find_duplicate_match(
+                    tasks,
+                    &HashMap::new(),
+                    &dash_same_target,
+                    &dir,
+                    filename
+                )
+                .unwrap()
+                .kind,
+                super::DuplicateMatchKind::SameTargetPath
+            );
+        }
 
         // Invalid filename falls back to ConfirmWindow.
         let bad_name = ResourceOffer {
@@ -7478,6 +7572,33 @@ mod tests {
         assert_eq!(found_path.kind, DuplicateMatchKind::SameTargetPath);
         let (path_notice, _) = format_duplicate_notice(found_path);
         assert_eq!(path_notice, "已有同一文件的任务：yt-dlp.exe（已暂停）");
+
+        let different_kind = TaskSnapshot {
+            resource_kind: ResourceKind::Torrent,
+            ..paused_github_task.clone()
+        };
+        let different_kind_tasks = std::slice::from_ref(&different_kind);
+        let same_url = ResourceOffer {
+            url: different_kind.url.clone(),
+            ..second_click.clone()
+        };
+        assert!(find_duplicate_match(
+            different_kind_tasks,
+            &HashMap::new(),
+            &same_url,
+            r"D:\OtherDir",
+            "yt-dlp.exe",
+        )
+        .is_none());
+        let found = find_duplicate_match(
+            different_kind_tasks,
+            &HashMap::new(),
+            &second_click,
+            "c:/users/admin/downloads/",
+            "yt-dlp.exe",
+        )
+        .expect("different resource kinds can still resolve to the same file");
+        assert_eq!(found.kind, DuplicateMatchKind::SameTargetPath);
 
         // 4. Renaming copy to "yt-dlp (2).exe" clears duplicate match cleanly.
         assert!(find_duplicate_match(

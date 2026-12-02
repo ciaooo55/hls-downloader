@@ -778,7 +778,10 @@ fn parse_mpd_for_recording(
             {
                 media_durations = vec![seconds];
             }
-            if init.as_deref() == Some(base_url.as_str()) {
+            if init
+                .as_deref()
+                .is_some_and(|url| crate::http_engine::same_http_resource(&base_url, url))
+            {
                 (None, None)
             } else {
                 (init, init_range)
@@ -2721,6 +2724,7 @@ fn download_dash_primary(
     total: u64,
     concurrency: usize,
 ) -> Result<(Vec<PathBuf>, Option<PathBuf>), String> {
+    let kind = if video { "video" } else { "audio" };
     let mut files = Vec::new();
     if let Some(init) = &track.init {
         files.push(resume_or_fetch(
@@ -2739,7 +2743,32 @@ fn download_dash_primary(
             vod,
         )?);
     }
-    let offset = files.len();
+    let mut offset = files.len();
+    if track.whole_file && offset == 0 && track.media.len() == 1 {
+        // Older versions gave the whole file slot 1 when they downloaded a
+        // separate copy of the initialization bytes before it.
+        let reusable = |index: usize| {
+            let slot = segment_file_name(index, track, 0);
+            let size = task_dir
+                .join(&slot)
+                .metadata()
+                .ok()
+                .filter(|meta| meta.is_file())
+                .map_or(0, |meta| meta.len());
+            let identity = dash_file_identity(
+                kind,
+                &index.to_string(),
+                &track.id,
+                &track.media[0],
+                track.media_ranges[0],
+                &track.mime,
+            );
+            vod.can_reuse(&slot, &identity, size)
+        };
+        if reusable(1) && !reusable(0) {
+            offset = 1;
+        }
+    }
     let planned: Vec<_> = (0..track.media.len())
         .map(|index| task_dir.join(segment_file_name(index + offset, track, index)))
         .collect();
@@ -2772,7 +2801,6 @@ fn download_dash_primary(
                 .collect()
         })
         .unwrap_or_default();
-    let kind = if video { "video" } else { "audio" };
     let mut missing = HashMap::new();
     let mut invalidated = false;
     let mut downloaded_bytes: u64 = files
@@ -5139,7 +5167,7 @@ mod tests {
     fn segment_base_without_index_range_is_one_whole_file_segment() {
         let xml = r#"<MPD type="static" mediaPresentationDuration="PT6.5S"><Period><BaseURL>https://cdn.test/v/</BaseURL>
 <Representation id="bare" mimeType="video/mp4"><BaseURL>bare.mp4?sig=1</BaseURL><SegmentBase/></Representation>
-<Representation id="same" mimeType="video/mp4"><BaseURL>same.mp4</BaseURL><SegmentBase><Initialization range="0-99"/></SegmentBase></Representation>
+<Representation id="same" mimeType="video/mp4"><BaseURL>same.mp4</BaseURL><SegmentBase><Initialization sourceURL="https://CDN.test:443/v/same.mp4" range="0-99"/></SegmentBase></Representation>
 <Representation id="split" mimeType="video/mp4"><BaseURL>body.mp4</BaseURL><SegmentBase timescale="1000"><Initialization sourceURL="head.mp4" range="0-49"/></SegmentBase></Representation>
 </Period></MPD>"#;
         let parsed = parse_mpd(xml, "https://cdn.test/manifest.mpd").unwrap();
@@ -5221,6 +5249,67 @@ mod tests {
             "whole resource must not be ranged"
         );
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn whole_file_segment_base_resumes_legacy_checkpoint() {
+        let body = b"ftypmoovmdat-whole-file".to_vec();
+        let (base, server) =
+            serve_dash_files(HashMap::from([("/all.mp4".into(), body.clone())]), 1);
+        let url = format!("{base}/all.mp4");
+        let init = url.replacen("http://", "HTTP://", 1);
+        let xml = format!(
+            r#"<MPD><Period duration="PT2S"><Representation id="v" mimeType="video/mp4"><SegmentBase><Initialization sourceURL="{init}" range="0-3"/></SegmentBase></Representation></Period></MPD>"#
+        );
+        let track = parse_mpd(&xml, &url).unwrap().representations.remove(0);
+        let root =
+            std::env::temp_dir().join(format!("hls-dash-legacy-whole-{}", std::process::id()));
+        fs::create_dir_all(&root).unwrap();
+        let control = root.join("control");
+        fs::write(&control, "run").unwrap();
+        let previous_file = root.join("seg-0001.m4s");
+        let cached = b"ftypmoovmdat-cached-file";
+        fs::write(&previous_file, cached).unwrap();
+        fs::write(root.join("init.mp4"), b"ftyp").unwrap();
+        let identity = dash_file_identity("video", "1", "v", &url, None, "video/mp4");
+        let mut checkpoint = DashCheckpoint::load(&root);
+        checkpoint.remember("seg-0001.m4s", &identity, cached.len() as u64);
+        checkpoint.save(&root).unwrap();
+
+        let download = || {
+            download_dash_primary(
+                &track,
+                true,
+                &root,
+                &HashMap::new(),
+                "",
+                &control,
+                &mut DashCheckpoint::load(&root),
+                None,
+                1,
+                1,
+            )
+            .unwrap()
+            .0
+        };
+        let restored = download();
+        let restored_bytes = fs::read(&restored[0]).unwrap();
+        if restored != [previous_file.clone()] {
+            fs::remove_dir_all(&root).unwrap();
+        }
+        assert_eq!(restored, [previous_file.clone()]);
+        assert_eq!(restored_bytes, cached);
+
+        fs::write(&previous_file, b"truncated").unwrap();
+        let replaced = download();
+        let replaced_bytes = fs::read(&replaced[0]).unwrap();
+        fs::write(&previous_file, cached).unwrap();
+        let resumed = download();
+        fs::remove_dir_all(root).unwrap();
+        assert_eq!(replaced[0].file_name().unwrap(), "seg-0000.m4s");
+        assert_eq!(replaced_bytes, body);
+        assert_eq!(resumed, replaced);
+        assert_eq!(server.join().unwrap().len(), 1);
     }
 
     #[test]

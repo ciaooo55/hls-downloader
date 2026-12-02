@@ -321,7 +321,7 @@ impl PersistentCore {
         let filename = if offer.resource_kind == crate::ResourceKind::File
             && !offer.audio_url.trim().is_empty()
         {
-            crate::download_worker::normalize_dual_track_mp4_filename(&filename)
+            hls_client::media_ext::normalize_mp4_filename(&filename)
         } else {
             filename
         };
@@ -553,7 +553,7 @@ impl PersistentCore {
         };
         let want_url = without_password(&offer.url);
         let is_adaptive = matches!(
-            offer.resource_kind,
+            spec.resource_kind,
             crate::ResourceKind::Hls | crate::ResourceKind::Dash | crate::ResourceKind::Live
         );
         let offer_variant = (
@@ -572,20 +572,22 @@ impl PersistentCore {
             crate::http_engine::canonical_url_key(&offer.url)
         };
         let offer_page = crate::duplicate::canonicalize_url(&offer.source_page_url);
-        let want_target = (!spec.download_dir.trim().is_empty() && !offer_name_lower.is_empty())
-            .then(|| {
-                Path::new(spec.download_dir.trim())
-                    .join(&offer_name_lower)
-                    .to_string_lossy()
-                    .to_lowercase()
-            });
+        let path_key = |path: &Path| path.to_string_lossy().replace('/', "\\").to_lowercase();
+        let want_target = (!spec.download_dir.trim().is_empty()).then(|| {
+            path_key(
+                &Path::new(spec.download_dir.trim())
+                    .join(crate::download_worker::TaskPaths::output_filename(spec)),
+            )
+        });
 
         for task in self.tasks() {
             if matches!(task.status.as_str(), "canceled" | "cancelled") {
                 continue;
             }
             let stored_spec = self.task_spec(&task.task_id);
-            if !want_url.is_empty() && without_password(&task.url) == want_url {
+            let task_kind = stored_spec.map_or(task.resource_kind, |stored| stored.resource_kind);
+            let same_kind = task_kind == spec.resource_kind;
+            if same_kind && !want_url.is_empty() && without_password(&task.url) == want_url {
                 if is_adaptive {
                     let same_variant = match stored_spec {
                         Some(stored) => {
@@ -604,14 +606,26 @@ impl PersistentCore {
                     return true;
                 }
             }
-            if is_adaptive
-                || matches!(
-                    task.resource_kind,
-                    crate::ResourceKind::Hls
-                        | crate::ResourceKind::Dash
-                        | crate::ResourceKind::Live
-                )
-            {
+            if !same_kind || !is_adaptive {
+                if let Some(want_path) = &want_target {
+                    let output = task.output_path.trim();
+                    let task_target = match stored_spec {
+                        Some(stored)
+                            if !matches!(task.status.as_str(), "completed" | "done")
+                                && !stored.download_dir.trim().is_empty() =>
+                        {
+                            let filename =
+                                crate::download_worker::TaskPaths::output_filename(stored);
+                            path_key(&Path::new(stored.download_dir.trim()).join(filename))
+                        }
+                        _ => path_key(Path::new(output)),
+                    };
+                    if &task_target == want_path {
+                        return true;
+                    }
+                }
+            }
+            if !same_kind || is_adaptive {
                 continue;
             }
             let task_name_lower = if !task.filename.trim().is_empty() {
@@ -645,25 +659,6 @@ impl PersistentCore {
                 && task_name_lower == offer_name_lower
             {
                 return true;
-            }
-            if let Some(ref want_path) = want_target {
-                let task_target = if !task.output_path.trim().is_empty() {
-                    Some(task.output_path.trim().to_lowercase())
-                } else {
-                    stored_spec
-                        .filter(|s| {
-                            !s.download_dir.trim().is_empty() && !task_name_lower.is_empty()
-                        })
-                        .map(|s| {
-                            Path::new(s.download_dir.trim())
-                                .join(&task_name_lower)
-                                .to_string_lossy()
-                                .to_lowercase()
-                        })
-                };
-                if task_target.as_deref() == Some(want_path.as_str()) {
-                    return true;
-                }
             }
         }
         false

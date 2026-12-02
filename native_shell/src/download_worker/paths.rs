@@ -1,6 +1,6 @@
 //! Task directories and atomic BT file-selection publication.
 
-use super::{safe_filename, TaskSpec};
+use super::TaskSpec;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -21,38 +21,7 @@ impl TaskPaths {
         super::validate_filename(&spec.filename)?;
         let task_dir = Self::task_dir_for(task_id, spec)?;
         let root = Self::download_root(spec);
-        let mut final_name = safe_filename(&spec.filename, &spec.url);
-        let has_dual_track_audio =
-            spec.resource_kind == crate::ResourceKind::File && !spec.audio_url.trim().is_empty();
-        if has_dual_track_audio
-            || matches!(
-                spec.resource_kind,
-                crate::ResourceKind::Hls | crate::ResourceKind::Dash | crate::ResourceKind::Live
-            )
-        {
-            let extension = Path::new(&final_name)
-                .extension()
-                .and_then(|value| value.to_str())
-                .unwrap_or("")
-                .to_ascii_lowercase();
-            // 合流产物是 MP4，网页标题或清单名称不能直接作为无扩展名的最终文件。
-            // 仅替换常见媒体/清单后缀，保留如 "Episode 1.2" 中的点号，并约束 NTFS 255 UTF-16 上限。
-            if extension != "mp4" {
-                let base = if matches!(
-                    extension.as_str(),
-                    "m3u8" | "m3u" | "mpd" | "ts" | "m4s" | "webm" | "mkv" | "flv" | "mov" | "avi"
-                ) {
-                    Path::new(&final_name)
-                        .file_stem()
-                        .and_then(|value| value.to_str())
-                        .unwrap_or(&final_name)
-                        .to_string()
-                } else {
-                    final_name
-                };
-                final_name = clamp_utf16_with_suffix(&base, ".mp4", 255);
-            }
-        }
+        let final_name = Self::output_filename(spec);
         let mut final_output = root.join(&final_name);
         if let Some(source) = spec.local_source_path.as_deref() {
             if let (Ok(source_canon), Ok(output_canon)) =
@@ -91,6 +60,15 @@ impl TaskPaths {
             progress: task_dir.join("progress.json"),
             torrent_selection: task_dir.join("torrent-selection.json"),
         })
+    }
+
+    pub(crate) fn output_filename(spec: &TaskSpec) -> String {
+        hls_client::media_ext::download_output_filename(
+            &spec.filename,
+            &spec.url,
+            spec.resource_kind,
+            !spec.audio_url.trim().is_empty(),
+        )
     }
 
     fn download_root(spec: &TaskSpec) -> PathBuf {
@@ -157,28 +135,6 @@ impl TaskPaths {
 
 static TORRENT_SELECTION_WRITE_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
 static TORRENT_SELECTION_TEMP_ID: AtomicU64 = AtomicU64::new(1);
-
-fn clamp_utf16_with_suffix(stem: &str, suffix: &str, max_units: usize) -> String {
-    let suffix_units = suffix.encode_utf16().count();
-    let budget = max_units.saturating_sub(suffix_units);
-    let mut clipped = String::new();
-    let mut used = 0usize;
-    for ch in stem.chars() {
-        let units = ch.len_utf16();
-        if used + units > budget {
-            break;
-        }
-        clipped.push(ch);
-        used += units;
-    }
-    let clipped = clipped.trim_end_matches([' ', '.']);
-    let base = if clipped.is_empty() {
-        "download"
-    } else {
-        clipped
-    };
-    format!("{base}{suffix}")
-}
 
 fn write_torrent_selection_locked(
     path: &Path,

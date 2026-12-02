@@ -49,6 +49,78 @@ pub fn validate_local_source_path(
     Ok(canonical)
 }
 
+/// Returns the filesystem-safe name used when publishing a download.
+pub fn safe_filename(filename: &str, url: &str) -> String {
+    let candidate = if filename.trim().is_empty() {
+        url.split(['?', '#'])
+            .next()
+            .unwrap_or(url)
+            .rsplit('/')
+            .find(|part| !part.is_empty())
+            .unwrap_or("download")
+    } else {
+        filename.trim()
+    };
+    let cleaned: String = candidate
+        .chars()
+        .map(|ch| {
+            if ch.is_control()
+                || matches!(
+                    ch,
+                    '<' | '>'
+                        | ':'
+                        | '"'
+                        | '/'
+                        | '\\'
+                        | '|'
+                        | '?'
+                        | '*'
+                        | '&'
+                        | '%'
+                        | '^'
+                        | ';'
+                        | '`'
+                        | '\u{7f}'
+                )
+            {
+                '_'
+            } else {
+                ch
+            }
+        })
+        .collect();
+    let cleaned = cleaned.trim_matches([' ', '.']).to_string();
+    let cleaned = if cleaned.is_empty() {
+        "download".into()
+    } else {
+        cleaned
+    };
+    let cleaned = if cleaned.encode_utf16().count() <= 255 && cleaned.chars().count() <= 200 {
+        cleaned
+    } else {
+        let (stem, extension) = cleaned
+            .rsplit_once('.')
+            .filter(|(stem, extension)| !stem.is_empty() && extension.encode_utf16().count() < 254)
+            .map(|(stem, extension)| (stem, format!(".{extension}")))
+            .unwrap_or((&cleaned, String::new()));
+        let mut units = extension.encode_utf16().count();
+        let stem: String = stem
+            .chars()
+            .take(200usize.saturating_sub(extension.chars().count()).max(1))
+            .take_while(|ch| {
+                units += ch.len_utf16();
+                units <= 255
+            })
+            .collect();
+        format!("{stem}{extension}")
+    };
+    if reserved_dos_device_name(&cleaned) {
+        safe_filename(&format!("_{cleaned}"), "")
+    } else {
+        cleaned
+    }
+}
+
 pub fn sanitize_http_method(raw: &str) -> String {
     let method = raw.trim();
     if method.eq_ignore_ascii_case("POST") {

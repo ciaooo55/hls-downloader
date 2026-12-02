@@ -3767,7 +3767,7 @@ mod tests {
                 "op": "offer",
                 "resource": {
                     "url": "https://cdn.test/silent-quick.mp4",
-                    "filename": "silent-quick.mp4",
+                    "filename": "silent-quick_file.mp4",
                     "size": 4096,
                     "client_request_id": "quick-req-1"
                 }
@@ -3791,7 +3791,7 @@ mod tests {
                 "op": "offer",
                 "resource": {
                     "url": "https://cdn.test/silent-quick.mp4",
-                    "filename": "silent-quick.mp4",
+                    "filename": "silent-quick_file.mp4",
                     "size": 4096,
                     "client_request_id": "quick-req-1"
                 }
@@ -3807,7 +3807,7 @@ mod tests {
                 "op": "offer",
                 "resource": {
                     "url": "https://cdn.test/silent-quick.mp4",
-                    "filename": "silent-quick.mp4",
+                    "filename": "silent-quick_file.mp4",
                     "size": 4096,
                     "client_request_id": "quick-req-2"
                 }
@@ -3818,6 +3818,74 @@ mod tests {
         assert_eq!(dup["handoff"]["presentation"], "queued");
         assert_eq!(dup["handoff"]["presentation_queued"], true);
         assert!(dup["handoff"]["task_id"].is_null());
+
+        let same_target = session
+            .dispatch(&json!({
+                "op": "offer",
+                "resource": {
+                    "url": "https://mirror.test/other.mp4",
+                    "filename": "silent-quick_file.mp4",
+                    "size": 4096,
+                    "client_request_id": "quick-req-same-target"
+                }
+            }))
+            .unwrap();
+        assert_eq!(same_target["handoff"]["presentation"], "queued");
+
+        for (request_id, filename) in [
+            ("quick-req-dash-same-target", "silent-quick_file.mp4"),
+            ("quick-req-dash-normalized-target", "silent-quick_file.mpd"),
+            ("quick-req-dash-sanitized-target", "silent-quick&file.mpd"),
+        ] {
+            let same_target = session
+                .dispatch(&json!({
+                    "op": "offer",
+                    "resource": {
+                        "url": "https://cdn.test/silent-quick.mp4",
+                        "filename": filename,
+                        "resource_kind": "dash",
+                        "client_request_id": request_id
+                    }
+                }))
+                .unwrap();
+            assert_eq!(
+                same_target["handoff"]["presentation"], "queued",
+                "{same_target}"
+            );
+        }
+
+        let dash = session
+            .dispatch(&json!({
+                "op": "offer",
+                "resource": {
+                    "url": "https://cdn.test/silent-quick.mp4",
+                    "filename": "silent-quick-dash.mp4",
+                    "resource_kind": "dash",
+                    "client_request_id": "quick-req-dash"
+                }
+            }))
+            .unwrap();
+        assert_eq!(dash["handoff"]["presentation"], "quick_accepted", "{dash}");
+        let dash_task_id = dash["handoff"]["task_id"].as_str().unwrap();
+        assert_ne!(dash_task_id, task_id);
+
+        let variant = session
+            .dispatch(&json!({
+                "op": "offer",
+                "resource": {
+                    "url": "https://cdn.test/silent-quick.mp4",
+                    "filename": "silent-quick-dash.mp4",
+                    "resource_kind": "dash",
+                    "preferred_variant_id": "1080p",
+                    "client_request_id": "quick-req-dash-variant"
+                }
+            }))
+            .unwrap();
+        assert_eq!(
+            variant["handoff"]["presentation"], "quick_accepted",
+            "{variant}"
+        );
+        assert_ne!(variant["handoff"]["task_id"], dash_task_id);
     }
 
     #[test]

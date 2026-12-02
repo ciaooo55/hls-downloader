@@ -1260,7 +1260,10 @@ fn truncated_filenames_cannot_become_reserved_device_names() {
         ] {
             let filename = format!("{device}suffix.{extension}");
             let sanitized = safe_filename(&filename, "");
-            assert!(!reserved_dos_device_name(&sanitized), "{sanitized}");
+            assert!(
+                !hls_client::request_validation::reserved_dos_device_name(&sanitized),
+                "{sanitized}"
+            );
             assert!(sanitized.starts_with('_'), "{sanitized}");
             assert!(sanitized.encode_utf16().count() <= 255);
             assert_eq!(
@@ -3921,6 +3924,7 @@ fn spec_from_url_drops_cross_origin_cookies() {
         "clip.mp4",
         false,
         &dirs,
+        None,
     );
     assert_eq!(same.headers.get("Cookie").unwrap(), "sid=1");
     assert_eq!(same.credential_ref.as_deref(), Some("cred-page"));
@@ -3930,6 +3934,7 @@ fn spec_from_url_drops_cross_origin_cookies() {
         "clip.mp4",
         false,
         &dirs,
+        None,
     );
     assert!(!other.headers.contains_key("Cookie"));
     assert!(!other.headers.contains_key("Authorization"));
@@ -6039,6 +6044,16 @@ fn coordinator_reimports_its_exported_json_as_new_tasks() {
             ..Default::default()
         })
         .unwrap();
+    let manifest_url = "https://cdn.test/archive.mpd";
+    source
+        .dispatch_created(TaskSpec {
+            url: manifest_url.into(),
+            resource_kind: ResourceKind::File,
+            filename: "archive.mpd".into(),
+            scheduled_start_at: "2999-01-01T00:00:00Z".into(),
+            ..Default::default()
+        })
+        .unwrap();
     let torrent = "d4:infod5:filesld6:lengthi3e4:pathl7:one.bineed6:lengthi2e4:pathl7:two.bineee4:name4:demo12:piece lengthi4e6:pieces40:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaee";
     let (origin, server) = crate::http_engine::serve_redirect_test_responses(vec![format!(
         "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{torrent}",
@@ -6106,19 +6121,27 @@ fn coordinator_reimports_its_exported_json_as_new_tasks() {
         .collect();
     let snapshot = snapshots
         .iter()
-        .find(|s| s.resource_kind == ResourceKind::File)
+        .find(|s| s.filename == "video.mp4")
         .unwrap();
+    let manifest = snapshots.iter().find(|s| s.url == manifest_url).unwrap();
+    let _ = fs::remove_file(path);
     let bt = snapshots
         .iter()
         .find(|s| s.resource_kind == ResourceKind::Torrent)
         .unwrap();
     server.join().unwrap();
     assert_eq!(snapshot.filename, "video.mp4");
+    assert_eq!(snapshot.resource_kind, ResourceKind::File);
+    assert_eq!(manifest.resource_kind, ResourceKind::File);
     let core = target.lock().unwrap();
     let restored = core.task_spec(&bt.task_id).unwrap();
     assert_eq!(restored.torrent_selection, selection);
     assert_eq!(restored.expected_size, Some(2));
     let spec = core.task_spec(&snapshot.task_id).unwrap();
+    assert_eq!(
+        core.task_spec(&manifest.task_id).unwrap().resource_kind,
+        ResourceKind::File,
+    );
     assert_eq!(spec.audio_url, "https://audio.bilivideo.com/audio.m4a");
     assert!(!data.contains("session=private"));
     assert_eq!(
@@ -6128,7 +6151,6 @@ fn coordinator_reimports_its_exported_json_as_new_tasks() {
     assert_eq!(snapshot.speed_limit_kib, 256);
     assert_eq!(snapshot.download_dir, download_dir.to_string_lossy());
     assert_eq!(snapshot.scheduled_start_at, "2999-01-01T00:00:00Z");
-    let _ = fs::remove_file(path);
 }
 
 #[test]
@@ -6186,8 +6208,8 @@ fn json_task_import_honors_paused_creation_and_does_not_resume_duplicates() {
     fs::write(
         &path,
         serde_json::json!({"schema":"hls-downloader.tasks.v1", "tasks":[
-            {"url":"https://cdn.test/first.bin", "scheduled_start_at":"2999-01-01T00:00:00Z"},
-            {"url":"https://cdn.test/last.bin", "scheduled_start_at":"2999-01-01T00:00:00Z"}
+            {"url":"https://cdn.test/archive.mpd", "resource_kind":"dash", "scheduled_start_at":"2999-01-01T00:00:00Z"},
+            {"url":"https://cdn.test/archive.mpd", "resource_kind":"file", "scheduled_start_at":"2999-01-01T00:00:00Z"}
         ]})
         .to_string(),
     )
@@ -6212,12 +6234,20 @@ fn json_task_import_honors_paused_creation_and_does_not_resume_duplicates() {
         CoreEvent::TaskCreated { snapshot } if snapshot.status == "paused"
     )));
     assert_eq!(repeated.len(), 2);
-    assert!(repeated.iter().all(|event| matches!(&event.event,
-        CoreEvent::DuplicateOffered { action, .. } if action == "none"
+    assert!(created.iter().zip(&repeated).all(|(created, repeated)| matches!(
+        (&created.event, &repeated.event),
+        (CoreEvent::TaskCreated { snapshot }, CoreEvent::DuplicateOffered { action, task_id, .. })
+            if action == "none" && task_id == &snapshot.task_id
     )));
     let tasks = target.tasks().unwrap();
     assert_eq!(tasks.len(), 2);
     assert!(tasks.iter().all(|task| task.status == "paused"));
+    assert!(tasks
+        .iter()
+        .any(|task| task.resource_kind == ResourceKind::Dash));
+    assert!(tasks
+        .iter()
+        .any(|task| task.resource_kind == ResourceKind::File));
 }
 
 #[test]
@@ -11938,6 +11968,47 @@ fn local_link_file_expands_under_allowed_hosts_and_recomputes_child_resource_key
         .unwrap_err();
     assert!(harvest_err.contains("域名范围"), "{harvest_err}");
     let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+fn mpd_import_creates_dash_task_from_extensionless_location() {
+    let root = lifecycle_test_root("import-mpd-location");
+    fs::create_dir_all(&root).unwrap();
+    let manifest = root.join("video.mpd");
+    fs::write(
+        &manifest,
+        r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011">
+            <Location>https://cdn.test/manifest?id=video&amp;token=abc</Location>
+            <Period><AdaptationSet><Representation>
+                <BaseURL>https://cdn.test/video.mp4</BaseURL>
+            </Representation></AdaptationSet></Period>
+        </MPD>"#,
+    )
+    .unwrap();
+    let coordinator = CoreCoordinator::new(PersistentCore::in_memory().unwrap());
+    coordinator
+        .set_setting("legal_terms_accepted", serde_json::json!(true))
+        .unwrap();
+    coordinator
+        .set_setting("download_dir", serde_json::json!(root))
+        .unwrap();
+    coordinator
+        .dispatch(CoreCommand::CreateTask {
+            spec: TaskSpec {
+                url: manifest.to_string_lossy().into_owned(),
+                start_paused: true,
+                ..Default::default()
+            },
+        })
+        .unwrap();
+
+    let core = coordinator.lock().unwrap();
+    let tasks = core.tasks();
+    assert_eq!(tasks.len(), 1);
+    let spec = core.task_spec(&tasks[0].task_id).unwrap();
+    assert_eq!(spec.url, "https://cdn.test/manifest?id=video&token=abc");
+    assert_eq!(spec.resource_kind, crate::ResourceKind::Dash);
+    fs::remove_dir_all(root).unwrap();
 }
 
 #[test]

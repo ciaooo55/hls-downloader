@@ -28,6 +28,63 @@ pub const MEDIA_PLAYABLE_EXTENSIONS: &[&str] = &[
 pub const EXECUTABLE_EXTENSIONS: &[&str] =
     &["appx", "bat", "cmd", "com", "exe", "msi", "msix", "ps1"];
 
+/// The published filename for a merged MP4, preserving titles such as "Episode 1.2".
+pub fn normalize_mp4_filename(name: &str) -> String {
+    let name = name.trim();
+    let path = std::path::Path::new(name);
+    let ext = path
+        .extension()
+        .and_then(|value| value.to_str())
+        .unwrap_or("");
+    if ext.eq_ignore_ascii_case("mp4") {
+        return name.to_owned();
+    }
+    let base = if matches!(
+        ext.to_ascii_lowercase().as_str(),
+        "m3u8" | "m3u" | "mpd" | "ts" | "m4s" | "webm" | "mkv" | "flv" | "mov" | "avi"
+    ) {
+        path.file_stem()
+            .and_then(|value| value.to_str())
+            .unwrap_or(name)
+    } else {
+        name
+    };
+    // Reserve four UTF-16 units for the suffix within NTFS's filename limit.
+    let mut remaining = 251;
+    let mut clipped = String::new();
+    for ch in base.chars() {
+        let width = ch.len_utf16();
+        if width > remaining {
+            break;
+        }
+        remaining -= width;
+        clipped.push(ch);
+    }
+    let stem = clipped.trim_end_matches([' ', '.']);
+    let stem = if stem.is_empty() { "download" } else { stem };
+    format!("{stem}.mp4")
+}
+
+/// Applies the same filename rules used when publishing downloaded media and files.
+pub fn download_output_filename(
+    filename: &str,
+    url: &str,
+    kind: crate::ResourceKind,
+    separate_audio: bool,
+) -> String {
+    use crate::ResourceKind;
+    let name = crate::request_validation::safe_filename(filename, url);
+    if matches!(
+        kind,
+        ResourceKind::Hls | ResourceKind::Dash | ResourceKind::Live
+    ) || (kind == ResourceKind::File && separate_audio)
+    {
+        normalize_mp4_filename(&name)
+    } else {
+        name
+    }
+}
+
 pub fn download_category(filename: &str, url: &str, kind: crate::ResourceKind) -> &'static str {
     if matches!(
         kind,
