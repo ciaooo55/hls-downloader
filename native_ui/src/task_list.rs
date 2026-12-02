@@ -9,6 +9,7 @@ pub struct TaskList {
     pub visible: Vec<String>,
     visible_set: HashSet<String>,
     pub selected: HashSet<String>,
+    drag_selection_base: Option<HashSet<String>>,
     pub anchor: Option<String>,
     pub filter: String,
     pub query: String,
@@ -265,7 +266,40 @@ impl TaskList {
         counts
     }
 
+    pub fn begin_box_selection(&mut self, additive: bool) {
+        self.drag_selection_base = Some(if additive {
+            self.selected.clone()
+        } else {
+            HashSet::new()
+        });
+    }
+
+    pub fn select_box(&mut self, first: usize, end: usize) {
+        let Some(base) = &self.drag_selection_base else {
+            return;
+        };
+        self.selected = base
+            .iter()
+            .filter(|id| self.visible_set.contains(*id))
+            .cloned()
+            .collect();
+        let first = first.min(self.visible.len());
+        let end = end.max(first).min(self.visible.len());
+        self.selected
+            .extend(self.visible[first..end].iter().cloned());
+        self.anchor = self
+            .visible
+            .iter()
+            .find(|id| self.selected.contains(*id))
+            .cloned();
+    }
+
+    pub fn end_box_selection(&mut self) {
+        self.drag_selection_base = None;
+    }
+
     pub fn select(&mut self, id: &str, control: bool, shift: bool) {
+        self.end_box_selection();
         let Some(target) = self.visible.iter().position(|candidate| candidate == id) else {
             return;
         };
@@ -391,6 +425,26 @@ mod tests {
         assert_eq!(list.selected.len(), 2);
         list.filter = "completed".into();
         list.rebuild();
+        assert!(list.selected.is_empty());
+    }
+    #[test]
+    fn box_selection_keeps_the_original_ctrl_selection_as_the_pointer_moves() {
+        let mut list = TaskList::default();
+        list.replace(
+            vec![task("a", 0), task("b", 1), task("c", 2), task("d", 3)],
+            5,
+        );
+        list.select("d", false, false);
+        list.begin_box_selection(true);
+        list.select_box(0, 3);
+        assert_eq!(list.selected.len(), 4);
+        list.select_box(1, 2);
+        assert_eq!(list.selected, HashSet::from(["b".into(), "d".into()]));
+        list.end_box_selection();
+        list.begin_box_selection(false);
+        list.select_box(2, 99);
+        assert_eq!(list.selected, HashSet::from(["c".into(), "d".into()]));
+        list.select_box(99, 99);
         assert!(list.selected.is_empty());
     }
     #[test]

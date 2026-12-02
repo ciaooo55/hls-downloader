@@ -1027,7 +1027,14 @@ fn serve_harvest_response(response: String) -> (String, std::sync::mpsc::Receive
 fn core_completion_probe_uses_draft_headers_and_saved_credentials() {
     let body = "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=800000,RESOLUTION=1280x720\nvideo.m3u8\n";
     let response = format!("HTTP/1.1 200 OK\r\nContent-Type: application/vnd.apple.mpegurl\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
-    let (origin, request) = serve_harvest_response(response);
+    let media = "#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXTINF:4,\na.ts\n#EXT-X-ENDLIST\n";
+    let (origin, server) = crate::http_engine::serve_redirect_test_responses(vec![
+        response,
+        format!(
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{media}",
+            media.len()
+        ),
+    ]);
     let coordinator = CoreCoordinator::new(PersistentCore::in_memory().unwrap());
     coordinator
         .store_credential(
@@ -1065,10 +1072,9 @@ fn core_completion_probe_uses_draft_headers_and_saved_credentials() {
         })
         .expect("authenticated probe result");
     assert_eq!(variants[0].height, 720);
-    let request = request
-        .recv_timeout(Duration::from_secs(2))
-        .unwrap()
-        .to_ascii_lowercase();
+    let requests = server.join().unwrap();
+    assert!(requests[1].starts_with("GET /video.m3u8 "));
+    let request = requests[0].to_ascii_lowercase();
     for expected in [
         "referer: https://site.test/watch/42\r\n",
         "authorization: bearer supplied-token\r\n",
@@ -6308,7 +6314,7 @@ fn json_task_import_classifies_omitted_resource_kind_and_validates_torrent() {
     assert_eq!(kind_for("https://cdn.test/movie.m3u8"), ResourceKind::Hls);
     assert_eq!(
         kind_for("https://cdn.test/live/stream.m3u8"),
-        ResourceKind::Live
+        ResourceKind::Hls
     );
     assert_eq!(
         kind_for("https://cdn.test/custom-stream.m3u8"),
@@ -6346,7 +6352,7 @@ fn automatic_batch_urls_are_classified_independently_by_core() {
         ),
         (
             "https://cdn.test/live/stream.m3u8?token=signed",
-            crate::ResourceKind::Live,
+            crate::ResourceKind::Hls,
         ),
         (
             "https://cdn.test/movie.mpd?token=signed",
@@ -6813,6 +6819,33 @@ fn published_task_fixture(
     };
     let core = Arc::clone(&core);
     (core, paths, published, root)
+}
+
+#[test]
+fn recorded_flv_retry_publishes_saved_bytes_without_reopening_the_stream() {
+    let (core, _, _, root) = published_task_fixture("recorded-flv");
+    let task_id = core.lock().unwrap().tasks()[0].task_id.clone();
+    let spec = TaskSpec {
+        url: "http://127.0.0.1:1/channel".into(),
+        filename: "channel.flv".into(),
+        download_dir: root.to_string_lossy().into_owned(),
+        expected_size: None,
+        ..task_spec_for(&core, &task_id)
+    };
+    core.lock()
+        .unwrap()
+        .replace_spec(&task_id, spec.clone())
+        .unwrap();
+    let paths = TaskPaths::for_task(&task_id, &spec).unwrap();
+    paths.prepare().unwrap();
+    let bytes = b"FLV\x01\x05\0\0\0\x09\0\0\0\0\x09\0\0\x02\0\0\0\0\0\0\0\x17\x01\0\0\0\x0d";
+    fs::write(&paths.output, bytes).unwrap();
+    crate::http_engine::write_progress(&paths.progress, bytes.len() as u64, 0, 0., "recorded");
+    run_http_file(core.clone(), &task_id, spec, String::new()).unwrap();
+    let completed = core.lock().unwrap().snapshot(&task_id).unwrap().clone();
+    assert_eq!(completed.status, "completed");
+    assert_eq!(fs::read(completed.output_path).unwrap(), bytes);
+    fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
@@ -7477,8 +7510,39 @@ fn schedule_stop_applies_only_to_running_tasks_and_enabled_scheduled_queues() {
 fn schedule_stop_dispatches_pause_control_without_touching_queued_tasks() {
     let root = lifecycle_test_root("scheduled-stop");
     let coordinator = CoreCoordinator::new(PersistentCore::in_memory().unwrap());
-    let task_id = lifecycle_task(&coordinator, &root, "recording");
-    lifecycle_task(&coordinator, &root, "queued");
+    let live_hls_id = {
+        let mut core = coordinator.lock().unwrap();
+        let events = core
+            .handle(CoreCommand::CreateTask {
+                spec: TaskSpec {
+                    url: "https://cdn.test/channel.m3u8".into(),
+                    resource_kind: ResourceKind::Live,
+                    download_dir: root.to_string_lossy().into_owned(),
+                    allow_duplicate: true,
+                    ..Default::default()
+                },
+            })
+            .unwrap();
+        let id = events
+            .iter()
+            .find_map(|event| match &event.event {
+                CoreEvent::TaskCreated { snapshot } => Some(snapshot.task_id.clone()),
+                _ => None,
+            })
+            .unwrap();
+        core.handle(CoreCommand::UpdateProgress {
+            task_id: id.clone(),
+            downloaded_bytes: 7,
+            total_bytes: None,
+            speed_bytes_per_sec: 0,
+            stage: "transfer".into(),
+            status: "recording".into(),
+        })
+        .unwrap();
+        id
+    };
+    let queued_id = lifecycle_task(&coordinator, &root, "queued");
+    let live_flv_id = lifecycle_task(&coordinator, &root, "recording");
     let profile = QueueProfile {
         schedule_enabled: true,
         start_time: "00:00".into(),
@@ -7494,20 +7558,36 @@ fn schedule_stop_dispatches_pause_control_without_touching_queued_tasks() {
             serde_json::to_string(&vec![profile]).unwrap(),
         )
         .unwrap();
-    let paths = TaskPaths::for_task(
-        &task_id,
-        coordinator.lock().unwrap().task_spec(&task_id).unwrap(),
+    let hls_paths = TaskPaths::for_task(
+        &live_hls_id,
+        coordinator.lock().unwrap().task_spec(&live_hls_id).unwrap(),
     )
     .unwrap();
-    paths.prepare().unwrap();
-    coordinator.active.lock().unwrap().insert(task_id.clone());
+    hls_paths.prepare().unwrap();
+    let flv_paths = TaskPaths::for_task(
+        &live_flv_id,
+        coordinator.lock().unwrap().task_spec(&live_flv_id).unwrap(),
+    )
+    .unwrap();
+    flv_paths.prepare().unwrap();
+    coordinator
+        .active
+        .lock()
+        .unwrap()
+        .insert(live_hls_id.clone());
+    coordinator
+        .active
+        .lock()
+        .unwrap()
+        .insert(live_flv_id.clone());
     coordinator.pause_tasks_outside_schedule().unwrap();
-    assert_eq!(fs::read_to_string(&paths.control).unwrap(), "pause");
+    assert_eq!(fs::read_to_string(&hls_paths.control).unwrap(), "pause");
+    assert_eq!(fs::read_to_string(&flv_paths.control).unwrap(), "finish");
     assert_eq!(
         coordinator
             .lock()
             .unwrap()
-            .snapshot(&task_id)
+            .snapshot(&live_hls_id)
             .unwrap()
             .status,
         "paused"
@@ -7516,12 +7596,22 @@ fn schedule_stop_dispatches_pause_control_without_touching_queued_tasks() {
         coordinator
             .lock()
             .unwrap()
-            .snapshot("task-2")
+            .snapshot(&live_flv_id)
+            .unwrap()
+            .status,
+        "merging"
+    );
+    assert_eq!(
+        coordinator
+            .lock()
+            .unwrap()
+            .snapshot(&queued_id)
             .unwrap()
             .status,
         "queued"
     );
-    coordinator.active.lock().unwrap().remove(&task_id);
+    coordinator.active.lock().unwrap().remove(&live_hls_id);
+    coordinator.active.lock().unwrap().remove(&live_flv_id);
     fs::remove_dir_all(root).unwrap();
 }
 

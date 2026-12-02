@@ -922,6 +922,13 @@ fn resolve_job_proxy(job: &Job, url: &str) -> String {
 }
 
 pub fn run_job_report(job: &Job) -> Result<HttpRunReport, EngineError> {
+    run_file_job_report(job, false)
+}
+
+pub(crate) fn run_file_job_report(
+    job: &Job,
+    allow_stream_recording: bool,
+) -> Result<HttpRunReport, EngineError> {
     let initial_proxy = resolve_job_proxy(job, &job.url);
     let _network = set_media_network_scope(Some(entry_network_scope(&job.url, &initial_proxy)));
     let normalized_mirrors = crate::mirrors::normalize_mirror_urls(&job.url, &job.mirrors);
@@ -1056,7 +1063,12 @@ pub fn run_job_report(job: &Job) -> Result<HttpRunReport, EngineError> {
                 }
             }
         }
-        match run_job_once(&attempt, initial_response, session_accept_ranges) {
+        match run_job_once(
+            &attempt,
+            initial_response,
+            session_accept_ranges,
+            allow_stream_recording,
+        ) {
             Ok(()) => {
                 if index > 0 {
                     let report = &mut reports[index - 1];
@@ -1098,6 +1110,7 @@ fn run_job_once(
     job: &Job,
     initial_response: Option<FetchResult>,
     session_accept_ranges: bool,
+    allow_stream_recording: bool,
 ) -> Result<(), EngineError> {
     if job.url.trim().is_empty() {
         return Err(EngineError::Failed("job url missing".into()));
@@ -1124,7 +1137,7 @@ fn run_job_once(
     {
         let _ = crate::range_cache::remove(&completed_ranges_path(job));
         remove_active_ranges(&job.progress);
-        download_sequential(job, initial_response)
+        download_sequential(job, initial_response, allow_stream_recording)
     } else {
         download_ranges(job, session_accept_ranges)
     }
@@ -1662,6 +1675,7 @@ fn mark_file_sparse(_file: &File) {
 fn download_sequential(
     job: &Job,
     initial_response: Option<FetchResult>,
+    allow_stream_recording: bool,
 ) -> Result<(), EngineError> {
     let resume_from = if request_method(job) == "GET" && job.resume_from > 0 && job.output.exists()
     {
@@ -1749,6 +1763,16 @@ fn download_sequential(
                 .map(|length| resume_from.saturating_add(length))
         })
     };
+    // An unbounded GET can still be an ordinary file. Verify the FLV header on
+    // the actual response, without opening another connection to the stream.
+    let inspect_flv = allow_stream_recording
+        && request_method(job) == "GET"
+        && fetched.status == 200
+        && expected_downloaded.is_none()
+        && !fetched.accept_ranges
+        && resume_from == 0;
+    let mut prefix = Vec::new();
+    let mut recording = false;
     let mut reader = fetched.body;
     let mut file = if resume_from > 0 {
         OpenOptions::new()
@@ -1770,45 +1794,78 @@ fn download_sequential(
     let mut rate = TransferRate::new(resume_from);
     let mut last_progress = Instant::now();
     let mut last_control = Instant::now() - Duration::from_millis(50);
-    loop {
-        // 与分段路径一致：按时间检查控制，避免短网络读取反复打开同一控制文件。
-        if last_control.elapsed() >= Duration::from_millis(50) {
-            last_control = Instant::now();
-            check_job_control(job)?;
-        }
-        let count = match reader.read(&mut buffer) {
-            Ok(count) => count,
-            Err(err) => {
+    let transfer = (|| -> Result<(), EngineError> {
+        loop {
+            // 与分段路径一致：按时间检查控制，避免短网络读取反复打开同一控制文件。
+            if last_control.elapsed() >= Duration::from_millis(50) {
+                last_control = Instant::now();
+                if recording && crate::task_control::read_word(&job.control) == "finish" {
+                    break;
+                }
                 check_job_control(job)?;
-                return Err(EngineError::Failed(err.to_string()));
             }
-        };
-        if count == 0 {
-            break;
+            let count = match reader.read(&mut buffer) {
+                Ok(count) => count,
+                Err(err) => {
+                    check_job_control(job)?;
+                    return Err(EngineError::Failed(err.to_string()));
+                }
+            };
+            if count == 0 {
+                break;
+            }
+            if expected_downloaded.is_some_and(|end| count as u64 > end.saturating_sub(downloaded))
+            {
+                return Err(EngineError::Failed(
+                    "response body exceeds expected length".into(),
+                ));
+            }
+            crate::net_policy::consume(count, || check_job_control(job))?;
+            file.write_all(&buffer[..count])
+                .map_err(|err| EngineError::Failed(err.to_string()))?;
+            downloaded += count as u64;
+            if inspect_flv && prefix.len() < 9 {
+                prefix.extend_from_slice(&buffer[..count.min(9 - prefix.len())]);
+                if prefix.len() == 9
+                    && prefix.starts_with(b"FLV\x01")
+                    && prefix[4] & !5 == 0
+                    && prefix[4] != 0
+                    && u32::from_be_bytes(prefix[5..9].try_into().unwrap_or_default()) >= 9
+                {
+                    recording = true;
+                    write_progress(&job.progress, downloaded, 0, 0.0, "recording");
+                }
+            }
+            if last_progress.elapsed() >= Duration::from_millis(200) {
+                write_progress(
+                    &job.progress,
+                    downloaded,
+                    expected_downloaded.unwrap_or(0),
+                    rate.sample(downloaded) as f64,
+                    if recording {
+                        "recording"
+                    } else {
+                        "downloading"
+                    },
+                );
+                last_progress = Instant::now();
+            }
         }
-        if expected_downloaded.is_some_and(|end| count as u64 > end.saturating_sub(downloaded)) {
-            return Err(EngineError::Failed(
-                "response body exceeds expected length".into(),
-            ));
-        }
-        crate::net_policy::consume(count, || check_job_control(job))?;
-        file.write_all(&buffer[..count])
-            .map_err(|err| EngineError::Failed(err.to_string()))?;
-        downloaded += count as u64;
-        if last_progress.elapsed() >= Duration::from_millis(200) {
-            write_progress(
-                &job.progress,
-                downloaded,
-                expected_downloaded.unwrap_or(0),
-                rate.sample(downloaded) as f64,
-                "downloading",
-            );
-            last_progress = Instant::now();
-        }
-    }
-    check_job_control(job)?;
+        check_job_control(job)?;
+        Ok(())
+    })();
     file.flush()
         .map_err(|err| EngineError::Failed(err.to_string()))?;
+    drop(file);
+    if recording && crate::task_control::read_word(&job.control) == "finish" {
+        // A finish request may interrupt a blocked read. Publish only whole FLV tags.
+        downloaded = finish_flv_file(&job.output)?;
+    } else {
+        transfer?;
+        if recording {
+            downloaded = finish_flv_file(&job.output)?;
+        }
+    }
     if let Some(expected) = expected_downloaded {
         if downloaded != expected {
             return Err(EngineError::Failed(format!(
@@ -1816,15 +1873,88 @@ fn download_sequential(
             )));
         }
     }
-    write_progress(&job.progress, downloaded, downloaded, 0.0, "done");
+    write_progress(
+        &job.progress,
+        downloaded,
+        downloaded,
+        0.0,
+        if recording { "recorded" } else { "done" },
+    );
     Ok(())
+}
+
+pub(crate) const FLV_NO_COMPLETE_MEDIA_TAGS: &str = "尚未收到完整的 FLV 音视频标签";
+
+pub(crate) fn finish_flv_file(path: &Path) -> Result<u64, EngineError> {
+    let scan = || -> std::io::Result<u64> {
+        let file = OpenOptions::new().read(true).write(true).open(path)?;
+        let received = file.metadata()?.len();
+        let mut reader = std::io::BufReader::new(file);
+        let mut header = [0; 9];
+        reader.read_exact(&mut header)?;
+        if !header.starts_with(b"FLV\x01") {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "FLV 文件头无效",
+            ));
+        }
+        let data_offset = u64::from(u32::from_be_bytes([
+            header[5], header[6], header[7], header[8],
+        ]));
+        let Some(first) = data_offset.checked_add(4) else {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "FLV 文件头无效",
+            ));
+        };
+        if data_offset < 9 || first > received {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "FLV 文件头无效",
+            ));
+        }
+        reader.seek(SeekFrom::Start(first))?;
+        let mut end = first;
+        let mut has_media = false;
+        while received.saturating_sub(end) >= 15 {
+            let mut tag = [0; 11];
+            reader.read_exact(&mut tag)?;
+            let len = u32::from_be_bytes([0, tag[1], tag[2], tag[3]]);
+            let Some(next) = end
+                .checked_add(u64::from(len))
+                .and_then(|value| value.checked_add(15))
+            else {
+                break;
+            };
+            if next > received {
+                break;
+            }
+            reader.seek_relative(i64::from(len))?;
+            let mut previous = [0; 4];
+            reader.read_exact(&mut previous)?;
+            if u32::from_be_bytes(previous) != len + 11 {
+                break;
+            }
+            has_media |= matches!(tag[0] & 0x1f, 8 | 9) && len > 0;
+            end = next;
+        }
+        if !has_media {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                FLV_NO_COMPLETE_MEDIA_TAGS,
+            ));
+        }
+        reader.get_ref().set_len(end)?;
+        Ok(end)
+    };
+    scan().map_err(|e| EngineError::Failed(e.to_string()))
 }
 
 fn download_ranges(job: &Job, session_accept_ranges: bool) -> Result<(), EngineError> {
     remove_active_ranges(&job.progress);
     let total = job.total;
     if total == 0 {
-        return download_sequential(job, None);
+        return download_sequential(job, None, false);
     }
     let workers = job.connections.clamp(1, 64);
     // 待办范围优先；尾部分流仍需显式启用和可靠校验器，等待真实传输验证。
@@ -1993,7 +2123,7 @@ fn download_ranges(job: &Job, session_accept_ranges: bool) -> Result<(), EngineE
             check_job_control(job)?;
             let _ = crate::range_cache::remove(&completed_ranges_path(job));
             remove_active_ranges(&job.progress);
-            return download_sequential(job, fallback_response);
+            return download_sequential(job, fallback_response, false);
         }
         return Err(code.into_error());
     }
@@ -7277,6 +7407,91 @@ mod tests {
     }
 
     #[test]
+    fn finishing_open_flv_saves_whole_tags_and_leaves_bounded_files_intact() {
+        let prefix: Vec<u8> = [
+            b"FLV\x01\x05\x00\x00\x00\x09\x00\x00\x00\x00".as_slice(),
+            &[9, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0x17, 1, 0, 0, 0, 13],
+        ]
+        .concat();
+        let tail = [9u8, 0, 1, 0, 0];
+        for bounded in [false, true] {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let (job, dir) = temp_job(
+                &format!("http://{}/channel", listener.local_addr().unwrap()),
+                true,
+                0,
+                1,
+            );
+            let body = [prefix.clone(), tail.to_vec()].concat();
+            let expected = if bounded {
+                body.clone()
+            } else {
+                prefix.clone()
+            };
+            let control = job.control.clone();
+            let progress = job.progress.clone();
+            let server = thread::spawn(move || {
+                let (mut socket, _) = listener.accept().unwrap();
+                let mut line = String::new();
+                let mut reader = BufReader::new(socket.try_clone().unwrap());
+                while !line.ends_with("\r\n\r\n") {
+                    assert_ne!(reader.read_line(&mut line).unwrap(), 0);
+                }
+                let length = if bounded {
+                    format!("Content-Length: {}\r\n", body.len())
+                } else {
+                    String::new()
+                };
+                write!(
+                    socket,
+                    "HTTP/1.1 200 OK\r\n{length}Connection: close\r\n\r\n"
+                )
+                .unwrap();
+                socket.write_all(&body).unwrap();
+                if !bounded {
+                    let deadline = Instant::now() + Duration::from_secs(5);
+                    while !fs::read_to_string(&progress)
+                        .unwrap_or_default()
+                        .contains("recording")
+                    {
+                        assert!(Instant::now() < deadline, "FLV was not recognized");
+                        thread::sleep(Duration::from_millis(10));
+                    }
+                    crate::task_control::set(&control, "finish").unwrap();
+                }
+            });
+            run_file_job_report(&job, true).unwrap();
+            server.join().unwrap();
+            assert_eq!(fs::read(&job.output).unwrap(), expected);
+            let progress: serde_json::Value =
+                serde_json::from_slice(&fs::read(&job.progress).unwrap()).unwrap();
+            assert_eq!(
+                progress["status"],
+                if bounded { "done" } else { "recorded" }
+            );
+            fs::remove_dir_all(dir).unwrap();
+        }
+    }
+
+    #[test]
+    fn finish_flv_file_rejects_short_data_offset_and_header_only_streams() {
+        let (_, dir) = temp_job("http://127.0.0.1/flv", true, 0, 1);
+        let short_offset = dir.join("short-offset.flv");
+        fs::write(
+            &short_offset,
+            b"FLV\x01\x05\x00\x00\x00\x04\x00\x00\x00\x00",
+        )
+        .unwrap();
+        assert!(finish_flv_file(&short_offset).is_err());
+
+        let header_only = dir.join("header-only.flv");
+        fs::write(&header_only, b"FLV\x01\x05\x00\x00\x00\x09\x00\x00\x00\x00").unwrap();
+        let error = finish_flv_file(&header_only).unwrap_err();
+        assert_eq!(error.to_string(), FLV_NO_COMPLETE_MEDIA_TAGS);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn sequential_writes_identity_body() {
         let body: &'static [u8] = b"one-connection-payload";
         let url = serve_body(body);
@@ -7433,7 +7648,7 @@ mod tests {
             if resume > 0 {
                 fs::write(&job.output, b"abcd-stale-bytes").unwrap();
             }
-            let result = download_sequential(&job, None);
+            let result = download_sequential(&job, None, false);
             server.join().unwrap();
             assert_eq!(result.is_ok(), succeeds, "{range}: {result:?}");
             if succeeds {
@@ -10825,7 +11040,7 @@ mod tests {
         let (mut job, dir) = temp_job(&url, true, 8196, 1);
         fs::write(&job.output, b"keep").unwrap();
         job.resume_from = 4;
-        let error = download_sequential(&job, None).unwrap_err();
+        let error = download_sequential(&job, None, false).unwrap_err();
         assert!(matches!(error, EngineError::RangeUnsupported(_)), "{error}");
         assert_eq!(fs::read(&job.output).unwrap(), b"keep");
         fs::remove_dir_all(dir).unwrap();

@@ -221,20 +221,9 @@ export component HotButton inherits Rectangle {
             : (root.down ? Tokens.control-pressed : touch.has-hover && root.active ? Tokens.control-hover : Tokens.surface);
     border-width: 1px;
     border-color: root.danger ? Tokens.fail.with-alpha(0.48) : root.primary ? Tokens.accent : touch.has-hover && root.active ? Tokens.border-strong : Tokens.line;
-    drop-shadow-offset-y: root.down ? 0px : root.primary ? 2px : 1px;
-    drop-shadow-blur: root.down ? 0px : root.primary ? 10px : 2px;
-    drop-shadow-color: !root.enabled && !root.busy ? transparent : root.primary ? Tokens.accent.with-alpha(Tokens.dark ? 0.22 : 0.26) : Tokens.shadow;
     animate background, border-color { duration: Tokens.motion-fast; easing: ease-out; }
-    animate drop-shadow-blur, drop-shadow-offset-y { duration: Tokens.motion-fast; easing: ease-out; }
-    if root.primary && !root.down && (root.enabled || root.busy): Rectangle {
-        x: 1px; y: 1px; width: parent.width - 2px; height: 1px;
-        border-radius: max(0px, parent.border-radius - 1px);
-        background: Tokens.dark ? #ffffff40 : #ffffff38;
-    }
     FocusRing { x: -3px; y: -3px; width: root.width + 6px; height: root.height + 6px; shown: root.focus-visible && key-focus.has-focus; }
     content := HorizontalLayout {
-        y: root.down ? 1px : 0px;
-        animate y { duration: Tokens.motion-fast; easing: ease-out; }
         padding-left: root.primary ? 16px : 12px;
         padding-right: root.primary ? 16px : 12px;
         spacing: 6px;

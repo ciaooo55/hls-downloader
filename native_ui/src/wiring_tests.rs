@@ -189,7 +189,11 @@ fn method_callback_dispatcher(source: &str, method: &str, callback: &str) -> Act
         actions: Actions::default(),
         found: 0,
     };
-    visitor.visit_file(&syn::parse_file(source).unwrap());
+    for item in syn::parse_file(source).unwrap().items {
+        if let syn::Item::Impl(implementation) = item {
+            visitor.visit_item_impl(&implementation);
+        }
+    }
     assert_eq!(visitor.found, 1, "missing or ambiguous {method}/{callback}");
     visitor.actions
 }
@@ -487,6 +491,26 @@ fn scanner_rejects_unknown_actions_and_ignores_comments_and_forwarders() {
         emitted("root.action(ok ? \"save\" : \"close\"); root.action(\"task:\" + item);"),
         BTreeSet::from(["save".into(), "close".into(), "task:".into()])
     );
+}
+
+#[test]
+fn docked_preview_does_not_resize_the_video() {
+    use slint::{platform::WindowEvent, ComponentHandle, LogicalSize};
+
+    crate::offscreen::OffscreenPlatform::init_test();
+    let ui = crate::WorkbenchWindow::new().unwrap();
+    ui.show().unwrap();
+    ui.window().dispatch_event(WindowEvent::Resized {
+        size: LogicalSize::new(1024., 600.),
+    });
+    ui.set_media_visible(true);
+    slint::platform::update_timers_and_animations();
+    let height = ui.get_video_height();
+    assert!(height >= 190., "video height was {height}");
+    let frame = slint::SharedPixelBuffer::<slint::Rgb8Pixel>::new(120, 68);
+    ui.set_media_thumbnail(slint::Image::from_rgb8(frame));
+    slint::platform::update_timers_and_animations();
+    assert_eq!(ui.get_video_height(), height);
 }
 
 #[test]

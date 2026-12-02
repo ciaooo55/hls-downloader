@@ -1039,6 +1039,7 @@ fn download_dash_scoped(
     let mut vod = DashCheckpoint::load(task_dir);
     fs::create_dir_all(task_dir).map_err(|error| error.to_string())?;
     if manifest.dynamic || live_dash_state_path(task_dir).is_file() {
+        report_dash_tracks_progress(task_dir, 0, 0, 0, true);
         return download_live_dash(
             manifest,
             xml,

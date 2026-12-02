@@ -2488,8 +2488,21 @@ impl CoreCoordinator {
                     }
                 }
                 if let CoreCommand::TaskAction { action, .. } = &command {
+                    if action == "finish"
+                        && core.snapshot(task_id).is_some_and(|task| {
+                            task.available_actions
+                                .iter()
+                                .any(|action| action == "finish")
+                        })
+                    {
+                        let spec = core.task_spec(task_id).ok_or("录制任务不存在")?;
+                        TaskPaths::for_task(task_id, spec)?.set_control("finish")?;
+                    }
                     // active 包含正在退出的 worker；仅无 worker 的排队任务可跳过文件控制。
+                    let unpausable_live_file = action == "pause"
+                        && core.snapshot(task_id).is_some_and(is_unpausable_live_file);
                     if matches!(action.as_str(), "pause" | "cancel")
+                        && !unpausable_live_file
                         && self.worker_is_active(task_id)?
                     {
                         if let Some(spec) = core.task_spec(task_id).cloned() {
@@ -2683,14 +2696,19 @@ impl CoreCoordinator {
             if !interrupted_task && !(include_queued && task.status == "queued") {
                 continue;
             }
+            let stop_action = if is_unpausable_live_file(&task) {
+                "finish"
+            } else {
+                "pause"
+            };
             if has_worker {
                 if let Some(spec) = core.task_spec(&task.task_id) {
-                    TaskPaths::for_task(&task.task_id, spec)?.set_control("pause")?;
+                    TaskPaths::for_task(&task.task_id, spec)?.set_control(stop_action)?;
                 }
             }
             core.handle(CoreCommand::TaskAction {
                 task_id: task.task_id.clone(),
-                action: "pause".into(),
+                action: stop_action.into(),
             })?;
             if interrupted_task {
                 interrupted.push(task.task_id);
@@ -2706,9 +2724,14 @@ impl CoreCoordinator {
         let profiles = self.settings()?.queue_profiles;
         for task in self.raw_tasks()? {
             if task_schedule_stop_due(&task, &profiles) {
+                let stop_action = if is_unpausable_live_file(&task) {
+                    "finish"
+                } else {
+                    "pause"
+                };
                 self.dispatch_inner(CoreCommand::TaskAction {
                     task_id: task.task_id,
-                    action: "pause".into(),
+                    action: stop_action.into(),
                 })?;
             }
         }
@@ -3955,6 +3978,10 @@ fn task_schedule_allowed(task: &crate::TaskSnapshot) -> bool {
         && !crate::net_policy::scheduled_stop_hit(&task.scheduled_stop_at)
 }
 
+fn is_unpausable_live_file(task: &crate::TaskSnapshot) -> bool {
+    task.status == "recording" && task.is_live && task.resource_kind == crate::ResourceKind::File
+}
+
 fn task_schedule_stop_due(task: &crate::TaskSnapshot, profiles: &[QueueProfile]) -> bool {
     matches!(
         task.status.as_str(),
@@ -4110,7 +4137,7 @@ fn run_task_with_throttle(
             let paths = TaskPaths::for_task(task_id, &spec)?;
             paths.prepare()?;
             let (downloaded, total) = current_progress(&core, task_id);
-            mark_progress(&core, task_id, downloaded, total, "transfer", "downloading")?;
+            mark_progress(&core, task_id, downloaded, total, "parsing", "parsing")?;
             let live = matches!(spec.resource_kind, crate::ResourceKind::Live);
             let (skip_ads, download_subtitles, live_max, remux_ts_to_mp4) = {
                 let guard = core
@@ -4147,10 +4174,28 @@ fn run_task_with_throttle(
                 remux_ts_to_mp4,
             };
             let replay_json = replay_json.clone();
-            let merged = poll_media_progress(&core, task_id, &progress, live, move || {
+            let media_core = Arc::clone(&core);
+            let media_task = task_id.to_owned();
+            let merged = poll_media_progress(&core, task_id, &progress, move || {
                 with_replay_json(&replay_json, || {
-                    crate::media::download_hls_with(
-                        &url, &headers, &proxy, &task_dir, &control, options,
+                    crate::media::download_hls_observed(
+                        &url,
+                        &headers,
+                        &proxy,
+                        &task_dir,
+                        &control,
+                        options,
+                        |live| {
+                            let (received, total) = current_progress(&media_core, &media_task);
+                            mark_progress(
+                                &media_core,
+                                &media_task,
+                                received,
+                                total,
+                                "transfer",
+                                if live { "recording" } else { "downloading" },
+                            )
+                        },
                     )
                 })
             })?;
@@ -4192,7 +4237,7 @@ fn run_task_with_throttle(
             };
             let audio_name = spec.preferred_audio.clone();
             let replay_json = replay_json.clone();
-            let merged = poll_media_progress(&core, task_id, &progress, false, move || {
+            let merged = poll_media_progress(&core, task_id, &progress, move || {
                 with_replay_json(&replay_json, || {
                     crate::media::download_dash_selected(
                         &url,
@@ -4228,7 +4273,7 @@ fn run_task_with_throttle(
             let connections =
                 (spec.concurrency.max(1) as usize).min(crate::ftp_engine::MAX_FTP_CONNECTIONS);
             let proxy = spec.proxy.clone();
-            let _ = poll_media_progress(&core, task_id, &progress, false, move || {
+            let _ = poll_media_progress(&core, task_id, &progress, move || {
                 crate::ftp_engine::download_ftp_routed(
                     &url,
                     &output,
@@ -4253,7 +4298,7 @@ fn run_task_with_throttle(
             let control = paths.control.clone();
             let progress = paths.output.with_extension("progress.json");
             let proxy = spec.proxy.clone();
-            let _ = poll_media_progress(&core, task_id, &progress, false, move || {
+            let _ = poll_media_progress(&core, task_id, &progress, move || {
                 crate::sftp_engine::download_sftp_routed(&url, &output, &control, &proxy)
                     .map(|_| output.clone())
             })?;
@@ -4343,61 +4388,55 @@ fn run_task_with_throttle(
                     };
                     let torrent_progress = crate::torrent_engine::progress_path(&torrent_output);
                     let options = torrent_options.clone();
-                    let meta =
-                        poll_media_progress(&core, task_id, &torrent_progress, false, move || {
-                            with_replay_json(&torrent_replay, || {
-                                let (effective_source, effective_swarm_proxy) =
-                                    if is_http_source_url(&torrent_url)
-                                        && torrent_meta_proxy != torrent_proxy
-                                    {
-                                        let (status, bytes) =
-                                            crate::http_engine::fetch_bytes_limited(
-                                                &torrent_url,
-                                                &torrent_headers,
-                                                &torrent_meta_proxy,
-                                                2 * 1024 * 1024,
-                                            )
+                    let meta = poll_media_progress(&core, task_id, &torrent_progress, move || {
+                        with_replay_json(&torrent_replay, || {
+                            let (effective_source, effective_swarm_proxy) =
+                                if is_http_source_url(&torrent_url)
+                                    && torrent_meta_proxy != torrent_proxy
+                                {
+                                    let (status, bytes) = crate::http_engine::fetch_bytes_limited(
+                                        &torrent_url,
+                                        &torrent_headers,
+                                        &torrent_meta_proxy,
+                                        2 * 1024 * 1024,
+                                    )
+                                    .map_err(|error| error.to_string())?;
+                                    if !matches!(status, 200 | 206) {
+                                        return Err(format!("torrent metadata HTTP {status}"));
+                                    }
+                                    let parsed = crate::torrent_engine::parse_torrent_file(&bytes)?;
+                                    let seeds_all_bypassed = !parsed.web_seeds.is_empty()
+                                        && parsed.announce.is_empty()
+                                        && parsed.hint_peers.is_empty()
+                                        && parsed.web_seeds.iter().all(|seed| {
+                                            crate::net_policy::url_bypassed(seed, &torrent_bypass)
+                                        });
+                                    if seeds_all_bypassed {
+                                        fs::write(&torrent_cache_file, &bytes)
                                             .map_err(|error| error.to_string())?;
-                                        if !matches!(status, 200 | 206) {
-                                            return Err(format!("torrent metadata HTTP {status}"));
-                                        }
-                                        let parsed =
-                                            crate::torrent_engine::parse_torrent_file(&bytes)?;
-                                        let seeds_all_bypassed = !parsed.web_seeds.is_empty()
-                                            && parsed.announce.is_empty()
-                                            && parsed.hint_peers.is_empty()
-                                            && parsed.web_seeds.iter().all(|seed| {
-                                                crate::net_policy::url_bypassed(
-                                                    seed,
-                                                    &torrent_bypass,
-                                                )
-                                            });
-                                        if seeds_all_bypassed {
-                                            fs::write(&torrent_cache_file, &bytes)
-                                                .map_err(|error| error.to_string())?;
-                                            (torrent_url.clone(), torrent_meta_proxy)
-                                        } else {
-                                            fs::write(&torrent_cache_file, &bytes)
-                                                .map_err(|error| error.to_string())?;
-                                            (
-                                                torrent_cache_file.to_string_lossy().into_owned(),
-                                                torrent_proxy,
-                                            )
-                                        }
+                                        (torrent_url.clone(), torrent_meta_proxy)
                                     } else {
-                                        (torrent_url.clone(), torrent_proxy)
-                                    };
-                                crate::torrent_engine::torrent_session().download_for_publication(
-                                    &effective_source,
-                                    &torrent_output,
-                                    &torrent_control,
-                                    &torrent_headers,
-                                    &effective_swarm_proxy,
-                                    options,
-                                    &mut telemetry_reporter,
-                                )
-                            })
-                        })?;
+                                        fs::write(&torrent_cache_file, &bytes)
+                                            .map_err(|error| error.to_string())?;
+                                        (
+                                            torrent_cache_file.to_string_lossy().into_owned(),
+                                            torrent_proxy,
+                                        )
+                                    }
+                                } else {
+                                    (torrent_url.clone(), torrent_proxy)
+                                };
+                            crate::torrent_engine::torrent_session().download_for_publication(
+                                &effective_source,
+                                &torrent_output,
+                                &torrent_control,
+                                &torrent_headers,
+                                &effective_swarm_proxy,
+                                options,
+                                &mut telemetry_reporter,
+                            )
+                        })
+                    })?;
                     let filename = resolved_torrent_filename(&spec, &meta.name);
                     paths.final_output = paths.final_output.with_file_name(&filename);
                     core.lock()
@@ -5110,6 +5149,24 @@ fn run_http_file(
         return run_dual_track_http_file(core, task_id, spec, replay_json);
     }
     let (mut job, mut paths) = build_job(task_id, &spec)?;
+    // A disconnected open FLV has no resumable identity. Preserve any recorded
+    // media prefix on retry or recovery instead of opening the same path for truncation.
+    if paths.output.is_file()
+        && read_progress(&paths.progress)
+            .is_some_and(|p| matches!(p.status.as_str(), "recording" | "recorded"))
+    {
+        match crate::http_engine::finish_flv_file(&paths.output) {
+            Ok(_) => return complete_payload(&core, task_id, &paths, &paths.output, &spec),
+            Err(crate::http_engine::EngineError::Failed(message))
+                if message == crate::http_engine::FLV_NO_COMPLETE_MEDIA_TAGS
+                    && crate::task_control::read_word(&paths.control) != "finish" =>
+            {
+                // Disconnected after header/metadata before any complete A/V tag arrived;
+                // allow retry to reconnect cleanly instead of failing permanently.
+            }
+            Err(error) => return Err(error.to_string()),
+        }
+    }
     job.replay_json = replay_json;
     let temporary_body = materialize_replay_request_body(&job.replay_json, &paths)?;
     if let Some(path) = &temporary_body.0 {
@@ -5131,9 +5188,13 @@ fn run_http_file(
     worker_job.range_stop = Some(Arc::clone(&worker_abort));
     let throttle = crate::net_policy::current_throttle_context();
     let net_policy = crate::net_policy::current_network_policy();
+    let allow_stream_recording =
+        spec.expected_size.is_none() && spec.checksum.is_none() && spec.mirrors.is_empty();
     let worker = thread::spawn(move || {
         let result = crate::net_policy::with_network_policy(net_policy, || {
-            crate::net_policy::with_throttle_context(throttle, || run_job_report(&worker_job))
+            crate::net_policy::with_throttle_context(throttle, || {
+                crate::http_engine::run_file_job_report(&worker_job, allow_stream_recording)
+            })
         });
         let _ = sender.send(result);
     });
@@ -5181,6 +5242,10 @@ fn run_http_file(
             }
             Err(mpsc::RecvTimeoutError::Timeout) => {
                 if let Some(progress) = read_progress(&paths.progress) {
+                    let recording = progress.status == "recording";
+                    if recording && crate::task_control::read_word(&paths.control) == "finish" {
+                        worker_abort.store(true, Ordering::SeqCst);
+                    }
                     post_progress_speed(
                         &core,
                         task_id,
@@ -5188,7 +5253,11 @@ fn run_http_file(
                         (progress.total > 0).then_some(progress.total),
                         rate.sample(progress.downloaded),
                         "transfer",
-                        "downloading",
+                        if recording {
+                            "recording"
+                        } else {
+                            "downloading"
+                        },
                     );
                 }
             }
@@ -6480,7 +6549,6 @@ fn poll_media_progress<T, F>(
     core: &Arc<Mutex<PersistentCore>>,
     task_id: &str,
     progress: &Path,
-    live: bool,
     work: F,
 ) -> Result<T, String>
 where
@@ -6496,7 +6564,6 @@ where
         });
         let _ = sender.send(result);
     });
-    let status = if live { "recording" } else { "downloading" };
     let initial_bytes = core
         .lock()
         .ok()
@@ -6510,20 +6577,20 @@ where
             Err(mpsc::RecvTimeoutError::Timeout) => {
                 if let Some(item) = read_progress(progress) {
                     // 恢复时先枚举视频缓存再枚举音轨缓存，不能把未枚举完整的前缀当成进度倒退。
-                    if item.downloaded < last_downloaded {
+                    if item.downloaded < last_downloaded && item.status != "recording" {
                         continue;
                     }
-                    last_downloaded = item.downloaded;
+                    last_downloaded = last_downloaded.max(item.downloaded);
                     let merging = item.status == "merging";
                     let speed = if merging {
                         0
                     } else {
-                        rate.sample(item.downloaded)
+                        rate.sample(last_downloaded)
                     };
                     post_progress_speed(
                         core,
                         task_id,
-                        item.downloaded,
+                        last_downloaded,
                         (item.total > 0).then_some(item.total),
                         speed,
                         if merging { "merging" } else { "transfer" },
@@ -6532,7 +6599,7 @@ where
                         } else if item.status == "recording" {
                             "recording"
                         } else {
-                            status
+                            "downloading"
                         },
                     );
                 }
@@ -6792,7 +6859,26 @@ fn spec_from_url(
     if let Some(kind) = known_kind {
         spec.resource_kind = kind;
     } else if changed_url || spec.resource_kind == crate::ResourceKind::File {
-        spec.resource_kind = crate::classify_url(url);
+        spec.resource_kind = if !changed_url && spec.request_method.eq_ignore_ascii_case("GET") {
+            match spec
+                .mime_type
+                .split(';')
+                .next()
+                .unwrap_or("")
+                .trim()
+                .to_ascii_lowercase()
+                .as_str()
+            {
+                "application/vnd.apple.mpegurl"
+                | "application/x-mpegurl"
+                | "audio/mpegurl"
+                | "audio/x-mpegurl" => crate::ResourceKind::Hls,
+                "application/dash+xml" => crate::ResourceKind::Dash,
+                _ => crate::classify_url(url),
+            }
+        } else {
+            crate::classify_url(url)
+        };
     }
     if changed_url {
         spec.resource_key = crate::http_engine::canonical_url_key(url);
@@ -7664,10 +7750,10 @@ fn probe_command(
     }
     let replay =
         crate::credentials::apply_explicit_headers_to_replay_json(&replay, url, &explicit_headers);
-    let headers = spec.headers.into_iter().collect();
+    let headers = std::mem::take(&mut spec.headers).into_iter().collect();
     let result = coordinator.with_explicit_network_policy(&explicit_proxy, || {
         with_replay_json(&replay, || {
-            crate::recognize::probe_with_harvest_context(url, &headers, &spec.proxy)
+            crate::recognize::probe_with_harvest_context(url, &headers, &spec.proxy, Some(&spec))
         })
     });
     match result {
@@ -8012,7 +8098,7 @@ fn harvest_page(
     }
     let proxy = coordinator.transfer_proxy(&settings_proxy(&settings, url))?;
     let (_, _, _, harvest) = coordinator.with_explicit_network_policy("", || {
-        crate::recognize::probe_with_harvest_context(url, &headers, &proxy)
+        crate::recognize::probe_with_harvest_context(url, &headers, &proxy, None)
     })?;
     coordinator.lock()?.emit(CoreEvent::HarvestResult {
         url: url.to_string(),

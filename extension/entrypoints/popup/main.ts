@@ -970,7 +970,7 @@ async function main() {
     const urlChanged = Boolean(sentUrls[key] && sentUrls[key] !== selected.url)
     const nextStateAttr = sendState || ''
     if (article.dataset.state !== nextStateAttr) article.dataset.state = nextStateAttr
-    const label = sendState ? (urlChanged && sendState === 'recoverable' ? '刷新下载' : SEND_LABELS[sendState]) : '下载'
+    const label = sendState ? (urlChanged && sendState === 'recoverable' ? '刷新下载' : SEND_LABELS[sendState]) : selected.isLive ? '录制直播' : '下载'
     if (state.downloadBtn.dataset.state !== nextStateAttr) state.downloadBtn.dataset.state = nextStateAttr
     const sendPending = sendState ? SEND_PENDING.has(sendState) : false
     patchIcon(state.downloadBtn, sendPending ? 'scan' : sendState === 'queued' || sendState === 'done' ? 'check' : sendState === 'recoverable' && !urlChanged ? 'open' : 'download')
@@ -979,7 +979,7 @@ async function main() {
     state.downloadBtn.disabled = locked
     state.downloadBtn.classList.toggle('busy', sendPending)
     setAttrIfChanged(state.downloadBtn, 'aria-busy', String(sendPending))
-    setAttrIfChanged(state.downloadBtn, 'title', sendState ? SEND_TITLES[sendState] : '发送到主程序，确认后加入下载队列')
+    setAttrIfChanged(state.downloadBtn, 'title', sendState ? SEND_TITLES[sendState] : selected.isLive ? '发送到主程序录制直播' : '发送到主程序，确认后加入下载队列')
     const showResend = canForceResend(sendState)
     state.resendBtn.hidden = !showResend
     if (showResend) {
