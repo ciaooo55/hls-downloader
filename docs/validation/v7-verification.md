@@ -1,6 +1,6 @@
 # 当前验证状态
 
-> **当前版本状态**：最新已发布正式版为原生 Windows x64 版 [10.0.0](../releases/v10.0.0.md)（成品身份与验收范围以该发布的 `ARTIFACT-MANIFEST.json` 和 `RELEASE-EVIDENCE.json` 为准）。当前源码目标版本为 [10.1.0（发布草案）](../releases/v10.1.0.md)，尚处于发布前迭代阶段（`config/release/feature-parity.json` 中 `release_ready=false`），尚未完成正式打包验收与发布；历史版本的验收结果不自动继承到当前 10.1.0 源码。
+> **当前版本状态**：当前源码已冻结用于原生 Windows x64 版 [10.1.0](../releases/v10.1.0.md) 正式发布（`config/release/feature-parity.json` 中 `release_ready=true`，`audit_state=v10_1_0_release_ready`）。正式成品身份与同源验收范围以对应发布的 `ARTIFACT-MANIFEST.json`、`RELEASE-EVIDENCE.json` 与 [当前验证索引](current-evidence.json) 为准。
 
 Windows 安装包未签名，更新需手动安装；Firefox 正式版永久安装需要 Mozilla 签名。真实投屏设备、云字幕质量和物理多显示器切换仍按既有排除边界处理，不计为已实机验证。
 

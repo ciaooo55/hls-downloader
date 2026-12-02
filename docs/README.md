@@ -1,6 +1,6 @@
 # 文档索引
 
-桌面程序及浏览器扩展请从 [GitHub Releases](https://github.com/ciaooo55/hls-downloader/releases/latest) 获取。当前源码目标版本为 [10.1.0（发布草案）](releases/v10.1.0.md)，最新已发布正式版为 [10.0.0](releases/v10.0.0.md)；历史 [7.0.9](releases/v7.0.9.md) 与 [7.0.10](releases/v7.0.10.md) 发布说明保留在 `releases/` 目录供参考。
+桌面程序及浏览器扩展请从 [GitHub Releases](https://github.com/ciaooo55/hls-downloader/releases/latest) 获取。当前版本为 [10.1.0](releases/v10.1.0.md)；历史 [10.0.0](releases/v10.0.0.md)、[7.0.9](releases/v7.0.9.md) 与 [7.0.10](releases/v7.0.10.md) 发布说明保留在 `releases/` 目录供参考。
 
 文档目录按职责划分：`guides/` 为用户功能与配置指南，`architecture/` 为系统架构与维护契约，`releases/` 为版本说明与发布流程，`validation/` 为功能映射与当前验证索引。维护脚本见 [脚本索引](../scripts/README.md)，版本化配置契约见 [配置说明](../config/README.md)。
 
