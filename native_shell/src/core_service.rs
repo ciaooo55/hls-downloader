@@ -321,7 +321,7 @@ impl PersistentCore {
         let filename = if offer.resource_kind == crate::ResourceKind::File
             && !offer.audio_url.trim().is_empty()
         {
-            crate::download_worker::normalize_dual_track_mp4_filename(&filename)
+            hls_client::media_ext::normalize_mp4_filename(&filename)
         } else {
             filename
         };
@@ -553,7 +553,7 @@ impl PersistentCore {
         };
         let want_url = without_password(&offer.url);
         let is_adaptive = matches!(
-            offer.resource_kind,
+            spec.resource_kind,
             crate::ResourceKind::Hls | crate::ResourceKind::Dash | crate::ResourceKind::Live
         );
         let offer_variant = (
@@ -572,20 +572,29 @@ impl PersistentCore {
             crate::http_engine::canonical_url_key(&offer.url)
         };
         let offer_page = crate::duplicate::canonicalize_url(&offer.source_page_url);
-        let want_target = (!spec.download_dir.trim().is_empty() && !offer_name_lower.is_empty())
-            .then(|| {
-                Path::new(spec.download_dir.trim())
-                    .join(&offer_name_lower)
-                    .to_string_lossy()
-                    .to_lowercase()
-            });
+        let hls_remux_ts_to_mp4 = self
+            .store
+            .setting_bool("hls_remux_ts_to_mp4", true)
+            .unwrap_or(true);
+        let path_key = |path: &Path| path.to_string_lossy().replace('/', "\\").to_lowercase();
+        let want_targets: Vec<String> = if spec.download_dir.trim().is_empty() {
+            Vec::new()
+        } else {
+            let dir = Path::new(spec.download_dir.trim());
+            crate::download_worker::TaskPaths::output_filename_candidates(spec, hls_remux_ts_to_mp4)
+                .into_iter()
+                .map(|name| path_key(&dir.join(name)))
+                .collect()
+        };
 
         for task in self.tasks() {
             if matches!(task.status.as_str(), "canceled" | "cancelled") {
                 continue;
             }
             let stored_spec = self.task_spec(&task.task_id);
-            if !want_url.is_empty() && without_password(&task.url) == want_url {
+            let task_kind = stored_spec.map_or(task.resource_kind, |stored| stored.resource_kind);
+            let same_kind = task_kind == spec.resource_kind;
+            if same_kind && !want_url.is_empty() && without_password(&task.url) == want_url {
                 if is_adaptive {
                     let same_variant = match stored_spec {
                         Some(stored) => {
@@ -604,14 +613,43 @@ impl PersistentCore {
                     return true;
                 }
             }
-            if is_adaptive
-                || matches!(
-                    task.resource_kind,
-                    crate::ResourceKind::Hls
-                        | crate::ResourceKind::Dash
-                        | crate::ResourceKind::Live
-                )
-            {
+            if (!same_kind || !is_adaptive) && !want_targets.is_empty() {
+                let output = task.output_path.trim();
+                let task_targets: Vec<String> = match stored_spec {
+                    Some(stored)
+                        if !matches!(task.status.as_str(), "completed" | "done")
+                            && !stored.download_dir.trim().is_empty() =>
+                    {
+                        let dir = Path::new(stored.download_dir.trim());
+                        // Active workers keep the remux option captured at startup.
+                        let task_remux = hls_remux_ts_to_mp4
+                            && !matches!(
+                                task.status.as_str(),
+                                "downloading"
+                                    | "recording"
+                                    | "merging"
+                                    | "checking"
+                                    | "processing"
+                                    | "remuxing"
+                                    | "finalizing"
+                            );
+                        crate::download_worker::TaskPaths::output_filename_candidates(
+                            stored, task_remux,
+                        )
+                        .into_iter()
+                        .map(|name| path_key(&dir.join(name)))
+                        .collect()
+                    }
+                    _ => vec![path_key(Path::new(output))],
+                };
+                if task_targets
+                    .iter()
+                    .any(|target| want_targets.contains(target))
+                {
+                    return true;
+                }
+            }
+            if !same_kind || is_adaptive {
                 continue;
             }
             let task_name_lower = if !task.filename.trim().is_empty() {
@@ -645,25 +683,6 @@ impl PersistentCore {
                 && task_name_lower == offer_name_lower
             {
                 return true;
-            }
-            if let Some(ref want_path) = want_target {
-                let task_target = if !task.output_path.trim().is_empty() {
-                    Some(task.output_path.trim().to_lowercase())
-                } else {
-                    stored_spec
-                        .filter(|s| {
-                            !s.download_dir.trim().is_empty() && !task_name_lower.is_empty()
-                        })
-                        .map(|s| {
-                            Path::new(s.download_dir.trim())
-                                .join(&task_name_lower)
-                                .to_string_lossy()
-                                .to_lowercase()
-                        })
-                };
-                if task_target.as_deref() == Some(want_path.as_str()) {
-                    return true;
-                }
             }
         }
         false
@@ -3108,6 +3127,102 @@ mod tests {
             core.batch_disrupted_for_queue("default").is_none(),
             "assign_queue_and_set_settings moving live task into idle default queue must clear stale batch_disrupted"
         );
+    }
+
+    #[test]
+    fn quick_handoff_detects_ts_target_conflict_when_hls_remux_is_disabled() {
+        let mut core = PersistentCore::in_memory().unwrap();
+        let mut existing_ts = test_spec();
+        existing_ts.url = "https://cdn.example.test/files/clip.ts".into();
+        existing_ts.filename = "clip.ts".into();
+        existing_ts.download_dir = r"D:\Downloads".into();
+        core.handle(CoreCommand::CreateTask { spec: existing_ts })
+            .unwrap();
+
+        let hls_offer = crate::ResourceOffer {
+            url: "https://cdn.example.test/hls/clip.m3u8".into(),
+            filename: "clip.m3u8".into(),
+            resource_kind: ResourceKind::Hls,
+            ..Default::default()
+        };
+        let hls_spec = TaskSpec {
+            url: hls_offer.url.clone(),
+            resource_kind: ResourceKind::Hls,
+            filename: "clip.m3u8".into(),
+            download_dir: r"D:\Downloads".into(),
+            ..Default::default()
+        };
+        assert!(
+            !core.has_quick_handoff_duplicate_conflict(&hls_offer, &hls_spec),
+            "with remux enabled (default), HLS clip.m3u8 targets clip.mp4 and does not collide with clip.ts"
+        );
+
+        core.store_mut()
+            .set_setting("hls_remux_ts_to_mp4", false)
+            .unwrap();
+        assert!(
+            core.has_quick_handoff_duplicate_conflict(&hls_offer, &hls_spec),
+            "with remux disabled, HLS clip.m3u8 can publish clip.ts and must conflict with existing clip.ts"
+        );
+    }
+
+    #[test]
+    fn quick_handoff_detects_active_hls_targets_after_remux_setting_changes() {
+        for (kind, status) in [
+            (ResourceKind::Hls, "downloading"),
+            (ResourceKind::Live, "recording"),
+            (ResourceKind::Hls, "merging"),
+            (ResourceKind::Live, "checking"),
+        ] {
+            let mut core = PersistentCore::in_memory().unwrap();
+            core.store_mut()
+                .set_setting("hls_remux_ts_to_mp4", false)
+                .unwrap();
+            core.handle(CoreCommand::CreateTask {
+                spec: TaskSpec {
+                    url: "https://cdn.example.test/hls/clip.m3u8".into(),
+                    resource_kind: kind,
+                    filename: "clip.m3u8".into(),
+                    download_dir: r"D:\Downloads".into(),
+                    ..Default::default()
+                },
+            })
+            .unwrap();
+            core.handle(CoreCommand::UpdateProgress {
+                task_id: "task-1".into(),
+                downloaded_bytes: 1024,
+                total_bytes: None,
+                speed_bytes_per_sec: 0,
+                stage: "transfer".into(),
+                status: status.into(),
+            })
+            .unwrap();
+            core.store_mut()
+                .set_setting("hls_remux_ts_to_mp4", true)
+                .unwrap();
+
+            for filename in ["clip.ts", "clip.mp4", "other.ts"] {
+                let offer = crate::ResourceOffer {
+                    url: format!("https://cdn.example.test/files/{filename}"),
+                    filename: filename.into(),
+                    resource_kind: ResourceKind::File,
+                    ..Default::default()
+                };
+                let mut spec = TaskSpec {
+                    url: offer.url.clone(),
+                    filename: filename.into(),
+                    download_dir: r"D:\Downloads".into(),
+                    ..Default::default()
+                };
+                assert_eq!(
+                    core.has_quick_handoff_duplicate_conflict(&offer, &spec),
+                    filename != "other.ts",
+                    "{kind:?} {status}: {filename}"
+                );
+                spec.download_dir = r"D:\Other".into();
+                assert!(!core.has_quick_handoff_duplicate_conflict(&offer, &spec));
+            }
+        }
     }
 
     fn test_spec() -> TaskSpec {

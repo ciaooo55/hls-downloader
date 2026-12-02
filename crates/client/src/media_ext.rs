@@ -28,6 +28,89 @@ pub const MEDIA_PLAYABLE_EXTENSIONS: &[&str] = &[
 pub const EXECUTABLE_EXTENSIONS: &[&str] =
     &["appx", "bat", "cmd", "com", "exe", "msi", "msix", "ps1"];
 
+/// The published filename for a merged MP4, preserving titles such as "Episode 1.2".
+pub fn normalize_mp4_filename(name: &str) -> String {
+    let name = name.trim();
+    let path = std::path::Path::new(name);
+    let ext = path
+        .extension()
+        .and_then(|value| value.to_str())
+        .unwrap_or("");
+    if ext.eq_ignore_ascii_case("mp4") {
+        return name.to_owned();
+    }
+    let base = if matches!(
+        ext.to_ascii_lowercase().as_str(),
+        "m3u8" | "m3u" | "mpd" | "ts" | "m4s" | "webm" | "mkv" | "flv" | "mov" | "avi"
+    ) {
+        path.file_stem()
+            .and_then(|value| value.to_str())
+            .unwrap_or(name)
+    } else {
+        name
+    };
+    // Reserve four UTF-16 units for the suffix within NTFS's filename limit.
+    let mut remaining = 251;
+    let mut clipped = String::new();
+    for ch in base.chars() {
+        let width = ch.len_utf16();
+        if width > remaining {
+            break;
+        }
+        remaining -= width;
+        clipped.push(ch);
+    }
+    let stem = clipped.trim_end_matches([' ', '.']);
+    let stem = if stem.is_empty() { "download" } else { stem };
+    format!("{stem}.mp4")
+}
+
+/// Applies the same filename rules used when publishing downloaded media and files.
+pub fn download_output_filename(
+    filename: &str,
+    url: &str,
+    kind: crate::ResourceKind,
+    separate_audio: bool,
+) -> String {
+    use crate::ResourceKind;
+    let name = crate::request_validation::safe_filename(filename, url);
+    if matches!(
+        kind,
+        ResourceKind::Hls | ResourceKind::Dash | ResourceKind::Live
+    ) || (kind == ResourceKind::File && separate_audio)
+    {
+        normalize_mp4_filename(&name)
+    } else {
+        name
+    }
+}
+
+/// Candidate published filenames for target-conflict detection.
+///
+/// When `hls_remux_ts_to_mp4` is disabled, TS-segmented HLS/Live tasks can publish as `.ts`
+/// through content sniffing while fMP4 or muxed streams still publish as `.mp4`.
+pub fn download_output_filename_candidates(
+    filename: &str,
+    url: &str,
+    kind: crate::ResourceKind,
+    separate_audio: bool,
+    hls_remux_ts_to_mp4: bool,
+) -> Vec<String> {
+    use crate::ResourceKind;
+    let primary = download_output_filename(filename, url, kind, separate_audio);
+    let mut candidates = vec![primary.clone()];
+    if !hls_remux_ts_to_mp4 && matches!(kind, ResourceKind::Hls | ResourceKind::Live) {
+        let len = primary.len();
+        if len > 4
+            && primary.is_char_boundary(len - 4)
+            && primary[len - 4..].eq_ignore_ascii_case(".mp4")
+        {
+            candidates.push(format!("{}.ts", &primary[..len - 4]));
+        }
+    }
+    candidates
+}
+
 pub fn download_category(filename: &str, url: &str, kind: crate::ResourceKind) -> &'static str {
     if matches!(
         kind,
@@ -110,5 +193,50 @@ mod tests {
             sorted.dedup();
             assert_eq!(before, sorted.len(), "{name} 表里有重复项");
         }
+    }
+
+    #[test]
+    fn hls_non_remux_candidates_include_ts_alongside_mp4() {
+        use crate::ResourceKind;
+        assert_eq!(
+            download_output_filename_candidates(
+                "clip.m3u8",
+                "https://cdn.example.test/clip.m3u8",
+                ResourceKind::Hls,
+                false,
+                true,
+            ),
+            vec!["clip.mp4"]
+        );
+        assert_eq!(
+            download_output_filename_candidates(
+                "clip.m3u8",
+                "https://cdn.example.test/clip.m3u8",
+                ResourceKind::Hls,
+                false,
+                false,
+            ),
+            vec!["clip.mp4", "clip.ts"]
+        );
+        assert_eq!(
+            download_output_filename_candidates(
+                "Episode 1.2",
+                "https://cdn.example.test/live.m3u8",
+                ResourceKind::Live,
+                false,
+                false,
+            ),
+            vec!["Episode 1.2.mp4", "Episode 1.2.ts"]
+        );
+        assert_eq!(
+            download_output_filename_candidates(
+                "clip.mpd",
+                "https://cdn.example.test/clip.mpd",
+                ResourceKind::Dash,
+                false,
+                false,
+            ),
+            vec!["clip.mp4"]
+        );
     }
 }

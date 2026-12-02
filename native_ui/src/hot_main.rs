@@ -156,17 +156,35 @@ fn normalized_target_path_key(dir: &str, filename: &str) -> Option<String> {
     ))
 }
 
-fn task_target_path_key(task: &TaskSnapshot) -> Option<String> {
-    if let Some(key) = normalized_target_path_key(&task.download_dir, &task.filename) {
-        return Some(key);
+fn task_target_path_keys(task: &TaskSnapshot, hls_remux_ts_to_mp4: bool) -> Vec<String> {
+    let output = task
+        .output_path
+        .trim()
+        .rsplit_once(['\\', '/'])
+        .and_then(|(dir, name)| normalized_target_path_key(dir, name));
+    if matches!(task.status.as_str(), "completed" | "done") {
+        if let Some(key) = output {
+            return vec![key];
+        }
     }
-    let output = task.output_path.trim();
-    if output.is_empty() {
-        return None;
+    if !task.download_dir.trim().is_empty() {
+        // Active workers keep the remux option captured at startup.
+        let task_remux = hls_remux_ts_to_mp4 && !task_is_active(&task.status);
+        let keys: Vec<String> = hls_client::media_ext::download_output_filename_candidates(
+            &task.filename,
+            &task.url,
+            task.resource_kind,
+            false,
+            task_remux,
+        )
+        .into_iter()
+        .filter_map(|filename| normalized_target_path_key(&task.download_dir, &filename))
+        .collect();
+        if !keys.is_empty() {
+            return keys;
+        }
     }
-    let split = output.rfind(['\\', '/'])?;
-    let (dir, name) = output.split_at(split);
-    normalized_target_path_key(dir, &name[1..])
+    output.into_iter().collect()
 }
 
 fn explicit_filename_from_url(url: &str) -> Option<&str> {
@@ -186,6 +204,7 @@ fn url_without_signing_params(value: &str) -> String {
     hls_client::canonical_resource_key(without_fragment)
 }
 
+#[cfg(test)]
 fn find_duplicate_match<'a>(
     tasks: &'a [TaskSnapshot],
     task_variants: &HashMap<String, VariantSelection>,
@@ -193,12 +212,30 @@ fn find_duplicate_match<'a>(
     target_dir: &str,
     target_filename: &str,
 ) -> Option<DuplicateMatch<'a>> {
+    find_duplicate_match_with_remux(
+        tasks,
+        task_variants,
+        offer,
+        target_dir,
+        target_filename,
+        true,
+    )
+}
+
+fn find_duplicate_match_with_remux<'a>(
+    tasks: &'a [TaskSnapshot],
+    task_variants: &HashMap<String, VariantSelection>,
+    offer: &ResourceOffer,
+    target_dir: &str,
+    target_filename: &str,
+    hls_remux_ts_to_mp4: bool,
+) -> Option<DuplicateMatch<'a>> {
     let want_url = canonical_url(&offer.url);
     let offer_variant = VariantSelection::from_offer(offer);
     let is_adaptive = is_adaptive_kind(offer.resource_kind);
     if !want_url.is_empty() {
         if let Some(task) = tasks.iter().find(|task| {
-            if canonical_url(&task.url) != want_url {
+            if task.resource_kind != offer.resource_kind || canonical_url(&task.url) != want_url {
                 return false;
             }
             if let Some(existing) = task_variants.get(&task.task_id) {
@@ -215,9 +252,6 @@ fn find_duplicate_match<'a>(
             });
         }
     }
-    if is_adaptive {
-        return None;
-    }
     let offer_name = if !target_filename.trim().is_empty() {
         target_filename.trim()
     } else if !offer.filename.trim().is_empty() {
@@ -226,14 +260,16 @@ fn find_duplicate_match<'a>(
         explicit_filename_from_url(&offer.url).unwrap_or("")
     };
     let offer_name_lower = offer_name.to_lowercase();
-    let eligible = |task: &&TaskSnapshot| {
-        !is_adaptive_kind(task.resource_kind) && !is_cancelled_task(&task.status)
+    let same_kind = |task: &&TaskSnapshot| {
+        !is_adaptive
+            && task.resource_kind == offer.resource_kind
+            && !is_cancelled_task(&task.status)
     };
 
     // 4. Same URL after stripping rotating presigned CDN query params + same filename.
     let offer_stripped_url = url_without_signing_params(&offer.url);
     if !offer_stripped_url.is_empty() && !offer_name_lower.is_empty() {
-        if let Some(task) = tasks.iter().filter(eligible).find(|task| {
+        if let Some(task) = tasks.iter().filter(same_kind).find(|task| {
             task.filename.trim().to_lowercase() == offer_name_lower
                 && url_without_signing_params(&task.url) == offer_stripped_url
         }) {
@@ -247,7 +283,7 @@ fn find_duplicate_match<'a>(
     // 3. Same non-empty canonical source_page_url + same filename (e.g. GitHub Release clicks).
     let offer_page = canonical_url(&offer.source_page_url).trim();
     if !offer_page.is_empty() && !offer_name_lower.is_empty() {
-        if let Some(task) = tasks.iter().filter(eligible).find(|task| {
+        if let Some(task) = tasks.iter().filter(same_kind).find(|task| {
             task.filename.trim().to_lowercase() == offer_name_lower
                 && canonical_url(&task.source_page_url).trim() == offer_page
         }) {
@@ -259,11 +295,32 @@ fn find_duplicate_match<'a>(
     }
 
     // 2. Same resolved target file path (download_dir + filename, case-insensitive).
-    if let Some(want_path) = normalized_target_path_key(target_dir, offer_name) {
+    let want_paths: Vec<String> = if offer_name.is_empty() {
+        Vec::new()
+    } else {
+        hls_client::media_ext::download_output_filename_candidates(
+            offer_name,
+            &offer.url,
+            offer.resource_kind,
+            !offer.audio_url.trim().is_empty(),
+            hls_remux_ts_to_mp4,
+        )
+        .into_iter()
+        .filter_map(|output_name| normalized_target_path_key(target_dir, &output_name))
+        .collect()
+    };
+    if !want_paths.is_empty() {
         if let Some(task) = tasks
             .iter()
-            .filter(eligible)
-            .find(|task| task_target_path_key(task).as_deref() == Some(want_path.as_str()))
+            .filter(|task| {
+                !is_cancelled_task(&task.status)
+                    && (!is_adaptive || task.resource_kind != offer.resource_kind)
+            })
+            .find(|task| {
+                task_target_path_keys(task, hls_remux_ts_to_mp4)
+                    .iter()
+                    .any(|key| want_paths.contains(key))
+            })
         {
             return Some(DuplicateMatch {
                 task,
@@ -299,7 +356,7 @@ fn format_duplicate_notice(found: DuplicateMatch<'_>) -> (String, String) {
     )
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct PresenterSettings {
     download_dir: String,
     category_media: String,
@@ -312,7 +369,28 @@ struct PresenterSettings {
     speed_limit_kib: u64,
     speed_limit_enabled: bool,
     quick_download_enabled: bool,
+    hls_remux_ts_to_mp4: bool,
     completion_power_action: String,
+}
+
+impl Default for PresenterSettings {
+    fn default() -> Self {
+        Self {
+            download_dir: String::new(),
+            category_media: String::new(),
+            category_program: String::new(),
+            category_archive: String::new(),
+            category_other: String::new(),
+            queue_profiles: Vec::new(),
+            recent_dirs: Vec::new(),
+            legal_accepted: false,
+            speed_limit_kib: 0,
+            speed_limit_enabled: false,
+            quick_download_enabled: false,
+            hls_remux_ts_to_mp4: true,
+            completion_power_action: String::new(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -343,12 +421,13 @@ fn evaluate_quick_download(
     let filename = confirmed_filename(&raw_filename).ok()?.to_owned();
     let category = download_category(&filename, "", offer.resource_kind);
     let download_dir = settings.directory_for(category);
-    if find_duplicate_match(
+    if find_duplicate_match_with_remux(
         known_tasks,
         known_task_variants,
         offer,
         &download_dir,
         &filename,
+        settings.hls_remux_ts_to_mp4,
     )
     .is_some()
     {
@@ -494,6 +573,7 @@ impl PresenterSettings {
             speed_limit_kib,
             speed_limit_enabled,
             quick_download_enabled,
+            hls_remux_ts_to_mp4,
             completion_power_action,
             ..
         }) = response
@@ -515,6 +595,7 @@ impl PresenterSettings {
             speed_limit_kib: *speed_limit_kib,
             speed_limit_enabled: *speed_limit_enabled,
             quick_download_enabled: *quick_download_enabled,
+            hls_remux_ts_to_mp4: *hls_remux_ts_to_mp4,
             completion_power_action: completion_power_action.clone(),
         }
     }
@@ -3352,12 +3433,23 @@ fn refresh_confirm_duplicate(item: &ConfirmWindow, state: &EventLoopState) {
         .lock()
         .map(|variants| variants.clone())
         .unwrap_or_default();
+    let hls_remux_ts_to_mp4 = state
+        .presenter_settings
+        .lock()
+        .map(|settings| settings.hls_remux_ts_to_mp4)
+        .unwrap_or(true);
     let download_dir = item.get_download_dir().to_string();
     let filename = item.get_filename().to_string();
-    let (duplicate_text, duplicate_task_id) =
-        find_duplicate_match(&tasks, &variants, &offer, &download_dir, &filename)
-            .map(format_duplicate_notice)
-            .unwrap_or_default();
+    let (duplicate_text, duplicate_task_id) = find_duplicate_match_with_remux(
+        &tasks,
+        &variants,
+        &offer,
+        &download_dir,
+        &filename,
+        hls_remux_ts_to_mp4,
+    )
+    .map(format_duplicate_notice)
+    .unwrap_or_default();
     item.set_duplicate_text(duplicate_text.into());
     item.set_duplicate_task_id(duplicate_task_id.into());
 }
@@ -4030,12 +4122,13 @@ fn present_claimed_offer(item: &ConfirmWindow, state: &EventLoopState, offer: &R
     };
     let category = download_category(&filename, "", offer.resource_kind);
     let download_dir = settings_snapshot.directory_for(category);
-    let (duplicate_text, duplicate_task_id) = find_duplicate_match(
+    let (duplicate_text, duplicate_task_id) = find_duplicate_match_with_remux(
         &tasks_snapshot,
         &variants_snapshot,
         offer,
         &download_dir,
         &filename,
+        settings_snapshot.hls_remux_ts_to_mp4,
     )
     .map(format_duplicate_notice)
     .unwrap_or_default();
@@ -7046,6 +7139,64 @@ mod tests {
     }
 
     #[test]
+    fn quick_download_detects_active_hls_targets_after_remux_setting_changes() {
+        use super::evaluate_quick_download;
+        use std::collections::HashMap;
+
+        let settings = PresenterSettings {
+            download_dir: std::env::temp_dir().to_string_lossy().into_owned(),
+            legal_accepted: true,
+            quick_download_enabled: true,
+            hls_remux_ts_to_mp4: true,
+            ..Default::default()
+        };
+        for (kind, status) in [
+            (ResourceKind::Hls, "downloading"),
+            (ResourceKind::Live, "recording"),
+            (ResourceKind::Hls, "merging"),
+            (ResourceKind::Live, "checking"),
+        ] {
+            let existing = TaskSnapshot {
+                task_id: "active-hls".into(),
+                resource_kind: kind,
+                status: status.into(),
+                url: "https://cdn.example.test/hls/clip.m3u8".into(),
+                filename: "clip.m3u8".into(),
+                download_dir: settings.download_dir.clone(),
+                ..Default::default()
+            };
+            for filename in ["clip.ts", "clip.mp4", "other.ts"] {
+                let offer = ResourceOffer {
+                    handoff_id: format!("handoff-{filename}"),
+                    url: format!("https://cdn.example.test/files/{filename}"),
+                    filename: filename.into(),
+                    resource_kind: ResourceKind::File,
+                    ..Default::default()
+                };
+                let tasks = std::slice::from_ref(&existing);
+                let variants = HashMap::new();
+                assert_eq!(
+                    evaluate_quick_download(&offer, &settings, tasks, &variants).is_none(),
+                    filename != "other.ts",
+                    "{kind:?} {status}: {filename}"
+                );
+                assert_eq!(
+                    super::find_duplicate_match_with_remux(
+                        tasks,
+                        &variants,
+                        &offer,
+                        &settings.download_dir,
+                        filename,
+                        settings.hls_remux_ts_to_mp4,
+                    )
+                    .map(|found| found.kind),
+                    (filename != "other.ts").then_some(super::DuplicateMatchKind::SameTargetPath),
+                );
+            }
+        }
+    }
+
+    #[test]
     fn quick_download_auto_accept_gates_on_settings_legal_duplicates_and_valid_target() {
         use super::{evaluate_quick_download, QuickDownloadPlan};
         use std::collections::HashMap;
@@ -7084,9 +7235,127 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(
-            evaluate_quick_download(&offer, &settings, &[existing], &HashMap::new()),
+            evaluate_quick_download(
+                &offer,
+                &settings,
+                std::slice::from_ref(&existing),
+                &HashMap::new(),
+            ),
             None
         );
+        let dash = ResourceOffer {
+            filename: "archive.mp4".into(),
+            resource_kind: ResourceKind::Dash,
+            ..offer.clone()
+        };
+        let existing_file = TaskSnapshot {
+            download_dir: dir.clone(),
+            ..existing
+        };
+        assert!(evaluate_quick_download(
+            &dash,
+            &settings,
+            std::slice::from_ref(&existing_file),
+            &HashMap::new(),
+        )
+        .is_some());
+        for (filename, existing_name, existing_url, existing_kind) in [
+            (
+                "archive.mp4",
+                "archive.mp4",
+                offer.url.as_str(),
+                ResourceKind::File,
+            ),
+            (
+                "archive.mpd",
+                "archive.mp4",
+                offer.url.as_str(),
+                ResourceKind::File,
+            ),
+            ("A&B.mpd", "A_B.mp4", offer.url.as_str(), ResourceKind::File),
+            (
+                "clip.mpd",
+                "",
+                "https://cdn.example.test/clip.m3u8",
+                ResourceKind::Hls,
+            ),
+        ] {
+            let existing = TaskSnapshot {
+                filename: existing_name.into(),
+                url: existing_url.into(),
+                resource_kind: existing_kind,
+                output_path: dir.clone(),
+                ..existing_file.clone()
+            };
+            let dash_same_target = ResourceOffer {
+                filename: filename.into(),
+                ..dash.clone()
+            };
+            let tasks = std::slice::from_ref(&existing);
+            assert_eq!(
+                evaluate_quick_download(&dash_same_target, &settings, tasks, &HashMap::new()),
+                None
+            );
+            assert_eq!(
+                super::find_duplicate_match(
+                    tasks,
+                    &HashMap::new(),
+                    &dash_same_target,
+                    &dir,
+                    filename
+                )
+                .unwrap()
+                .kind,
+                super::DuplicateMatchKind::SameTargetPath
+            );
+        }
+
+        // With TS->MP4 remux disabled, HLS clip.m3u8 can publish clip.ts and must warn/fallback.
+        let existing_ts = TaskSnapshot {
+            filename: "clip.ts".into(),
+            url: "https://cdn.example.test/files/clip.ts".into(),
+            resource_kind: ResourceKind::File,
+            output_path: dir.clone(),
+            ..existing_file.clone()
+        };
+        let hls_offer = ResourceOffer {
+            handoff_id: "h-hls-ts".into(),
+            url: "https://cdn.example.test/hls/clip.m3u8".into(),
+            filename: "clip.m3u8".into(),
+            resource_kind: ResourceKind::Hls,
+            ..Default::default()
+        };
+        assert!(evaluate_quick_download(
+            &hls_offer,
+            &settings,
+            std::slice::from_ref(&existing_ts),
+            &HashMap::new(),
+        )
+        .is_some());
+        settings.hls_remux_ts_to_mp4 = false;
+        assert_eq!(
+            evaluate_quick_download(
+                &hls_offer,
+                &settings,
+                std::slice::from_ref(&existing_ts),
+                &HashMap::new(),
+            ),
+            None
+        );
+        assert_eq!(
+            super::find_duplicate_match_with_remux(
+                std::slice::from_ref(&existing_ts),
+                &HashMap::new(),
+                &hls_offer,
+                &dir,
+                "clip.m3u8",
+                false,
+            )
+            .unwrap()
+            .kind,
+            super::DuplicateMatchKind::SameTargetPath
+        );
+        settings.hls_remux_ts_to_mp4 = true;
 
         // Invalid filename falls back to ConfirmWindow.
         let bad_name = ResourceOffer {
@@ -7478,6 +7747,33 @@ mod tests {
         assert_eq!(found_path.kind, DuplicateMatchKind::SameTargetPath);
         let (path_notice, _) = format_duplicate_notice(found_path);
         assert_eq!(path_notice, "已有同一文件的任务：yt-dlp.exe（已暂停）");
+
+        let different_kind = TaskSnapshot {
+            resource_kind: ResourceKind::Torrent,
+            ..paused_github_task.clone()
+        };
+        let different_kind_tasks = std::slice::from_ref(&different_kind);
+        let same_url = ResourceOffer {
+            url: different_kind.url.clone(),
+            ..second_click.clone()
+        };
+        assert!(find_duplicate_match(
+            different_kind_tasks,
+            &HashMap::new(),
+            &same_url,
+            r"D:\OtherDir",
+            "yt-dlp.exe",
+        )
+        .is_none());
+        let found = find_duplicate_match(
+            different_kind_tasks,
+            &HashMap::new(),
+            &second_click,
+            "c:/users/admin/downloads/",
+            "yt-dlp.exe",
+        )
+        .expect("different resource kinds can still resolve to the same file");
+        assert_eq!(found.kind, DuplicateMatchKind::SameTargetPath);
 
         // 4. Renaming copy to "yt-dlp (2).exe" clears duplicate match cleanly.
         assert!(find_duplicate_match(

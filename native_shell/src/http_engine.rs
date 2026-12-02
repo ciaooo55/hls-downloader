@@ -4112,6 +4112,16 @@ pub(crate) fn http_origin(url: &str) -> Option<String> {
     ))
 }
 
+pub(crate) fn same_http_resource(first: &str, second: &str) -> bool {
+    let (Ok(first), Ok(second)) = (parse_http_url(first), parse_http_url(second)) else {
+        return false;
+    };
+    first.https == second.https
+        && first.host.eq_ignore_ascii_case(&second.host)
+        && first.port == second.port
+        && first.path == second.path
+}
+
 pub(crate) fn request_origin(url: &str) -> String {
     let Ok(parsed) = parse_http_url(url) else {
         return String::new();

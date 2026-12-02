@@ -9,7 +9,7 @@ use crate::{
     TaskSpec,
 };
 use base64::{engine::general_purpose::STANDARD, Engine};
-use hls_client::request_validation::reserved_dos_device_name;
+pub(crate) use hls_client::request_validation::safe_filename;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::collections::{HashMap, HashSet};
@@ -369,44 +369,6 @@ pub(crate) fn hydrate_replay_headers(
     Ok((spec, replay))
 }
 
-pub(crate) fn normalize_dual_track_mp4_filename(name: &str) -> String {
-    let trimmed = name.trim();
-    let ext = Path::new(trimmed)
-        .extension()
-        .and_then(|value| value.to_str())
-        .unwrap_or("")
-        .to_ascii_lowercase();
-    if ext == "mp4" {
-        return trimmed.to_string();
-    }
-    let base = if matches!(
-        ext.as_str(),
-        "m3u8" | "m3u" | "mpd" | "ts" | "m4s" | "webm" | "mkv" | "flv" | "mov" | "avi"
-    ) {
-        Path::new(trimmed)
-            .file_stem()
-            .and_then(|value| value.to_str())
-            .unwrap_or(trimmed)
-    } else {
-        trimmed
-    };
-    let suffix_units = ".mp4".encode_utf16().count();
-    let budget = 255usize.saturating_sub(suffix_units);
-    let mut used = 0usize;
-    let mut clamped = String::with_capacity(base.len() + 4);
-    for ch in base.chars() {
-        let width = ch.len_utf16();
-        if used + width > budget {
-            break;
-        }
-        used += width;
-        clamped.push(ch);
-    }
-    let stem = clamped.trim_end_matches([' ', '.']);
-    let stem = if stem.is_empty() { "download" } else { stem };
-    format!("{stem}.mp4")
-}
-
 pub(crate) fn provisional_task_name(spec: &TaskSpec) -> String {
     if spec.filename.trim().is_empty() && spec.url.starts_with("magnet:?") {
         return crate::torrent_engine::parse_magnet(&spec.url)
@@ -415,7 +377,7 @@ pub(crate) fn provisional_task_name(spec: &TaskSpec) -> String {
     }
     let name = safe_filename(&spec.filename, &spec.url);
     if spec.resource_kind == crate::ResourceKind::File && !spec.audio_url.trim().is_empty() {
-        normalize_dual_track_mp4_filename(&name)
+        hls_client::media_ext::normalize_mp4_filename(&name)
     } else {
         name
     }
@@ -426,77 +388,6 @@ pub(crate) fn validate_filename(filename: &str) -> Result<(), String> {
         return Err("文件名超过磁盘允许的长度（最多 255 个 UTF-16 单位），请缩短文件名".into());
     }
     Ok(())
-}
-
-pub(crate) fn safe_filename(filename: &str, url: &str) -> String {
-    let candidate = if filename.trim().is_empty() {
-        url.split(['?', '#'])
-            .next()
-            .unwrap_or(url)
-            .rsplit('/')
-            .find(|part| !part.is_empty())
-            .unwrap_or("download")
-    } else {
-        filename.trim()
-    };
-    let cleaned: String = candidate
-        .chars()
-        .map(|ch| {
-            if ch.is_control()
-                || matches!(
-                    ch,
-                    '<' | '>'
-                        | ':'
-                        | '"'
-                        | '/'
-                        | '\\'
-                        | '|'
-                        | '?'
-                        | '*'
-                        | '&'
-                        | '%'
-                        | '^'
-                        | ';'
-                        | '`'
-                        | '\u{7f}'
-                )
-            {
-                '_'
-            } else {
-                ch
-            }
-        })
-        .collect();
-    let cleaned = cleaned.trim_matches([' ', '.']).to_string();
-    let cleaned = if cleaned.is_empty() {
-        "download".into()
-    } else {
-        cleaned
-    };
-    let cleaned = if cleaned.encode_utf16().count() <= 255 && cleaned.chars().count() <= 200 {
-        cleaned
-    } else {
-        let (stem, extension) = cleaned
-            .rsplit_once('.')
-            .filter(|(stem, extension)| !stem.is_empty() && extension.encode_utf16().count() < 254)
-            .map(|(stem, extension)| (stem, format!(".{extension}")))
-            .unwrap_or((&cleaned, String::new()));
-        let mut units = extension.encode_utf16().count();
-        let stem: String = stem
-            .chars()
-            .take(200usize.saturating_sub(extension.chars().count()).max(1))
-            .take_while(|ch| {
-                units += ch.len_utf16();
-                units <= 255
-            })
-            .collect();
-        format!("{stem}{extension}")
-    };
-    if reserved_dos_device_name(&cleaned) {
-        safe_filename(&format!("_{cleaned}"), "")
-    } else {
-        cleaned
-    }
 }
 
 struct ScopedSetEntry {
@@ -1975,13 +1866,6 @@ impl CoreCoordinator {
                     }
                     imported.allow_duplicate = spec.allow_duplicate;
                     imported.start_paused = spec.start_paused;
-                    imported.url = imported
-                        .url
-                        .trim_matches(|ch: char| ch.is_whitespace() || ch == '\u{feff}')
-                        .to_string();
-                    if imported.resource_kind == crate::ResourceKind::File {
-                        imported.resource_kind = crate::classify_url(&imported.url);
-                    }
                     if !crate::net_policy::url_allowed(&imported.url, &settings.allowed_hosts) {
                         return Err("地址不在允许的域名白名单中".into());
                     }
@@ -2092,16 +1976,23 @@ impl CoreCoordinator {
         auto: bool,
         dirs: &crate::category::CategoryDirs,
     ) -> Result<Vec<TaskSpec>, String> {
-        if let Some(urls) = crate::link_file::expand_source(&spec.url)? {
+        if let Some(links) = crate::link_file::expand_source(&spec.url)? {
             let mut specs = Vec::new();
-            for url in urls {
+            for url in links.urls {
                 if reject_task_url(&url).is_err() {
                     continue;
                 }
                 if crate::looks_like_metalink(&url) {
                     specs.extend(specs_from_metalink(&url, &spec, auto, dirs)?);
                 } else {
-                    specs.push(spec_from_url(&spec, &url, &spec.filename, auto, dirs));
+                    specs.push(spec_from_url(
+                        &spec,
+                        &url,
+                        &spec.filename,
+                        auto,
+                        dirs,
+                        links.kind,
+                    ));
                 }
             }
             if specs.is_empty() {
@@ -2141,7 +2032,7 @@ impl CoreCoordinator {
             return Ok(links
                 .into_iter()
                 .filter(|link| reject_task_url(&link.url).is_ok())
-                .map(|link| spec_from_url(&spec, &link.url, &link.filename, auto, dirs))
+                .map(|link| spec_from_url(&spec, &link.url, &link.filename, auto, dirs, None))
                 .collect());
         }
         if crate::looks_like_metalink(&spec.url) {
@@ -2174,6 +2065,7 @@ impl CoreCoordinator {
             &spec.filename,
             auto,
             dirs,
+            None,
         )])
     }
 
@@ -3106,7 +2998,8 @@ impl CoreCoordinator {
                 if spec.resource_kind == crate::ResourceKind::File {
                     spec.expected_size = None;
                     if !spec.filename.trim().is_empty() {
-                        spec.filename = normalize_dual_track_mp4_filename(&spec.filename);
+                        spec.filename =
+                            hls_client::media_ext::normalize_mp4_filename(&spec.filename);
                     }
                 }
             }
@@ -3228,6 +3121,7 @@ impl CoreCoordinator {
             || normalized_torrent_selection(incoming) == normalized_torrent_selection(stored);
         safe(incoming)
             && safe(stored)
+            && incoming.resource_kind == stored.resource_kind
             && method(incoming) == method(stored)
             && normalized_headers(incoming) == normalized_headers(stored)
             && incoming.preferred_variant_id == stored.preferred_variant_id
@@ -6874,7 +6768,7 @@ fn specs_from_metalink(
     Ok(crate::parse_metalink(text)?
         .into_iter()
         .map(|file| {
-            let mut spec = spec_from_url(template, &file.url, &file.name, auto, dirs);
+            let mut spec = spec_from_url(template, &file.url, &file.name, auto, dirs, None);
             spec.mirrors = file.mirrors;
             spec.checksum = (!file.checksum.is_empty()).then_some(file.checksum);
             spec.expected_size = (file.size > 0).then_some(file.size);
@@ -6889,12 +6783,15 @@ fn spec_from_url(
     filename: &str,
     auto: bool,
     dirs: &crate::category::CategoryDirs,
+    known_kind: Option<crate::ResourceKind>,
 ) -> TaskSpec {
     let mut spec = template.clone();
     let changed_url = url != template.url;
     spec.url = url.to_string();
     // 已识别的同一资源保留媒体类型；导入/采集出来的新 URL 才重新分类。
-    if changed_url || spec.resource_kind == crate::ResourceKind::File {
+    if let Some(kind) = known_kind {
+        spec.resource_kind = kind;
+    } else if changed_url || spec.resource_kind == crate::ResourceKind::File {
         spec.resource_kind = crate::classify_url(url);
     }
     if changed_url {

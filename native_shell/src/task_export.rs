@@ -59,8 +59,8 @@ struct ExportTask {
     source_page_url: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     torrent_selection: Vec<TorrentFileSelection>,
-    #[serde(default = "default_resource_kind")]
-    resource_kind: ResourceKind,
+    #[serde(default, deserialize_with = "deserialize_resource_kind")]
+    resource_kind: Option<ResourceKind>,
     #[serde(default)]
     status: String,
     #[serde(default)]
@@ -87,8 +87,10 @@ struct ExportTask {
     queue_id: String,
 }
 
-fn default_resource_kind() -> ResourceKind {
-    ResourceKind::File
+fn deserialize_resource_kind<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<ResourceKind>, D::Error> {
+    ResourceKind::deserialize(deserializer).map(Some)
 }
 
 fn default_request_method() -> String {
@@ -105,7 +107,7 @@ impl From<&TaskSnapshot> for ExportTask {
             audio_url: String::new(),
             source_page_url: String::new(),
             torrent_selection: Vec::new(),
-            resource_kind: task.resource_kind,
+            resource_kind: Some(task.resource_kind),
             status: task.status.clone(),
             downloaded_bytes: task.downloaded_bytes,
             total_bytes: task.total_bytes,
@@ -180,10 +182,11 @@ pub fn import_tasks(text: &str) -> Result<Vec<TaskSpec>, String> {
                         .into(),
                 );
             }
-            let url = task.url.trim().to_string();
-            if !crate::http_engine::remote_resource_url_allowed(&url) {
+            let url = task.url.trim();
+            if !crate::http_engine::remote_resource_url_allowed(url) {
                 return Err("任务 JSON 包含不受支持的链接".to_string());
             }
+            let url = url.trim_matches(|ch: char| ch.is_whitespace() || ch == '\u{feff}');
             let audio_url = task.audio_url.trim().to_string();
             if !audio_url.is_empty() && !crate::http_engine::http_fetch_url_allowed(&audio_url) {
                 return Err("任务 JSON 包含不受支持的音轨链接".to_string());
@@ -196,12 +199,15 @@ pub fn import_tasks(text: &str) -> Result<Vec<TaskSpec>, String> {
             {
                 return Err("任务 JSON 包含无效或过多的镜像".to_string());
             }
+            let resource_kind = task
+                .resource_kind
+                .unwrap_or_else(|| crate::classify_url(url));
             Ok(TaskSpec {
-                url,
+                url: url.to_string(),
                 audio_url,
                 source_page_url: crate::motw::redact_url(&task.source_page_url),
                 torrent_selection: task.torrent_selection,
-                resource_kind: task.resource_kind,
+                resource_kind,
                 title: task.title,
                 filename: task.filename,
                 download_dir: task.download_dir,
@@ -589,6 +595,10 @@ mod tests {
         assert!(import_tasks(r#"{"schema":"other","tasks":[{}]}"#).is_err());
         assert!(import_tasks(
             r#"{"schema":"hls-downloader.tasks.v1","tasks":[{"url":"file:///secret"}]}"#
+        )
+        .is_err());
+        assert!(import_tasks(
+            r#"{"schema":"hls-downloader.tasks.v1","tasks":[{"url":"https://cdn.test/video.mpd","resource_kind":null}]}"#
         )
         .is_err());
         for bad_audio in ["file:///secret.m4a", "ftp://cdn.test/audio.m4a"] {

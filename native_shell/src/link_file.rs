@@ -1,5 +1,6 @@
 //! Local .url / .magnet / playlist / HTML import for the v7 Rust Core.
 
+use crate::ResourceKind;
 use std::collections::BTreeSet;
 use std::fs;
 use std::io::Read;
@@ -13,13 +14,19 @@ pub(crate) const MAX_TEXT_URLS: usize = 1_000;
 const UNSUPPORTED_MEDIA_IMPORT: &str =
     "无法将此本地媒体文件导入为下载任务，请拖入链接文件、种子（.torrent）或下载清单";
 
-/// If `source` is a local file (or `file://` URL), expand it into download URLs.
+#[derive(Debug)]
+pub(crate) struct ImportedLinks {
+    pub urls: Vec<String>,
+    pub kind: Option<ResourceKind>,
+}
+
+/// If `source` is a local file (or `file://` URL), expand it into download links.
 /// Remote http(s)/ftp/sftp/magnet strings return `Ok(None)` so the caller keeps them as-is.
-pub fn expand_source(source: &str) -> Result<Option<Vec<String>>, String> {
+pub(crate) fn expand_source(source: &str) -> Result<Option<ImportedLinks>, String> {
     let Some(path) = local_source_path(source) else {
         return Ok(None);
     };
-    Ok(Some(urls_from_path(&path)?))
+    Ok(Some(links_from_path(&path)?))
 }
 
 pub(crate) fn local_source_path(source: &str) -> Option<PathBuf> {
@@ -44,7 +51,7 @@ pub(crate) fn local_source_path(source: &str) -> Option<PathBuf> {
     Some(path)
 }
 
-pub fn urls_from_path(path: &Path) -> Result<Vec<String>, String> {
+fn links_from_path(path: &Path) -> Result<ImportedLinks, String> {
     let meta = fs::metadata(path).map_err(|error| error.to_string())?;
     let ext = path
         .extension()
@@ -55,7 +62,10 @@ pub fn urls_from_path(path: &Path) -> Result<Vec<String>, String> {
         if meta.len() == 0 || meta.len() > MAX_TORRENT_FILE_BYTES {
             return Err("torrent file is empty or too large".into());
         }
-        return Ok(vec![path.to_string_lossy().into_owned()]);
+        return Ok(ImportedLinks {
+            urls: vec![path.to_string_lossy().into_owned()],
+            kind: None,
+        });
     }
     if meta.len() == 0 {
         return Err("link file is empty or too large".into());
@@ -80,15 +90,20 @@ pub fn urls_from_path(path: &Path) -> Result<Vec<String>, String> {
         return Err("link file is empty or too large".into());
     }
     let text = decode_link_bytes(&data);
-    if ext == "meta4" || ext == "metalink" {
-        return Ok(vec![text]);
+    if ext == "mpd" {
+        return extract_mpd_links(&text);
     }
-    match extract_download_urls(&text, &ext) {
-        Err(_) if has_media_extension(&ext) && has_binary_link_bytes(&data) => {
-            Err(UNSUPPORTED_MEDIA_IMPORT.into())
+    let urls = if ext == "meta4" || ext == "metalink" {
+        vec![text]
+    } else {
+        match extract_download_urls(&text, &ext) {
+            Err(_) if has_media_extension(&ext) && has_binary_link_bytes(&data) => {
+                return Err(UNSUPPORTED_MEDIA_IMPORT.into());
+            }
+            result => result?,
         }
-        result => result,
-    }
+    };
+    Ok(ImportedLinks { urls, kind: None })
 }
 
 fn has_media_container_header(data: &[u8]) -> bool {
@@ -230,9 +245,6 @@ pub fn extract_download_urls(text: &str, suffix: &str) -> Result<Vec<String>, St
     if ext == "m3u" || ext == "m3u8" {
         return extract_playlist_urls(body);
     }
-    if ext == "mpd" {
-        return extract_mpd_urls(body);
-    }
     if ext == "html" || ext == "htm" {
         return extract_html_urls(body);
     }
@@ -336,7 +348,7 @@ fn extract_playlist_urls(text: &str) -> Result<Vec<String>, String> {
     Ok(if files.is_empty() { urls } else { files })
 }
 
-fn extract_mpd_urls(text: &str) -> Result<Vec<String>, String> {
+fn extract_mpd_links(text: &str) -> Result<ImportedLinks, String> {
     let document = crate::media::parse_mpd_document(text)
         .map_err(|error| format!("DASH 清单解析失败: {error}"))?;
     let root = document.root_element();
@@ -349,25 +361,39 @@ fn extract_mpd_urls(text: &str) -> Result<Vec<String>, String> {
         })
         .filter_map(|node| normalize_download_url(node.text()?).ok())
         .filter(|url| crate::http_engine::http_fetch_url_allowed(url))
+        .filter(|url| crate::net_policy::parse_url_authority(url).is_some())
         .filter(|url| seen.insert(url.clone()))
         .take(MAX_LINK_URLS)
         .collect();
     if !locations.is_empty() {
-        return Ok(locations);
+        return Ok(ImportedLinks {
+            urls: locations,
+            kind: Some(ResourceKind::Dash),
+        });
     }
     let mut files = Vec::new();
-    collect_mpd_files(root, "", false, &mut seen, &mut files);
+    collect_mpd_files(root, "", MpdAddressing::Direct, &mut seen, &mut files);
     if files.is_empty() {
         Err("DASH 清单里没有可单独下载的远程地址".into())
     } else {
-        Ok(files)
+        Ok(ImportedLinks {
+            urls: files,
+            kind: None,
+        })
     }
 }
 
-fn collect_mpd_files(
-    scope: roxmltree::Node<'_, '_>,
+#[derive(Clone, Copy)]
+enum MpdAddressing<'a> {
+    Direct,
+    Segmented,
+    SegmentBase(Option<&'a str>),
+}
+
+fn collect_mpd_files<'a>(
+    scope: roxmltree::Node<'a, '_>,
     parent_url: &str,
-    segmented: bool,
+    addressing: MpdAddressing<'a>,
     seen: &mut BTreeSet<String>,
     files: &mut Vec<String>,
 ) {
@@ -377,26 +403,54 @@ fn collect_mpd_files(
             .filter(|n| n.is_element() && n.tag_name().namespace() == scope.tag_name().namespace())
     };
     let resolved = children()
-        .find(|n| n.has_tag_name("BaseURL"))
-        .and_then(|n| n.text())
-        .map(|value| crate::media::resolve_http_uri(parent_url, value))
-        .filter(|value| !value.is_empty());
+        .filter(|n| n.has_tag_name("BaseURL"))
+        .find_map(|node| {
+            let url = crate::media::resolve_http_uri(parent_url, node.text()?);
+            let url = normalize_download_url(&url).ok()?;
+            crate::net_policy::parse_url_authority(&url)?;
+            Some(url)
+        });
     let url = resolved.as_deref().unwrap_or(parent_url);
-    let segmented = children()
-        .find_map(|n| match n.tag_name().name() {
-            "SegmentTemplate" | "SegmentList" => Some(true),
-            "SegmentBase" => Some(false),
+    let addressing = children()
+        .find_map(|node| match node.tag_name().name() {
+            "SegmentTemplate" | "SegmentList" => Some(MpdAddressing::Segmented),
+            "SegmentBase" => {
+                let inherited = match addressing {
+                    MpdAddressing::SegmentBase(source) => source,
+                    _ => None,
+                };
+                let source = node
+                    .children()
+                    .find(|child| {
+                        child.has_tag_name("Initialization")
+                            && child.tag_name().namespace() == node.tag_name().namespace()
+                    })
+                    .map(|init| init.attribute("sourceURL").unwrap_or_default())
+                    .or(inherited);
+                Some(MpdAddressing::SegmentBase(source))
+            }
             _ => None,
         })
-        .unwrap_or(segmented);
+        .unwrap_or(addressing);
     if scope.has_tag_name("Representation") {
+        let standalone = match addressing {
+            MpdAddressing::Direct | MpdAddressing::SegmentBase(None) => true,
+            MpdAddressing::SegmentBase(Some(source)) => {
+                source.is_empty()
+                    || crate::http_engine::same_http_resource(
+                        url,
+                        &crate::media::resolve_http_uri(url, source),
+                    )
+            }
+            MpdAddressing::Segmented => false,
+        };
         let has_file_path = url
             .split(['?', '#'])
             .next()
             .and_then(|base| base.split_once("://"))
             .and_then(|(_, rest)| rest.split_once('/'))
             .is_some_and(|(_, path)| !path.is_empty() && !path.ends_with('/'));
-        if has_file_path && !segmented && !is_segment_url(url) {
+        if standalone && has_file_path && !is_segment_url(url) {
             if let Ok(file) = normalize_download_url(url) {
                 if seen.insert(file.clone()) {
                     files.push(file);
@@ -414,7 +468,7 @@ fn collect_mpd_files(
         if files.len() >= MAX_LINK_URLS {
             break;
         }
-        collect_mpd_files(child, url, segmented, seen, files);
+        collect_mpd_files(child, url, addressing, seen, files);
     }
 }
 
@@ -566,22 +620,56 @@ mod tests {
     #[test]
     fn mpd_import_uses_media_addresses_and_decodes_xml_entities() {
         let xml = r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
-          <BaseURL>https://cdn.test/files/</BaseURL><Period><BaseURL>   </BaseURL><AdaptationSet>
+          <Location>https://cdn.test:invalid/manifest</Location>
+          <BaseURL>local/</BaseURL><BaseURL>https://cdn.test:invalid/files/</BaseURL>
+          <BaseURL>https://cdn.test/files/</BaseURL>
+          <Period><BaseURL>   </BaseURL><AdaptationSet>
           <Representation><BaseURL>movie.mp4?a=1&amp;b=2</BaseURL></Representation>
           <Representation><SegmentTemplate media="https://cdn.test/$Number$.m4s"/></Representation>
           </AdaptationSet><Representation><BaseURL>https://edge.test</BaseURL></Representation>
           <Representation><BaseURL>trailer.mp4</BaseURL></Representation></Period></MPD>"#;
         assert_eq!(
-            extract_download_urls(xml, "mpd").unwrap(),
+            extract_mpd_links(xml).unwrap().urls,
             [
                 "https://cdn.test/files/movie.mp4?a=1&b=2",
                 "https://cdn.test/files/trailer.mp4"
             ]
         );
         let protected = xml.replace("<Period>", r#"<Period><ContentProtection value="cenc"/>"#);
-        assert!(extract_download_urls(&protected, "mpd")
-            .unwrap_err()
-            .contains("DRM"));
+        assert!(extract_mpd_links(&protected).unwrap_err().contains("DRM"));
+    }
+
+    #[test]
+    fn mpd_import_skips_segment_base_with_separate_initialization() {
+        let xml = r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011"><Period>
+          <BaseURL>https://cdn.test/v/</BaseURL>
+          <SegmentBase><Initialization sourceURL="head.mp4" range="0-49"/></SegmentBase>
+          <AdaptationSet>
+            <Representation><BaseURL>body.mp4</BaseURL><SegmentBase/></Representation>
+            <Representation><BaseURL>ranged.mp4</BaseURL>
+              <SegmentBase><Initialization range="0-99"/></SegmentBase>
+            </Representation>
+            <Representation><BaseURL>same.mp4?sig=1</BaseURL>
+              <SegmentBase><Initialization sourceURL="https://CDN.test:443/v/same.mp4" range="0-99"/></SegmentBase>
+            </Representation>
+            <Representation><BaseURL>case.mp4?part=1</BaseURL>
+              <SegmentBase><Initialization sourceURL="Case.mp4?part=1"/></SegmentBase>
+            </Representation>
+            <Representation><BaseURL>query.mp4?part=1</BaseURL>
+              <SegmentBase><Initialization sourceURL="query.mp4?part=2"/></SegmentBase>
+            </Representation>
+          </AdaptationSet>
+          <Representation><BaseURL>local.mp4</BaseURL>
+            <SegmentBase><Initialization sourceURL="local-head.mp4"/></SegmentBase>
+          </Representation>
+        </Period></MPD>"#;
+        assert_eq!(
+            extract_mpd_links(xml).unwrap().urls,
+            [
+                "https://cdn.test/v/ranged.mp4",
+                "https://cdn.test/v/same.mp4?sig=1"
+            ]
+        );
     }
 
     #[test]
@@ -670,7 +758,7 @@ mod tests {
 
     #[test]
     fn remote_http_is_not_a_local_source() {
-        assert_eq!(expand_source("https://cdn.test/a.bin").unwrap(), None);
+        assert!(expand_source("https://cdn.test/a.bin").unwrap().is_none());
     }
 
     #[test]
@@ -679,8 +767,8 @@ mod tests {
         let _ = fs::create_dir_all(&dir);
         let path = dir.join("clip.url");
         fs::write(&path, "[InternetShortcut]\nURL=https://cdn.test/clip.mp4\n").unwrap();
-        let urls = expand_source(&path.to_string_lossy()).unwrap().unwrap();
-        assert_eq!(urls, vec!["https://cdn.test/clip.mp4".to_string()]);
+        let links = expand_source(&path.to_string_lossy()).unwrap().unwrap();
+        assert_eq!(links.urls, ["https://cdn.test/clip.mp4"]);
         let _ = fs::remove_dir_all(dir);
     }
 
@@ -731,7 +819,10 @@ mod tests {
             let path = dir.join(format!("links.{extension}"));
             fs::write(&path, &text).unwrap();
             assert_eq!(
-                expand_source(&path.to_string_lossy()).unwrap().unwrap(),
+                expand_source(&path.to_string_lossy())
+                    .unwrap()
+                    .unwrap()
+                    .urls,
                 vec![url]
             );
             fs::write(&path, &large_text).unwrap();
