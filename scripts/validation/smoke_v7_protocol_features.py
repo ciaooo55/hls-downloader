@@ -268,7 +268,9 @@ def run(args):
                     assert output.stat().st_size == len(payload) and hashlib.sha256(output.read_bytes()).hexdigest() == expected
 
                 def resumed(url, kind, offsets):
-                    task = create(url, resource_kind=kind)
+                    # Keep the limit through completion so the old worker cannot drain
+                    # the transfer between the pause response and worker shutdown.
+                    task = create(url, resource_kind=kind, speed_limit_kib=256)
                     action(task, "start")
                     wait_task(ipc, task["task_id"], lambda t: t["downloaded_bytes"] >= 262144 or t["status"] == "failed", 4)
                     action(task, "pause")
@@ -568,7 +570,7 @@ def run(args):
                         import ipaddress
                         from pyftpdlib.handlers import TLS_FTPHandler
 
-                        ftps_payload = (bytes(range(256))*313)[:80000]
+                        ftps_payload = payload[:2*1024*1024]
                         ftps_file = root/"ftps-payload.bin"
                         ftps_file.write_bytes(ftps_payload)
                         segmented_payload = (bytes(range(251))*20906)[:5*1024*1024+4321]
@@ -598,7 +600,7 @@ def run(args):
 
                         def run_certutil(arguments):
                             process = subprocess.Popen(["certutil.exe", *arguments], stdout=subprocess.PIPE,
-                                stderr=subprocess.PIPE, text=True,
+                                stderr=subprocess.PIPE, text=True, errors="replace",
                                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
                             try:
                                 stdout, stderr = process.communicate(timeout=30)
@@ -653,7 +655,7 @@ def run(args):
                             expected = hashlib.sha256(ftps_payload).hexdigest()
                             for mode, port in (("explicit", explicit_port), ("implicit", implicit_port)):
                                 task = create(f"ftps://qa:test-password@localhost:{port}/ftps-payload.bin",
-                                              resource_kind="ftp", speed_limit_kib=16)
+                                              resource_kind="ftp", speed_limit_kib=256)
                                 action(task, "start")
                                 started = wait_task(ipc, task["task_id"],
                                     lambda t: t["downloaded_bytes"] > 0 or t["status"] == "failed", 10)
@@ -663,14 +665,16 @@ def run(args):
                                     lambda t: t["status"] == "paused" and t["active_workers"] == 0, 11)
                                 checkpoint = paused["downloaded_bytes"]
                                 assert 0 < checkpoint < len(ftps_payload), paused
-                                action(task, "speed:0")
                                 boundary = len(commands)
                                 action(task, "resume")
                                 done = terminal(task)
                                 assert done["status"] == "completed", done
                                 assert Path(done["output_path"]).read_bytes() == ftps_payload
-                                assert any(cmd == "REST" and int(arg) > 0 for cmd, arg in commands[boundary:]), commands[boundary:]
-                                checkpoints.append({"mode": mode, "paused_bytes": checkpoint})
+                                offsets = [int(arg) for cmd, arg in commands[boundary:] if cmd == "REST"]
+                                assert len(offsets) == 1 and checkpoint <= offsets[0] < len(ftps_payload), (
+                                    mode, checkpoint, commands[boundary:])
+                                checkpoints.append({"mode": mode, "paused_bytes": checkpoint,
+                                    "resume_offset": offsets[0]})
                                 boundary = len(transfers)
                                 task = create(f"ftps://qa:test-password@localhost:{port}/ftps-segmented.bin",
                                               resource_kind="ftp", concurrency=4, speed_limit_kib=512)
@@ -682,10 +686,17 @@ def run(args):
                                 connection_count = len(set(transfers[boundary:]))
                                 assert connection_count >= 2, transfers[boundary:]
                                 action(task, "pause")
-                                paused = wait_task(ipc, task["task_id"],
-                                    lambda t: t["status"] == "paused" and t["active_workers"] == 0, 15)
-                                assert 0 < paused["downloaded_bytes"] < len(segmented_payload), paused
-                                action(task, "speed:0")
+                                ranges_file = root/"downloads"/".hls-tasks"/task["task_id"]/"payload.ftp-ranges.json"
+
+                                def checkpointed(current):
+                                    if current["status"] != "paused" or current["active_workers"] or not ranges_file.is_file():
+                                        return False
+                                    ranges = json.loads(ranges_file.read_text(encoding="utf-8"))["done"]
+                                    return 0 < current["downloaded_bytes"] <= sum(end-start+1 for start, end in ranges)
+
+                                paused = wait_task(ipc, task["task_id"], checkpointed, 15)
+                                assert paused["downloaded_bytes"] < len(segmented_payload), paused
+                                saved = json.loads(ranges_file.read_text(encoding="utf-8"))["done"]
                                 boundary = len(commands)
                                 action(task, "resume")
                                 done = wait_task(ipc, task["task_id"],
@@ -693,8 +704,11 @@ def run(args):
                                 assert done["status"] == "completed", done
                                 actual = Path(done["output_path"]).read_bytes()
                                 assert actual == segmented_payload
-                                assert any(cmd == "REST" and int(arg) > 0 for cmd, arg in commands[boundary:]), commands[boundary:]
+                                offsets = [int(arg) for cmd, arg in commands[boundary:] if cmd == "REST"]
+                                assert offsets and all(not (start <= offset <= end)
+                                    for offset in offsets for start, end in saved), (offsets, saved)
                                 checkpoints.append({"mode": mode, "connections": connection_count,
+                                    "saved_ranges": saved, "resume_offsets": offsets,
                                     "paused_bytes": paused["downloaded_bytes"], "bytes": len(actual),
                                     "sha256": hashlib.sha256(actual).hexdigest()})
                             return {"modes": ["explicit", "implicit"], "bytes": len(ftps_payload),

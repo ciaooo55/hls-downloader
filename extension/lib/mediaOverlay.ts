@@ -28,6 +28,11 @@ export function* mediaOverlayAncestors(element: HTMLElement): Generator<HTMLElem
   }
 }
 
+function hasContainment(style: CSSStyleDeclaration): boolean {
+  return style.contain !== 'none' || style.contentVisibility === 'auto'
+    || /\b(?:inline-size|size)\b/.test(style.containerType)
+}
+
 /** Axis-aligned visible player bounds, including scroll containers and shadow hosts. */
 export function visibleMediaRect(element: HTMLElement, viewport: OverlayViewport): OverlayRect | null {
   const view = element.ownerDocument.defaultView
@@ -44,6 +49,15 @@ export function visibleMediaRect(element: HTMLElement, viewport: OverlayViewport
       const clipsX = /^(hidden|clip|scroll|auto)$/.test(style.overflowX)
       const clipsY = /^(hidden|clip|scroll|auto)$/.test(style.overflowY)
       if (clipsX || clipsY) {
+        const doc = element.ownerDocument
+        // Root overflow clips to the viewport above. HTML body overflow can
+        // propagate there even when the body's own layout box is empty.
+        if (node === doc.documentElement) continue
+        if (node === doc.body && node.localName === 'body' && node.parentElement === doc.documentElement
+          && doc.documentElement.localName === 'html' && !hasContainment(style)) {
+          const rootStyle = view.getComputedStyle(doc.documentElement)
+          if (rootStyle.overflowX === 'visible' && rootStyle.overflowY === 'visible' && !hasContainment(rootStyle)) continue
+        }
         const bounds = node.getBoundingClientRect()
         const scaleX = bounds.width / (node.offsetWidth || bounds.width || 1)
         const scaleY = bounds.height / (node.offsetHeight || bounds.height || 1)
@@ -311,16 +325,7 @@ export function overlayActionFallback(action: OverlayAction): string {
   return '下载'
 }
 
-/** Only show an actionable control after matching the player's actual source. */
-export function shouldShowMediaOverlay(input: {
-  hasPlayback: boolean
-  hasActiveVideo: boolean
-  resourceCount: number
-}): boolean {
-  return input.hasPlayback && input.hasActiveVideo && input.resourceCount > 0
-}
-
-export function mediaOverlayMode(input: Parameters<typeof shouldShowMediaOverlay>[0], player: {
+export function mediaOverlayMode(resourceCount: number, player: {
   pageUrl: string
   sourceUrl: string
   isMainPlayer: boolean
@@ -328,8 +333,8 @@ export function mediaOverlayMode(input: Parameters<typeof shouldShowMediaOverlay
   isAd: boolean
   isProtected: boolean
 }): 'download' | 'unavailable' | 'hidden' {
-  if (shouldShowMediaOverlay(input)) return 'download'
-  if (!input.hasPlayback || !input.hasActiveVideo || !player.isPlaying || !player.isMainPlayer
+  if (resourceCount > 0) return 'download'
+  if (!player.isPlaying || !player.isMainPlayer
     || player.isAd || player.isProtected || !youtubePageVideoId(player.pageUrl)) return 'hidden'
   const page = new URL(player.pageUrl)
   return (page.pathname === '/watch' || page.pathname.startsWith('/embed/'))

@@ -519,8 +519,8 @@ pub fn validate_torrent_selection(
         }
         return Ok(every);
     }
-    let mut selected = Vec::with_capacity(selections.len());
     let mut seen = BTreeSet::new();
+    let mut chosen = BTreeSet::new();
     for item in selections {
         if !seen.insert(item.index) {
             return Err("种子文件重复选择".into());
@@ -535,16 +535,24 @@ pub fn validate_torrent_selection(
         if !torrent_path_is_safe(&item.path) {
             return Err(format!("种子文件路径无效: {}", item.path));
         }
-        selected.push(TorrentFileSelection {
-            index: file.index,
-            path: file.path.clone(),
-            selected: item.selected,
-        });
+        if item.selected {
+            chosen.insert(file.index);
+        }
     }
-    if !selected.iter().any(|item| item.selected) {
+    if chosen.is_empty() {
         return Err("至少选择一个种子文件".into());
     }
-    Ok(selected)
+    let mut normalized: Vec<_> = meta
+        .files
+        .iter()
+        .map(|file| TorrentFileSelection {
+            index: file.index,
+            path: file.path.clone(),
+            selected: chosen.contains(&file.index),
+        })
+        .collect();
+    normalized.sort_by_key(|item| item.index);
+    Ok(normalized)
 }
 
 pub(crate) fn publish_torrent_directory(
@@ -554,6 +562,7 @@ pub(crate) fn publish_torrent_directory(
     meta: &TorrentMeta,
     selections: &[TorrentFileSelection],
     skip_existing: bool,
+    before_publish: impl FnOnce(&[PathBuf], u64) -> Result<(), String>,
 ) -> Result<(PathBuf, u64), String> {
     use std::io::{Seek, SeekFrom};
     static PUBLISH_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -572,6 +581,7 @@ pub(crate) fn publish_torrent_directory(
     fs::create_dir(&stage).map_err(|error| error.to_string())?;
     let result = (|| {
         let mut total = 0u64;
+        let mut staged_files = Vec::new();
         for selection in checked.iter().filter(|item| item.selected) {
             if !control.as_os_str().is_empty() {
                 check_torrent_control(control)?;
@@ -619,9 +629,13 @@ pub(crate) fn publish_torrent_directory(
                 return Err(format!("种子临时数据不完整: {}", file.path));
             }
             output.sync_all().map_err(|error| error.to_string())?;
+            drop(output);
+            staged_files.push(target);
             total += copied;
         }
 
+        // Check the actual selected files before publishing or holding the publication lock.
+        before_publish(&staged_files, total)?;
         // Publish the directory as a unit. Never merge into an existing tree:
         // it can contain unrelated user data or links outside the download root.
         let _guard = PUBLISH_LOCK
@@ -3119,10 +3133,16 @@ mod tests {
                 },
             ],
         };
-        assert!(
-            publish_torrent_directory(&payload, &destination, Path::new(""), &meta, &[], true)
-                .is_err()
-        );
+        assert!(publish_torrent_directory(
+            &payload,
+            &destination,
+            Path::new(""),
+            &meta,
+            &[],
+            true,
+            |_, _| Ok(())
+        )
+        .is_err());
         assert_eq!(fs::read(destination.join("one.bin")).unwrap(), b"old-one");
         assert_eq!(fs::read(destination.join("two.bin")).unwrap(), b"old-two");
         #[cfg(windows)]
@@ -3153,7 +3173,8 @@ mod tests {
                 Path::new(""),
                 &linked,
                 &[],
-                true
+                true,
+                |_, _| Ok(())
             )
             .is_err());
             assert_eq!(fs::read(outside.join("out.bin")).unwrap(), b"old-outside");
@@ -3368,6 +3389,50 @@ mod tests {
             }]
         )
         .is_err());
+
+        let expected_second = vec![
+            TorrentFileSelection {
+                index: 0,
+                path: "one.bin".into(),
+                selected: false,
+            },
+            TorrentFileSelection {
+                index: 1,
+                path: "dir/two.bin".into(),
+                selected: true,
+            },
+        ];
+        assert_eq!(
+            validate_torrent_selection(
+                &meta,
+                &[
+                    TorrentFileSelection {
+                        index: 1,
+                        path: "dir/two.bin".into(),
+                        selected: true,
+                    },
+                    TorrentFileSelection {
+                        index: 0,
+                        path: "one.bin".into(),
+                        selected: false,
+                    },
+                ],
+            )
+            .unwrap(),
+            expected_second
+        );
+        assert_eq!(
+            validate_torrent_selection(
+                &meta,
+                &[TorrentFileSelection {
+                    index: 1,
+                    path: "dir/two.bin".into(),
+                    selected: true,
+                }],
+            )
+            .unwrap(),
+            expected_second
+        );
     }
 
     #[test]
@@ -3470,6 +3535,7 @@ mod tests {
                 selected: true,
             }],
             true,
+            |_, _| Ok(()),
         )
         .unwrap();
         assert_eq!(total, 2);
@@ -4093,9 +4159,16 @@ mod tests {
                 selected: true,
             },
         ];
-        let (_, written) =
-            publish_torrent_directory(&output, &destination, Path::new(""), &meta, &selected, true)
-                .unwrap();
+        let (_, written) = publish_torrent_directory(
+            &output,
+            &destination,
+            Path::new(""),
+            &meta,
+            &selected,
+            true,
+            |_, _| Ok(()),
+        )
+        .unwrap();
         assert_eq!(written, meta.files[0].size + meta.files[2].size);
         assert_eq!(
             fs::read(destination.join("keep/alpha.bin")).unwrap(),

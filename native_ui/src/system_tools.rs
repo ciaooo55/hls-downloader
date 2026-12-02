@@ -141,6 +141,15 @@ impl SystemTools {
         }
     }
 
+    /// Unrelated Core errors and toasts reach every controller; only a visible system
+    /// window shows them in its footer so a later open does not surface a stale message.
+    fn window_visible(&self) -> bool {
+        self.window
+            .borrow()
+            .as_ref()
+            .is_some_and(|w| w.window().is_visible())
+    }
+
     pub fn keeps_ui_alive(&self) -> bool {
         self.window
             .borrow()
@@ -739,6 +748,9 @@ impl SystemTools {
             )),
             CoreEvent::Error { code, message } => {
                 self.notify(message.clone());
+                if !code.starts_with("update") && !self.window_visible() {
+                    return;
+                }
                 if code.starts_with("update") && is_signature_verification_error(message) {
                     self.set_busy(false);
                     self.apply_signature_failure_guidance(message, None);
@@ -752,7 +764,9 @@ impl SystemTools {
             }
             CoreEvent::Toast { level, message } => {
                 self.notify(message.clone());
-                self.set_notice(toast_tone(level), message.clone());
+                if self.window_visible() {
+                    self.set_notice(toast_tone(level), message.clone());
+                }
             }
             CoreEvent::UpdateAvailable {
                 current,
@@ -2624,6 +2638,27 @@ mod tests {
         tools.resynchronize();
         assert_eq!(tools.handoff_request.get(), None);
         assert!(!tools.keeps_ui_alive());
+    }
+
+    #[test]
+    fn unrelated_error_while_hidden_does_not_become_footer_notice() {
+        let tools = tools();
+        tools.event(&EventEnvelope {
+            sequence: 8,
+            event: CoreEvent::Error {
+                code: "task_action".into(),
+                message: "第 1 项：libmpv-2.dll 无法加载".into(),
+            },
+        });
+        assert!(tools.notice.borrow().is_empty());
+        tools.event(&EventEnvelope {
+            sequence: 9,
+            event: CoreEvent::Error {
+                code: "update_failed".into(),
+                message: "GitHub releases HTTP 403".into(),
+            },
+        });
+        assert_eq!(tools.notice.borrow().as_str(), "GitHub releases HTTP 403");
     }
 
     #[test]

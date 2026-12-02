@@ -105,7 +105,7 @@ def seeded_progress(engine, root, task_count=1000, *, repeated=False):
                     'log_tail': ['fixture history ' + 'x'*100]*12}
             connection.execute('INSERT INTO tasks VALUES(?,?,?,?,?)',
                                (tid, json.dumps(task), index, index, 0))
-            connection.execute('INSERT INTO task_specs VALUES(?,?)',
+            connection.execute('INSERT INTO task_specs(task_id, spec_json) VALUES(?,?)',
                                (tid, json.dumps({'url': 'http://127.0.0.1:9/fixture', 'resource_kind': 'file'})))
         if repeated:
             # 同一任务已有满额日志，后续进度只改变速度、不改变字节数和阶段。

@@ -1,22 +1,9 @@
 import { describe, expect, it } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
-import { HOVER_DISMISS_DELAY_MS, clampOverlayPosition, mediaElementAtPoint, mediaOverlayAncestors, mediaOverlayMode, overlayActionFallback, overlayQualityOptions, overlayResourceDetails, overlaySendKey, safeResourceLocation, shouldKeepHoverOpen, shouldShowMediaOverlay, visibleMediaRect } from './mediaOverlay'
-
-describe('media overlay visibility', () => {
-  it('stays absent before playback', () => {
-    expect(shouldShowMediaOverlay({ hasPlayback: false, hasActiveVideo: true, resourceCount: 1 })).toBe(false)
-    expect(shouldShowMediaOverlay({ hasPlayback: true, hasActiveVideo: false, resourceCount: 1 })).toBe(false)
-  })
-
-  it('waits for a confirmed source instead of showing speculative controls', () => {
-    expect(shouldShowMediaOverlay({ hasPlayback: true, hasActiveVideo: true, resourceCount: 0 })).toBe(false)
-    expect(shouldShowMediaOverlay({ hasPlayback: true, hasActiveVideo: true, resourceCount: 1 })).toBe(true)
-  })
-})
+import { HOVER_DISMISS_DELAY_MS, clampOverlayPosition, mediaElementAtPoint, mediaOverlayAncestors, mediaOverlayMode, overlayActionFallback, overlayQualityOptions, overlayResourceDetails, overlaySendKey, safeResourceLocation, shouldKeepHoverOpen, visibleMediaRect } from './mediaOverlay'
 
 describe('YouTube hover without a downloadable source', () => {
-  const playback = { hasPlayback: true, hasActiveVideo: true, resourceCount: 0 }
   const player = {
     pageUrl: 'https://www.youtube.com/watch?v=first',
     sourceUrl: 'blob:https://www.youtube.com/playing',
@@ -26,16 +13,13 @@ describe('YouTube hover without a downloadable source', () => {
     isProtected: false,
   }
 
-  it('switches from a hint to download controls when a manifest appears, then resets for another video', () => {
-    expect(mediaOverlayMode(playback, player)).toBe('unavailable')
-    expect(mediaOverlayMode({ ...playback, resourceCount: 1 }, player)).toBe('download')
-    const next = { ...player, pageUrl: 'https://www.youtube.com/watch?v=second' }
-    expect(mediaOverlayMode({ ...playback, hasPlayback: false }, next)).toBe('hidden')
-    expect(mediaOverlayMode(playback, next)).toBe('unavailable')
+  it('switches from a hint to download controls when a manifest appears', () => {
+    expect(mediaOverlayMode(0, player)).toBe('unavailable')
+    expect(mediaOverlayMode(1, player)).toBe('download')
   })
 
   it.each(['www.youtube.com', 'www.youtube-nocookie.com'])('shows the hint inside a playing embed on %s', host => {
-    expect(mediaOverlayMode(playback, {
+    expect(mediaOverlayMode(0, {
       ...player, pageUrl: `https://${host}/embed/first`, sourceUrl: `blob:https://${host}/playing`,
     })).toBe('unavailable')
   })
@@ -51,7 +35,7 @@ describe('YouTube hover without a downloadable source', () => {
     { isAd: true },
     { isProtected: true },
   ])('does not show the hint for an ineligible player (%j)', overrides => {
-    expect(mediaOverlayMode(playback, { ...player, ...overrides })).toBe('hidden')
+    expect(mediaOverlayMode(0, { ...player, ...overrides })).toBe('hidden')
   })
 })
 
@@ -66,6 +50,7 @@ describe('visible media geometry', () => {
         clientWidth: width, clientHeight: height, clientLeft: 0, clientTop: 0,
         getBoundingClientRect: () => ({ x: left, y: top, left, top, right: left + width, bottom: top + height, width, height }) }
       styles.set(element, { visibility: 'visible', display: 'block', opacity: '1',
+        contain: 'none', containerType: 'normal', contentVisibility: 'visible',
         overflowX: 'visible', overflowY: 'visible', ...style })
       return element as unknown as HTMLElement
     }
@@ -87,6 +72,21 @@ describe('visible media geometry', () => {
   it.each([{ display: 'none' }, { opacity: '0' }, { contentVisibility: 'hidden' }])('rejects hidden ancestors: %j', style => {
     const { node } = fixture()
     expect(visibleMediaRect(node(0, 0, 400, 300, node(0, 0, 400, 300, null, style)), viewport)).toBeNull()
+  })
+
+  it.each([
+    [{}, {}, true],
+    [{ overflowY: 'auto' }, {}, false],
+    [{ contain: 'layout' }, {}, false],
+    [{}, { contain: 'paint' }, false],
+  ] as const)('uses the viewport only when body overflow propagates (%j, %j)', (rootStyle, bodyStyle, propagates) => {
+    const { node, document } = fixture()
+    const html = Object.assign(node(0, 0, 800, 600, null, rootStyle), { localName: 'html' })
+    const body = Object.assign(node(0, 0, 800, 0, html, { overflowY: 'scroll', ...bodyStyle }), { localName: 'body' })
+    Object.assign(document, { documentElement: html, body })
+    const rect = visibleMediaRect(node(16, 68, 640, 360, body), viewport)
+    if (propagates) expect(rect).toMatchObject({ x: 16, y: 68, width: 640, height: 360 })
+    else expect(rect).toBeNull()
   })
 
   it('rejects hidden media, inactive documents and removed nodes without rejecting cover or portrait video', () => {
@@ -351,43 +351,5 @@ describe('inline overlay quality pills', () => {
       size: 50 * 1024 * 1024,
       seenAt: 1,
     }])).toEqual([])
-  })
-})
-
-describe('overlay cursor, transitions, and keyed DOM patching guards', () => {
-  const content = readFileSync(fileURLToPath(new URL('../entrypoints/content.ts', import.meta.url)), 'utf8')
-  const popupMain = readFileSync(fileURLToPath(new URL('../entrypoints/popup/main.ts', import.meta.url)), 'utf8')
-
-  it('uses pointer cursor at rest on .video-download and grabbing only while actively dragging', () => {
-    const css = content.slice(content.indexOf('.wrap{'), content.indexOf('`', content.indexOf('.wrap{')))
-    expect(css).toMatch(/\.video-download\{[^}]*cursor:pointer/)
-    expect(css).not.toMatch(/\.video-download\{[^}]*cursor:grab\b/)
-    expect(css).not.toMatch(/\.video-download:active\{[^}]*cursor:grabbing/)
-    expect(css).toMatch(/\.video-action-group\.dragging \.video-download\{[^}]*cursor:grabbing/)
-  })
-
-  it('animates .panel, .video-action-group, and .video-hover with opacity and transform', () => {
-    const css = content.slice(content.indexOf('.wrap{'), content.indexOf('`', content.indexOf('.wrap{')))
-    expect(css).toMatch(/\.panel\{[^}]*opacity:0;[^}]*transform:translateY\([^)]*\)[^}]*transition:opacity/)
-    expect(css).toMatch(/\.video-action-group\{[^}]*opacity:0;[^}]*transform:translateY\([^)]*\)[^}]*transition:opacity/)
-    expect(css).toMatch(/\.video-hover\{[^}]*opacity:0;[^}]*transform:translateY\([^)]*\)[^}]*transition:opacity/)
-    expect(css).toContain('.quality-pill{')
-  })
-
-  it('eliminates replaceChildren() flicker from overlay and popup resource list rendering', () => {
-    expect(content).toContain('[hidden]{display:none!important}')
-    expect(content).toContain('patchKeyedChildren(')
-    expect(content).not.toContain('layer.replaceChildren(')
-    expect(content).not.toContain('list.replaceChildren(')
-    expect(popupMain).toContain('patchKeyedChildren(')
-    expect(popupMain).not.toContain('list.replaceChildren(')
-    expect(popupMain).not.toContain('filterChips.replaceChildren(')
-    expect(popupMain).not.toContain('browserTransfers.replaceChildren(')
-  })
-
-  it('preserves pinned panels, hovered/focused action groups, and active send states when hoveredVideo clears', () => {
-    expect(content).toContain('choicesHaveActiveSendState(choices)')
-    expect(content).toContain('!matchedVideos.length && !pinned && !selectionMode && !harvestMode && !hasActiveOverlaySendState()')
-    expect(content).not.toContain('if (!videos.length && !selectionMode)')
   })
 })

@@ -10,6 +10,7 @@ HLS Downloader 完全免费开源，无需注册产品账号、开通会员或�
 $cli = 'C:\Program Files\HLSDownloader\app\resources\HLSDownloaderCli.exe'
 & $cli --help
 & $cli --json add 'https://example.com/file.zip' --dir 'D:\下载 文件' --name '文件.zip' --paused
+& $cli --json add '.\tasks.json' --paused
 & $cli --json list
 & $cli show task-1
 & $cli resume task-1
@@ -24,7 +25,7 @@ $cli = 'C:\Program Files\HLSDownloader\app\resources\HLSDownloaderCli.exe'
 
 请将示例路径与任务 ID 替换为实际值。常用行为约定：
 
-- `--paused` 原子创建暂停态任务；不指定时直接交由目标队列调度下载；流媒体任务可通过 `--variant` 指定清晰度变体。
+- `add URL|FILE` 支持远程链接或本地任务列表/种子文件；`--paused` 原子创建暂停态任务（对导入的 JSON 列表同样生效），不指定时直接交由目标队列调度下载；流媒体任务可通过 `--variant` 指定清晰度变体。
 - `remove` 默认仅移除任务记录并保留已下载成品文件；显式传入 `--delete-files` 时才会一并删除本地成品。
 - `export` 支持 `json`、`csv`、`urls` 三种格式，目标文件已存在时拒绝覆盖以防误删；`import` 兼容工作台导出的任务列表文件。
 - 标准输出仅打印结果（加 `--json` 输出结构化 JSON），诊断信息输出至标准错误。退出码：`0` 成功、`2` 参数错误、`3` 无法连接或启动 Core、`4` 业务拒绝或操作失败、`5` 本地文件读写错误。`add` 返回成功代表任务已被 Core 接收，可通过 `show` 或 `list` 查询完成状态。
@@ -35,7 +36,7 @@ $cli = 'C:\Program Files\HLSDownloader\app\resources\HLSDownloaderCli.exe'
 Get-Content -Raw -Encoding UTF8 '.\request-context.json' | & $cli --json add --context - --paused
 ```
 
-上下文 JSON 支持 `url`、`headers`、`request_method`、`body_path`（上限 1 MiB）。常规任务列表查询默认隐去完整敏感请求头；导出的任务文件与抓站结果包含资源 URL，请妥善保管。
+上下文 JSON 支持 `url`、`headers`、`request_method`、`body_path`、`preferred_variant_id`（上限 1 MiB）。常规任务列表查询默认隐去完整敏感请求头；导出的任务文件与抓站结果包含资源 URL，请妥善保管。
 
 ## 抓站与同步项目
 

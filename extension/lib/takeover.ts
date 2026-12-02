@@ -95,6 +95,11 @@ export function desktopTaskReadiness(handoff: BrowserHandoffPayload): DesktopTas
   if (handoffStatus !== 'accepted') return 'waiting'
 
   const taskStatus = String(handoff.task_status || '')
+  // A scanner rejection is not a replay failure. Preserve the source and wait
+  // for a desktop retry instead of bypassing its safety decision in the browser.
+  if (taskStatus === 'failed' && ['AV_THREAT', 'AV_SCAN_FAILED'].includes(handoff.task_error_code || '')) {
+    return 'waiting'
+  }
   if (['failed', 'canceled', 'unsupported'].includes(taskStatus)) return 'browser-fallback'
   if (taskStatus === 'done' || taskStatus === 'completed') return 'safe-to-remove'
   if (Math.max(0, Number(handoff.task_downloaded_bytes || 0)) > 0) return 'safe-to-remove'
@@ -106,13 +111,13 @@ export function desktopTaskReadiness(handoff: BrowserHandoffPayload): DesktopTas
   //
   // The list must match the stage names the Rust Core actually emits
   // (download_worker.rs): "merging" for the multi-segment merge, and "checking"
-  // for the size/checksum/AV verification inside complete_payload. Names that
+  // for size/checksum verification, and "av_scan" for safety scanning. Names that
   // look plausible but do not exist ("remuxing", "verifying",
   // "verifying_checksum") previously made a task with no known Content-Length
   // sit in "checking" with downloaded_bytes=0 and never reach
   // safe-to-remove, burning the whole readiness window and leaving Chromium's
   // duplicate item paused.
-  if (['merging', 'checking'].includes(String(handoff.task_stage || ''))) {
+  if (['merging', 'checking', 'av_scan'].includes(String(handoff.task_stage || ''))) {
     return 'safe-to-remove'
   }
   return 'waiting'

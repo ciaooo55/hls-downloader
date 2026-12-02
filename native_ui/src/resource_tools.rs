@@ -227,8 +227,11 @@ impl ResourceTools {
         let source = self.window.get_source().trim().to_owned();
         match action {
             "file" => {
-                if let Some(path) =
-                    file_dialogs::files(native_window::hwnd(self.window.window()), false)?.first()
+                if let Some(path) = file_dialogs::files(
+                    native_window::hwnd(self.window.window()),
+                    file_dialogs::FileDialog::OpenFile,
+                )?
+                .first()
                 {
                     self.window.set_source(path.clone().into());
                 }
@@ -487,6 +490,7 @@ impl ResourceTools {
                             *item = project.clone();
                         }
                     }
+                    self.set_project_labels(&current);
                     drop(current);
                     self.render_project();
                 }
@@ -561,19 +565,7 @@ impl ResourceTools {
                         current.push(project.clone());
                     }
                 }
-                self.window.set_projects(ModelRc::new(VecModel::from(
-                    current
-                        .iter()
-                        .map(|p| {
-                            format!(
-                                "{} · {}",
-                                crate::safe_display_url(&p.spec.entry_url),
-                                p.status
-                            )
-                            .into()
-                        })
-                        .collect::<Vec<_>>(),
-                )));
+                self.set_project_labels(&current);
                 let index = selected
                     .and_then(|id| current.iter().position(|p| p.id == id))
                     .unwrap_or(current.len().saturating_sub(1));
@@ -735,6 +727,22 @@ impl ResourceTools {
             )
             .into(),
         );
+    }
+
+    fn set_project_labels(&self, projects: &[CrawlProject]) {
+        self.window.set_projects(ModelRc::new(VecModel::from(
+            projects
+                .iter()
+                .map(|p| {
+                    format!(
+                        "{} · {}",
+                        crate::safe_display_url(&p.spec.entry_url),
+                        p.status
+                    )
+                    .into()
+                })
+                .collect::<Vec<_>>(),
+        )));
     }
 
     fn render_project(&self) {

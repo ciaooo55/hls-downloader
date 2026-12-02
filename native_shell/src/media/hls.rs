@@ -803,6 +803,7 @@ fn download_hls_scoped(
         task_dir,
         LiveControl::direct(control),
         options,
+        true,
     )
 }
 
@@ -813,19 +814,18 @@ fn download_hls_scoped_with_control(
     task_dir: &Path,
     live_ctl: LiveControl<'_>,
     options: HlsDownloadOptions,
+    allow_external_audio: bool,
 ) -> Result<PathBuf, String> {
     let control = live_ctl.control;
     fs::create_dir_all(task_dir).map_err(|error| error.to_string())?;
     let saved_timeline = LiveTimeline::load(task_dir);
     let load_initial = |target: &str| -> Result<Option<Playlist>, String> {
-        match load_playlist(target, headers, proxy) {
-            Ok(pl) => Ok(Some(pl)),
-            Err(error) => match live_ctl.effective_action().as_str() {
-                "cancel" => Err("canceled".into()),
-                "pause" => Err("paused".into()),
-                "finish" if options.live || !saved_timeline.entries.is_empty() => Ok(None),
-                _ => Err(error),
-            },
+        let loaded = load_playlist(target, headers, proxy);
+        match live_ctl.effective_action().as_str() {
+            "cancel" => Err("canceled".into()),
+            "pause" => Err("paused".into()),
+            "finish" if options.live || !saved_timeline.entries.is_empty() => Ok(None),
+            _ => loaded.map(Some),
         }
     };
     let mut current = url.to_string();
@@ -843,6 +843,9 @@ fn download_hls_scoped_with_control(
             .ok_or_else(|| "HLS master has no variants".to_string())?;
             audio_uri = select_audio_track(master, variant, &options.preferred_audio)
                 .and_then(|track| track.uri.clone());
+            if !allow_external_audio && audio_uri.is_some() {
+                return Err("HLS 音轨不支持继续引用外部音轨".into());
+            }
             if options.download_subtitles {
                 subtitle_tracks = select_subtitles(master, variant);
             }
@@ -868,6 +871,9 @@ fn download_hls_scoped_with_control(
         segments: Vec::new(),
         renditions: Vec::new(),
     });
+    if playlist.is_master {
+        return Err("HLS 变体不支持嵌套主清单".into());
+    }
     // 主清单和 URL 都不能证明直播类型；以最终媒体清单及已有录制状态为准。
     let live = options.live || !playlist.end_list || !saved_timeline.entries.is_empty();
     apply_ad_policy(&mut playlist, options.skip_ads);
@@ -884,6 +890,9 @@ fn download_hls_scoped_with_control(
                 let variant = select_variant_for(&audio_playlist, 0, 0, "")
                     .ok_or("HLS audio master has no variants")?;
                 audio_playlist = load_playlist(&variant.uri, headers, proxy)?;
+            }
+            if audio_playlist.is_master {
+                return Err("HLS 音轨不支持嵌套主清单".into());
             }
             apply_ad_policy(&mut audio_playlist, options.skip_ads);
             fs::create_dir_all(audio_dir.join("segments")).map_err(|error| error.to_string())?;
@@ -1019,13 +1028,18 @@ fn download_hls_scoped_with_control(
                 .any(|item| item.segment.is_part);
         if previewable {
             let marker_root = control.parent().unwrap_or(task_dir);
+            let mut ready_maps = HashSet::new();
             for item in prepared.iter().chain(&audio_prepared) {
                 if item.needs_download {
                     super::preview::reset_ready(marker_root, &item.path)?;
                 } else {
                     super::preview::mark_ready(marker_root, &item.path)?;
                 }
-                if let Some(map) = &item.init_map_path {
+                if let Some(map) = item
+                    .init_map_path
+                    .as_ref()
+                    .filter(|map| ready_maps.insert(*map))
+                {
                     super::preview::mark_ready(marker_root, map)?;
                 }
             }
@@ -1345,6 +1359,9 @@ fn download_hls_scoped_with_control(
             }
             "finish" => break,
             _ => {}
+        }
+        if playlist.is_master {
+            return Err("HLS 不支持将媒体清单切换为主清单".into());
         }
         if playlist.end_list {
             continue;
@@ -2879,6 +2896,7 @@ impl LiveAudioRecorder {
                                     download_subtitles: false,
                                     ..HlsDownloadOptions::default()
                                 },
+                                false,
                             )
                         })
                     })
@@ -4924,9 +4942,15 @@ mod tests {
         let server_phase = Arc::clone(&phase);
         let preview_seen = Arc::new(AtomicBool::new(false));
         let server_preview_seen = Arc::clone(&preview_seen);
+        let flushes_at_first_segment = Arc::new(std::sync::OnceLock::new());
+        let server_flushes = Arc::clone(&flushes_at_first_segment);
         let origin = super::super::harness::serve_dynamic(Arc::new(move |path, _| {
             seen.lock().unwrap().push(path.to_string());
             let phase = server_phase.load(Ordering::SeqCst);
+            if path.ends_with(".ts") {
+                server_flushes
+                    .get_or_init(|| super::super::preview::ready_disk_flushes(&server_root));
+            }
             if (phase == 0 && path == "/a1.ts") || (phase == 1 && path == "/v1.ts") {
                 if phase == 0 {
                     server_preview_seen
@@ -4936,7 +4960,7 @@ mod tests {
             }
             Some(match path {
                 "/master.m3u8" => b"#EXTM3U\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"a\",NAME=\"Audio\",DEFAULT=YES,URI=\"audio.m3u8\"\n#EXT-X-STREAM-INF:BANDWIDTH=800000,AUDIO=\"a\"\nvideo.m3u8\n".to_vec(),
-                "/video.m3u8" => b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXTINF:4,\nv0.ts\n#EXTINF:4,\nv1.ts\n#EXT-X-ENDLIST\n".to_vec(),
+                "/video.m3u8" => b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-MAP:URI=\"init.mp4\"\n#EXTINF:4,\nv0.ts\n#EXTINF:4,\nv1.ts\n#EXT-X-ENDLIST\n".to_vec(),
                 "/audio.m3u8" => b"#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXTINF:1,\na0.ts\n#EXTINF:1,\na1.ts\n#EXTINF:1,\na2.ts\n#EXTINF:1,\na3.ts\n#EXTINF:1,\na4.ts\n#EXT-X-ENDLIST\n".to_vec(),
                 _ => b"fragment bytes".to_vec(),
             })
@@ -4957,6 +4981,7 @@ mod tests {
         };
         assert_eq!(run().unwrap_err(), "paused");
         assert!(preview_seen.load(Ordering::SeqCst));
+        assert_eq!(flushes_at_first_segment.get(), Some(&1));
         let video = root.join("segments/000000.ts");
         let audio = root.join("audio/segments/000000.ts");
         assert_eq!(fs::read(&video).unwrap(), b"fragment bytes");
@@ -5170,6 +5195,115 @@ mod tests {
         assert!(error.contains("panicked"), "{error}");
         assert!(recorder.finish().unwrap().is_none());
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn download_rejects_master_playlists_in_media_positions() {
+        for (case, expected_requests) in [("self", 2), ("nested", 2), ("audio", 4), ("reload", 2)] {
+            let root = std::env::temp_dir().join(format!(
+                "hls-master-position-{case}-{}-{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos()
+            ));
+            fs::create_dir_all(&root).unwrap();
+            let control = root.join("control");
+            fs::write(&control, "run").unwrap();
+            let requested = Arc::new(Mutex::new(Vec::new()));
+            let seen = Arc::clone(&requested);
+            let stop = control.clone();
+            let origin = super::super::harness::serve_dynamic(Arc::new(move |path, hit| {
+                let count = {
+                    let mut requests = seen.lock().unwrap();
+                    requests.push(path.to_string());
+                    requests.len()
+                };
+                // Bound the unfixed empty-playlist loop without timing-dependent cancellation.
+                if count >= 6 {
+                    fs::write(&stop, "cancel").unwrap();
+                }
+                Some(match (case, path) {
+                    ("self", _) => b"#EXTM3U\n#EXT-X-TARGETDURATION:0.01\n#EXT-X-STREAM-INF:BANDWIDTH=1000\nmaster.m3u8\n".to_vec(),
+                    ("nested", "/master.m3u8") => b"#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000\nnested.m3u8\n".to_vec(),
+                    ("nested", _) => b"#EXTM3U\n#EXT-X-TARGETDURATION:0.01\n#EXT-X-STREAM-INF:BANDWIDTH=1000\nvideo.m3u8\n".to_vec(),
+                    ("audio", "/master.m3u8") => b"#EXTM3U\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"a\",NAME=\"Audio\",URI=\"audio.m3u8\"\n#EXT-X-STREAM-INF:BANDWIDTH=1000,AUDIO=\"a\"\nvideo.m3u8\n".to_vec(),
+                    ("audio", "/video.m3u8") => b"#EXTM3U\n#EXTINF:1,\nvideo.ts\n#EXT-X-ENDLIST\n".to_vec(),
+                    ("audio", _) => b"#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000\naudio-leaf.m3u8\n".to_vec(),
+                    ("reload", _) if hit == 1 => b"#EXTM3U\n#EXT-X-TARGETDURATION:0.01\n#EXT-X-GAP\n#EXTINF:1,\nmissing.ts\n".to_vec(),
+                    _ => b"#EXTM3U\n#EXT-X-TARGETDURATION:0.01\n#EXT-X-STREAM-INF:BANDWIDTH=1000\nmaster.m3u8\n".to_vec(),
+                })
+            }));
+            let error = download_hls_with(
+                &format!("{}/master.m3u8", origin.base),
+                &HashMap::new(),
+                "hls-downloader://direct-proxy",
+                &root,
+                &control,
+                HlsDownloadOptions {
+                    remux_ts_to_mp4: false,
+                    ..Default::default()
+                },
+            )
+            .unwrap_err();
+            let requests = requested.lock().unwrap().clone();
+            fs::remove_dir_all(&root).unwrap();
+            assert!(
+                error.contains("主清单"),
+                "{case}: {error}; requests={requests:?}"
+            );
+            assert_eq!(requests.len(), expected_requests, "{case}: {requests:?}");
+        }
+    }
+
+    #[test]
+    fn live_audio_master_cannot_start_another_audio_recorder() {
+        let root = std::env::temp_dir().join(format!(
+            "hls-audio-recursion-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&root).unwrap();
+        let control = root.join("control");
+        fs::write(&control, "run").unwrap();
+        let requested = Arc::new(Mutex::new(Vec::new()));
+        let seen = Arc::clone(&requested);
+        let stop = control.clone();
+        let origin = super::super::harness::serve_dynamic(Arc::new(move |path, _| {
+            let count = {
+                let mut requests = seen.lock().unwrap();
+                requests.push(path.to_string());
+                requests.len()
+            };
+            if count >= 6 {
+                fs::write(&stop, "cancel").unwrap();
+            }
+            Some(if path == "/master.m3u8" {
+                b"#EXTM3U\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"a\",NAME=\"Audio\",URI=\"master.m3u8\"\n#EXT-X-STREAM-INF:BANDWIDTH=1000,AUDIO=\"a\"\nleaf.m3u8\n".to_vec()
+            } else {
+                b"#EXTM3U\n#EXT-X-TARGETDURATION:0.01\n#EXT-X-GAP\n#EXTINF:1,\nmissing.ts\n"
+                    .to_vec()
+            })
+        }));
+        let mut recorder = LiveAudioRecorder::start_with_parent(
+            &format!("{}/master.m3u8", origin.base),
+            &HashMap::new(),
+            "hls-downloader://direct-proxy",
+            &root,
+            &control,
+        );
+        let error = recorder.handle.take().unwrap().join().unwrap().unwrap_err();
+        let nested_audio = root.join("audio/audio").exists();
+        let requests = requested.lock().unwrap().clone();
+        drop(recorder);
+        fs::remove_dir_all(&root).unwrap();
+        assert!(!nested_audio);
+        assert!(error.contains("外部音轨"), "{error}; requests={requests:?}");
+        assert_eq!(requests, ["/master.m3u8"]);
     }
 
     #[test]
@@ -7020,8 +7154,14 @@ mod tests {
                 let step = server_mode.fetch_add(1, Ordering::SeqCst);
                 if step == 1 {
                     let _ = fs::write(&ctrl, "pause");
-                } else if step >= 3 {
+                } else if step >= 2 {
                     let _ = fs::write(&ctrl, "finish");
+                }
+                // User stop controls still win if the response changes playlist type.
+                if step >= 1 {
+                    return Some(
+                        b"#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000\nlive.m3u8\n".to_vec(),
+                    );
                 }
                 Some(
                     b"#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXT-X-MEDIA-SEQUENCE:0\n#EXTINF:1.0,\ns0.ts\n"

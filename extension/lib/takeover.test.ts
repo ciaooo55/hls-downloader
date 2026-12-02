@@ -267,7 +267,7 @@ describe('browser download takeover helpers', () => {
 
   it('recognises the stage names the Rust Core actually emits after a transfer', () => {
     // download_worker.rs marks the multi-segment merge "merging" and the
-    // size/checksum/AV verification inside complete_payload "checking". Both are
+    // size/checksum verification "checking" and safety scanning "av_scan". All are
     // only reachable once the payload is fully fetched, so both prove the
     // transfer succeeded.
     expect(desktopTaskReadiness({
@@ -287,6 +287,9 @@ describe('browser download takeover helpers', () => {
       task_stage: 'checking',
       task_downloaded_bytes: 0,
     })).toBe('safe-to-remove')
+    expect(desktopTaskReadiness({
+      status: 'accepted', task_status: 'checking', task_stage: 'av_scan', task_downloaded_bytes: 0,
+    })).toBe('safe-to-remove')
 
     // Stages that look plausible but do not exist must not be assumed to appear;
     // an unknown stage still means "not proven yet", which is the safe answer.
@@ -305,5 +308,15 @@ describe('browser download takeover helpers', () => {
       task_stage: 'probing',
       task_downloaded_bytes: 0,
     })).toBe('waiting')
+  })
+
+  it('keeps browser sources parked when desktop scanning fails until a desktop retry completes', () => {
+    for (const task_error_code of ['AV_THREAT', 'AV_SCAN_FAILED']) {
+      const failed = { status: 'accepted', task_status: 'failed', task_stage: 'av_scan', task_error_code }
+      expect(desktopTaskReadiness(failed)).toBe('waiting')
+      expect(localFileTaskReadiness(failed)).toBe('waiting')
+      expect(localFileTaskReadiness({ ...failed, task_status: 'completed', task_error_code: '' }))
+        .toBe('safe-to-remove')
+    }
   })
 })

@@ -15,7 +15,7 @@ import {
 import { patchKeyedChildren, setAttrIfChanged, setTextIfChanged, syncSelectOptions } from '../../lib/domPatch'
 import { resourceQuality } from '../../lib/hlsManifest'
 import { HANDOFF_SUPPRESSION_STORAGE_KEY, hostForPage, normalizeHandoffSuppressions, type HandoffSuppression } from '../../lib/handoffSuppression'
-import { isCookieHostAuthorized, normalizeCookiePermissionHosts } from '../../lib/browserCookies'
+import { cookiePermissionHost, isCookieHostAuthorized, normalizeCookiePermissionHosts } from '../../lib/browserCookies'
 import { extensionNeedsUpgrade } from '../../lib/version'
 import {
   classifyEngineConnectionState,
@@ -342,11 +342,12 @@ async function main() {
   const settingsSite = el('p', 'panel-hint', '正在读取当前站点…')
   settingsPanel.append(el('h2', '', '下载与站点设置'), settingsSite)
   let speedLimitDesc!: HTMLElement
+  let cookieDesc!: HTMLElement
   const settings = [
     [enableBtn, '自动接管', '全局设置，控制浏览器下载是否交给主程序。'],
     [quickDownloadBtn, '静默快速下载（不弹确认框）', '全局设置，接管后直接加入下载队列，跳过确认弹窗。'],
     [speedLimitBtn, '下载限速', '全局限速开关，与主程序限速状态保持同步。'],
-    [cookieBtn, '本站 Cookie', '仅在授权后，为本站下载读取资源请求所需的 Cookie。'],
+    [cookieBtn, '本站 Cookie', '允许将相关下载所需的 Cookie 交给本机下载器。'],
     [excludeBtn, '本站提示与接管', '在此网站隐藏悬浮下载按钮，并暂停自动接管下载。'],
   ] as const
   for (const [button, label, description] of settings) {
@@ -354,6 +355,7 @@ async function main() {
     const text = el('div')
     const descEl = el('small', '', description)
     if (button === speedLimitBtn) speedLimitDesc = descEl
+    if (button === cookieBtn) cookieDesc = descEl
     text.append(el('strong', '', label), descEl)
     row.append(text, button)
     controls.append(row)
@@ -532,6 +534,8 @@ async function main() {
   let connectionReconnecting = false
   let connectionChecked = false
   let host = ''
+  let cookieHost = ''
+  let siteSettingsLoaded = false
   let suppressionHost = ''
   let authorizedCookieHosts: string[] = []
   let excluded: string[] = []
@@ -1116,13 +1120,13 @@ async function main() {
         void sendBatch(batchTargets.slice(0, 20))
       }
     }
-    const cookieAuthorized = Boolean(host && isCookieHostAuthorized(host, authorizedCookieHosts))
-    const cookieDowngraded = Boolean(host && isExcludedHost(host, cookieDowngradedHosts))
+    const cookieAuthorized = isCookieHostAuthorized(cookieHost, authorizedCookieHosts)
+    const cookieDowngraded = cookieDowngradedHosts.includes(cookieHost)
     const hasAuthSensitiveMedia = visible.some(
       item => !item.drmProtected && (item.kind === 'hls' || item.kind === 'dash' || item.kind === 'media' || Boolean(item.audioUrl)),
     )
     const showCookieBanner = Boolean(
-      host
+      cookieHost
       && !cookieAuthorized
       && (cookieDowngraded || (siteHasCookies && hasAuthSensitiveMedia)),
     )
@@ -1135,7 +1139,8 @@ async function main() {
       )
     }
     cookieAuthBanner.hidden = !showCookieBanner
-    cookieAuthQuickBtn.disabled = Boolean(settingsBusy)
+    if (showCookieBanner) setTextIfChanged(cookieAuthQuickBtn, `授权 ${cookieHost}`)
+    cookieAuthQuickBtn.disabled = !siteSettingsLoaded || Boolean(settingsBusy)
     if (!visible.length) {
       const heading = resourceState === 'loading'
         ? '\u6b63\u5728\u8bfb\u53d6\u5f53\u524d\u9875\u9762'
@@ -1243,12 +1248,12 @@ async function main() {
     quickSpeedPill.setAttribute('aria-label', `下载限速：${speedLimitEnabled ? '开' : '关'}`)
     setTextIfChanged(quickSpeedPill, speedLimitEnabled && speedLimitKib > 0 ? `限速: ${speedLimitKib}K` : `限速: ${speedLimitEnabled ? '开' : '关'}`)
 
-    const cookieAuthorized = Boolean(host && isCookieHostAuthorized(host, authorizedCookieHosts))
+    const cookieAuthorized = isCookieHostAuthorized(cookieHost, authorizedCookieHosts)
     cookieBtn.textContent = cookieAuthorized ? '已授权' : '未授权'
     cookieBtn.setAttribute('aria-label', `本站 Cookie：${cookieBtn.textContent}`)
     cookieBtn.title = cookieAuthorized
       ? '\u5df2\u6388\u6743\uff1a\u53d1\u9001\u672c\u7ad9\u5a92\u4f53\u65f6\u4f1a\u53ea\u8bfb\u53d6\u6d4f\u89c8\u5668\u5bf9\u8be5\u8d44\u6e90\u5730\u5740\u53d1\u9001\u7684 Cookie\uff1b\u70b9\u51fb\u64a4\u9500\u6388\u6743'
-      : '\u672a\u6388\u6743\uff1a\u9ed8\u8ba4\u4e0d\u8bfb\u53d6 Cookie\uff1b\u70b9\u51fb\u6388\u6743\u5f53\u524d\u7ad9\u70b9'
+      : '点击允许向本机下载器移交本站下载所需的 Cookie'
     cookieBtn.setAttribute('aria-pressed', String(cookieAuthorized))
     cookieBtn.classList.toggle('active', cookieAuthorized)
     const siteExcluded = Boolean(host && isExcludedHost(host, excluded))
@@ -1267,6 +1272,7 @@ async function main() {
     for (const button of [enableBtn, quickDownloadBtn, speedLimitBtn, cookieBtn, excludeBtn, restorePromptsBtn]) {
       const globalSetting = button === enableBtn || button === quickDownloadBtn || button === speedLimitBtn
       button.disabled = Boolean(settingsBusy)
+        || (!globalSetting && !siteSettingsLoaded) || (button === cookieBtn && !cookieHost)
         || (button === restorePromptsBtn ? (!host && !suppressionHost) : (!globalSetting && !host))
       button.setAttribute('aria-busy', String(settingsBusy === button))
     }
@@ -1614,21 +1620,19 @@ async function main() {
     }
   })
   cookieBtn.addEventListener('click', async () => {
-    if (!host || settingsBusy) return
-    const wasAuthorized = isCookieHostAuthorized(host, authorizedCookieHosts)
+    if (!siteSettingsLoaded || !cookieHost || settingsBusy) return
+    const wasAuthorized = isCookieHostAuthorized(cookieHost, authorizedCookieHosts)
     const next = wasAuthorized
-      ? authorizedCookieHosts.filter(rule => !isCookieHostAuthorized(host, [rule]))
-      : normalizeCookiePermissionHosts([...authorizedCookieHosts, host])
+      ? authorizedCookieHosts.filter(rule => !isCookieHostAuthorized(cookieHost, [rule]))
+      : normalizeCookiePermissionHosts([...authorizedCookieHosts, cookieHost])
     settingsBusy = cookieBtn
     refreshButtons()
     setError('')
     try {
       await browser.storage.local.set({ authorizedCookieHosts: next, useBrowserCookies: false })
       authorizedCookieHosts = next
-      if (!wasAuthorized && isExcludedHost(host, cookieDowngradedHosts)) {
-        cookieDowngradedHosts = cookieDowngradedHosts.filter(
-          entry => !isExcludedHost(host, [entry]) && !isExcludedHost(entry, [host]),
-        )
+      if (!wasAuthorized && cookieDowngradedHosts.includes(cookieHost)) {
+        cookieDowngradedHosts = cookieDowngradedHosts.filter(entry => entry !== cookieHost)
         void browser.storage?.session?.set?.({ [COOKIE_DOWNGRADED_HOSTS_KEY]: cookieDowngradedHosts }).catch(() => undefined)
       }
       refreshButtons()
@@ -1641,7 +1645,7 @@ async function main() {
     }
   })
   excludeBtn.addEventListener('click', async () => {
-    if (!host || settingsBusy) return
+    if (!siteSettingsLoaded || !host || settingsBusy) return
     const next = isExcludedHost(host, excluded)
       ? excluded.filter(rule => !isExcludedHost(host, [rule]))
       : normalizeExcludedHosts([...excluded, host])
@@ -1660,7 +1664,7 @@ async function main() {
     }
   })
   restorePromptsBtn.addEventListener('click', async () => {
-    if ((!host && !suppressionHost) || settingsBusy) return
+    if (!siteSettingsLoaded || (!host && !suppressionHost) || settingsBusy) return
     const next = suppressions.filter(rule => rule.host !== suppressionHost && rule.host !== host)
     settingsBusy = restorePromptsBtn
     refreshButtons()
@@ -1690,6 +1694,7 @@ async function main() {
   if (tabs[1].getAttribute('aria-selected') === 'true') selectPanel(1)
   if (pageTabId === undefined) subtitlePanel.replaceChildren(el('p', 'panel-hint', '请在包含播放器的网页中使用字幕翻译。'))
   host = /^https?:\/\//i.test(pageUrl) ? normalizeHost(pageUrl) : ''
+  cookieHost = cookiePermissionHost(pageUrl)
   suppressionHost = hostForPage(pageUrl)
   if (host && /^https?:\/\//i.test(pageUrl) && browser.cookies?.getAll) {
     void browser.cookies.getAll({ url: pageUrl }).then(cookies => {
@@ -1700,14 +1705,15 @@ async function main() {
       }
     }).catch(() => undefined)
   }
-  settingsSite.textContent = host ? `当前站点 · ${host}` : '当前页面不是普通网页，站点设置不可用。'
+  settingsSite.textContent = host ? `当前站点 · ${new URL(pageUrl).hostname}` : '当前页面不是普通网页，站点设置不可用。'
+  if (cookieHost) cookieDesc.textContent = `允许将 ${cookieHost} 相关下载所需的 Cookie 交给本机下载器。`
   title.textContent = host || '当前页面不支持媒体识别'
   title.title = pageUrl
   const downloadErrorKey = `download-error:${tab?.id}`
   void browser.storage.session.get([downloadErrorKey, COOKIE_DOWNGRADED_HOSTS_KEY]).then(stored => {
     if (stored[downloadErrorKey]) setError(String(stored[downloadErrorKey]))
     if (Array.isArray(stored[COOKIE_DOWNGRADED_HOSTS_KEY])) {
-      cookieDowngradedHosts = normalizeExcludedHosts(stored[COOKIE_DOWNGRADED_HOSTS_KEY])
+      cookieDowngradedHosts = normalizeCookiePermissionHosts(stored[COOKIE_DOWNGRADED_HOSTS_KEY])
       renderList()
     }
   }).catch(() => undefined)
@@ -1715,7 +1721,7 @@ async function main() {
     if (area === 'session') {
       if (changes[downloadErrorKey]) setError(String(changes[downloadErrorKey].newValue || ''))
       if (changes[COOKIE_DOWNGRADED_HOSTS_KEY]) {
-        cookieDowngradedHosts = normalizeExcludedHosts(changes[COOKIE_DOWNGRADED_HOSTS_KEY].newValue)
+        cookieDowngradedHosts = normalizeCookiePermissionHosts(changes[COOKIE_DOWNGRADED_HOSTS_KEY].newValue)
         renderList()
       }
     }
@@ -1805,7 +1811,13 @@ async function main() {
   const stored = await withDeadline(browser.storage.local.get([
     'enabled', 'quickDownloadEnabled', 'speedLimitEnabled', 'speedLimitKib', 'tvboxConfigured',
     'excludedHosts', 'authorizedCookieHosts', HANDOFF_SUPPRESSION_STORAGE_KEY,
-  ]), 1_000).catch(() => ({} as Record<string, unknown>))
+  ]), 1_000).then(result => {
+    siteSettingsLoaded = true
+    return result
+  }).catch(() => {
+    setError('站点设置读取失败，请重新打开扩展后再修改。')
+    return {} as Record<string, unknown>
+  })
   enabled = stored.enabled !== false
   quickDownloadEnabled = stored.quickDownloadEnabled === true
   speedLimitEnabled = stored.speedLimitEnabled === true

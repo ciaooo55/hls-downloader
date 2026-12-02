@@ -39,21 +39,21 @@ pub(crate) fn decode(source: &str, seconds: f64) -> Result<String, String> {
     };
     let ffmpeg = crate::media::locate_ffmpeg().ok_or("找不到 FFmpeg")?;
     let mut command = Command::new(ffmpeg);
+    command.args(["-nostdin", "-loglevel", "error", "-threads", "1"]);
+    let local_stream = source.starts_with("http://127.0.0.1:");
     command.args([
-        "-nostdin",
-        "-loglevel",
-        "error",
-        "-threads",
-        "1",
         "-protocol_whitelist",
-        "file,http,tcp,crypto",
+        if local_stream { "http,tcp" } else { "file" },
     ]);
-    if source.starts_with("http://") {
+    if local_stream {
         // 悬停只读已下载内容，不抢占主播放器的分片或 Range 下载优先级。
         command.args(["-headers", "X-HLS-Thumbnail: 1\r\n"]);
     }
-    if source.ends_with("/preview.m3u8") {
+    if local_stream && source.ends_with("/preview.m3u8") {
+        command.args(["-f", "hls"]);
         crate::media::hls_input_options(&mut command);
+    } else {
+        command.args(["-format_whitelist", crate::media::SINGLE_FILE_DEMUXERS]);
     }
     command
         .arg("-ss")
@@ -123,4 +123,44 @@ pub(crate) fn decode(source: &str, seconds: f64) -> Result<String, String> {
         return Err("当前位置没有有效缩略图".into());
     }
     Ok(base64::engine::general_purpose::STANDARD.encode(bytes))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "requires packaged FFmpeg"]
+    fn decodes_elementary_mpeg_video_thumbnail() {
+        let ffmpeg = crate::media::locate_ffmpeg().expect("packaged FFmpeg");
+        let path = std::env::temp_dir().join(format!(
+            "thumbnail-{}.mpg",
+            crate::playback::random_mount_token()
+        ));
+        let encoded = Command::new(ffmpeg)
+            .args([
+                "-nostdin",
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=s=64x48:d=1",
+                "-c:v",
+                "mpeg2video",
+                "-f",
+                "mpeg2video",
+            ])
+            .arg(&path)
+            .output()
+            .unwrap();
+        assert!(
+            encoded.status.success(),
+            "{}",
+            String::from_utf8_lossy(&encoded.stderr)
+        );
+        let thumbnail = decode(path.to_str().unwrap(), 0.0);
+        std::fs::remove_file(path).unwrap();
+        assert!(!thumbnail.unwrap().is_empty());
+    }
 }

@@ -105,23 +105,23 @@ def discover_expected_device(core_port: int, expected_host: str) -> dict[str, ob
 
 
 def click_tvbox_action(driver) -> bool:
-    return bool(
-        driver.execute_script(
-            """
-            const roots=[]; const seen=new Set();
-            const visit=(root) => {
-              if (!root || seen.has(root)) return; seen.add(root); roots.push(root);
-              root.querySelectorAll('*').forEach(element => { if (element.shadowRoot) visit(element.shadowRoot); });
-            };
-            visit(document);
-            const button=roots.flatMap(root => [...root.querySelectorAll('.item-actions button')])
-              .find(value => value.innerText.trim() === 'TVBox');
-            if (!button) return false;
-            button.click();
-            return true;
-            """
-        )
+    button = driver.execute_script(
+        """
+        const roots=[]; const seen=new Set();
+        const visit=(root) => {
+          if (!root || seen.has(root)) return; seen.add(root); roots.push(root);
+          root.querySelectorAll('*').forEach(element => { if (element.shadowRoot) visit(element.shadowRoot); });
+        };
+        visit(document);
+        const button=roots.flatMap(root => [...root.querySelectorAll('.item-actions button')])
+          .find(value => value.innerText.trim() === 'TVBox');
+        return button || null;
+        """
     )
+    if button is None:
+        return False
+    button.click()
+    return True
 
 
 def tvbox_ui_state(driver) -> dict[str, object]:

@@ -211,13 +211,11 @@ interface PreserveBrowserDownloadResult {
 const COOKIE_DOWNGRADED_HOSTS_KEY = 'cookieDowngradedHosts'
 
 async function recordCookieDowngradedHost(targetUrl: string, pageUrl: string): Promise<void> {
-  const candidates = [normalizeHost(pageUrl), normalizeHost(targetUrl)].filter(Boolean)
+  const candidates = normalizeCookiePermissionHosts([pageUrl, targetUrl])
   if (!candidates.length || !browser.storage?.session?.get || !browser.storage?.session?.set) return
   try {
     const stored = await browser.storage.session.get(COOKIE_DOWNGRADED_HOSTS_KEY)
-    const existing = Array.isArray(stored?.[COOKIE_DOWNGRADED_HOSTS_KEY])
-      ? stored[COOKIE_DOWNGRADED_HOSTS_KEY].map(entry => normalizeHost(String(entry || ''))).filter(Boolean)
-      : []
+    const existing = normalizeCookiePermissionHosts(stored?.[COOKIE_DOWNGRADED_HOSTS_KEY])
     const next = [...new Set([...candidates, ...existing])].slice(0, 32)
     await browser.storage.session.set({ [COOKIE_DOWNGRADED_HOSTS_KEY]: next })
   } catch {}

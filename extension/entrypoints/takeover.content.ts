@@ -51,9 +51,11 @@ export default defineContentScript({
     }
     let insertHeld = false
     ctx.addEventListener(window, 'keydown', (event: KeyboardEvent) => {
+      if (!event.isTrusted) return
       if (isForceTakeoverKey(event)) insertHeld = true
     }, { capture: true })
     ctx.addEventListener(window, 'keyup', (event: KeyboardEvent) => {
+      if (!event.isTrusted) return
       if (isForceTakeoverKey(event)) insertHeld = false
     }, { capture: true })
     ctx.addEventListener(window, 'blur', () => {

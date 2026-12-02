@@ -227,6 +227,18 @@ describe('paused handoff follow-up steps', () => {
       .toEqual({ kind: 'resume-download' })
   })
 
+  it('keeps a restored browser download paused after desktop AV rejection', () => {
+    const record = followUp({ phase: 'readiness' })
+    for (const task_error_code of ['AV_THREAT', 'AV_SCAN_FAILED']) {
+      const rejected = { status: 'accepted', task_status: 'failed', task_error_code }
+      expect(stepPausedHandoffFollowUp(record, rejected, 140_000, 60_000)).toEqual({
+        kind: 'keep-paused', followUp: { ...record, deadline: 200_000 },
+      })
+      expect(stepPausedHandoffFollowUp(record, { status: 'accepted', task_status: 'completed' }, 200_000, 60_000))
+        .toEqual({ kind: 'remove-download' })
+    }
+  })
+
   it('keeps an accepted handoff parked on the readiness re-check cadence', () => {
     const step = stepPausedHandoffFollowUp(followUp(), { status: 'accepted' }, 20_000, 60_000)
     expect(step).toEqual({

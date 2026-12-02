@@ -251,6 +251,11 @@ def run(args):
             assert export.is_file(); invoke('export',task_id,'--output',export,code=5)
             invoke('show','missing-task',code=4); invoke('invalid-command',code=2)
             invoke('remove',task_id); assert output.is_file()
+            (args.work/'nested').mkdir(exist_ok=True)
+            for relative in [Path('nested')/'..'/export.name, export.name]:
+                paused=invoke('add',relative,'--paused')['tasks']
+                assert len(paused)==1 and paused[0]['status']=='paused',paused
+                invoke('remove',paused[0]['task_id'])
             imported=invoke('import',export); assert imported['tasks'],imported
             return {'sha256':digest,'unicode_path':str(output),'preserved_on_remove':True,'restart_restored_paused':True}
         check('cli-lifecycle-recovery-export-import',cli_lifecycle)

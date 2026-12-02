@@ -112,10 +112,9 @@ def main():
             return found[0] if found else None
         return wait(find, 20)
 
-    def control(window, name, kind=None):
+    def control(window, name, kind):
         def find():
-            matches = [e for e in window.descendants() if e.element_info.name == name and
-                       (kind is None or e.element_info.control_type == kind)]
+            matches = window.descendants(title=name, control_type=kind)
             return matches[0] if len(matches) == 1 else None
         return wait(find, 10)
 

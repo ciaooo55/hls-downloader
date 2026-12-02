@@ -1132,7 +1132,12 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
     });
     let completed_task = Rc::new(RefCell::new(None::<String>));
-    let completed_notified = Rc::new(RefCell::new(HashSet::<String>::new()));
+    let completed_notified = Rc::new(RefCell::new(
+        known_tasks
+            .lock()
+            .map(|tasks| already_completed_task_ids(&tasks, &initial_recent_quick_tasks))
+            .unwrap_or_default(),
+    ));
 
     progress.on_command({
         let active_hud = Arc::clone(&active_hud);
@@ -3131,6 +3136,23 @@ fn decode_handoff_state_at(
         }
     }
     (pending, variants, recent_quick_tasks)
+}
+
+/// Tasks that finished before this presenter started must not raise the completion
+/// toast again when a later update (queue move, rename, reorder) touches them; only the
+/// recent quick tasks keep their cold-start toast.
+fn already_completed_task_ids(
+    tasks: &[TaskSnapshot],
+    recent_quick_task_ids: &HashSet<String>,
+) -> HashSet<String> {
+    tasks
+        .iter()
+        .filter(|task| {
+            matches!(task.status.as_str(), "completed" | "done")
+                && !recent_quick_task_ids.contains(&task.task_id)
+        })
+        .map(|task| task.task_id.clone())
+        .collect()
 }
 
 fn recent_quick_completed_tasks_for_cold_hud(
@@ -9006,6 +9028,11 @@ mod tests {
         let recovered = super::recent_quick_completed_tasks_for_cold_hud(&tasks, &recent_quick_ids);
         assert_eq!(recovered.len(), 1);
         assert_eq!(recovered[0].task_id, "task-recent-quick");
+        let already_notified = super::already_completed_task_ids(&tasks, &recent_quick_ids);
+        assert!(already_notified.contains("task-old-quick"));
+        assert!(already_notified.contains("task-normal"));
+        assert!(!already_notified.contains("task-recent-quick"));
+        assert!(!already_notified.contains("task-active"));
 
         // Event-loop snapshot replay (`W2-A1`): recovers both active tasks AND recent quick-completed
         // tasks that finished between `initial_client` snapshot and `event_loop` connect, while
