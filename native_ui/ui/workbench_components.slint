@@ -12,7 +12,6 @@ export component WorkbenchButton inherits Rectangle {
     in property <bool> danger: false;
     in property <bool> menu-item: false;
     in property <bool> outlined: false;
-    in property <bool> subtle: false;
     in property <bool> active: false;
     in property <bool> drag-source: false;
     in property <bool> open: false;
@@ -25,13 +24,13 @@ export component WorkbenchButton inherits Rectangle {
     horizontal-stretch: menu-item ? 1 : 0;
     border-radius: menu-item ? 6px : 7px;
     private property <bool> focus-visible: false;
-    border-width: outlined || primary || tonal || active || (danger && !menu-item && touch.has-hover && enabled) ? 1px : 0px;
+    border-width: 1px;
     border-color: primary ? Tokens.accent
         : active ? Tokens.accent-border
         : tonal ? (touch.has-hover && enabled ? Tokens.accent-border : Tokens.line)
         : danger && touch.has-hover && enabled ? Tokens.fail.with-alpha(0.45)
         : outlined && touch.has-hover && enabled ? Tokens.border-strong
-        : Tokens.line;
+        : outlined || primary || tonal || active ? Tokens.line : transparent;
     background: primary
         ? (touch.pressed && enabled ? Tokens.accent-pressed : touch.has-hover && enabled ? Tokens.accent-hover : Tokens.accent)
         : danger && touch.has-hover && enabled
@@ -45,20 +44,12 @@ export component WorkbenchButton inherits Rectangle {
                         : touch.has-hover && enabled
                             ? Tokens.control-hover
                             : outlined ? Tokens.surface : transparent;
-    drop-shadow-offset-y: subtle ? 0px : primary ? 2px : outlined ? 1px : 0px;
-    drop-shadow-blur: subtle ? 0px : primary ? 10px : outlined ? 2px : 0px;
-    drop-shadow-color: subtle || !enabled ? transparent : primary ? Tokens.accent.with-alpha(Tokens.dark ? 0.22 : 0.26) : outlined ? Tokens.shadow : transparent;
     opacity: enabled ? 1 : 0.52;
     animate background, border-color { duration: Tokens.motion-fast; }
     accessible-role: button; accessible-label: root.label; accessible-enabled: root.enabled;
     accessible-action-default => { if root.enabled { root.clicked(); } }
     forward-focus: focus;
     if root.hint != "" || root.icon-only: Tooltip { text: @markdown("\{root.hint != "" ? root.hint : root.label}"); }
-    if root.primary && !touch.pressed && root.enabled: Rectangle {
-        x: 1px; y: 1px; width: parent.width - 2px; height: 1px;
-        border-radius: max(0px, parent.border-radius - 1px);
-        background: Tokens.dark ? #ffffff40 : #ffffff38;
-    }
     FocusRing { x: -3px; y: -3px; width: root.width + 6px; height: root.height + 6px; radius: root.border-radius; shown: root.focus-visible && focus.has-focus; }
     content := HorizontalLayout {
         padding-left: root.icon-only ? 0px : root.primary ? 15px : 11px;

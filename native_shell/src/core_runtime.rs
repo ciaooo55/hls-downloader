@@ -755,6 +755,14 @@ impl CoreRuntime {
                     snapshot.available_actions = legal_actions(snapshot);
                     Some(snapshot.clone())
                 }
+                "finish" => {
+                    snapshot.status = "merging".into();
+                    snapshot.stage = "finishing_recording".into();
+                    snapshot.speed_bytes_per_sec = 0;
+                    snapshot.eta_seconds = None;
+                    snapshot.available_actions = legal_actions(snapshot);
+                    Some(snapshot.clone())
+                }
                 "pause" => {
                     snapshot.status = "paused".into();
                     snapshot.stage = "waiting".into();
@@ -925,6 +933,9 @@ impl CoreRuntime {
             let stale_active_progress = match snapshot.status.as_str() {
                 "canceled" | "cancelled" => !matches!(status, "canceled" | "cancelled"),
                 "completed" | "done" => !matches!(status, "completed" | "done"),
+                "merging" if snapshot.stage == "finishing_recording" => {
+                    matches!(status, "recording" | "downloading")
+                }
                 "paused" | "failed" => matches!(
                     status,
                     "downloading" | "recording" | "merging" | "checking" | "parsing"
@@ -986,8 +997,18 @@ impl CoreRuntime {
                     snapshot.error_attempt = 0;
                 }
             }
-            if effective_status == "recording" {
-                snapshot.is_live = true;
+            if !stale_active_progress {
+                if effective_status == "recording" {
+                    snapshot.is_live = true;
+                    if snapshot.resource_kind == ResourceKind::Hls {
+                        snapshot.resource_kind = ResourceKind::Live;
+                    }
+                } else if effective_status == "downloading"
+                    && snapshot.resource_kind == ResourceKind::Live
+                {
+                    snapshot.is_live = false;
+                    snapshot.resource_kind = ResourceKind::Hls;
+                }
             }
             snapshot.playback_ready = (matches!(effective_status.as_str(), "completed" | "done")
                 && !snapshot.output_missing)
@@ -1275,6 +1296,18 @@ pub(crate) fn legal_actions(snapshot: &TaskSnapshot) -> Vec<String> {
             "queue_down".into(),
             "queue_bottom".into(),
         ],
+        // Open HTTP-FLV streams cannot resume from the previous byte offset.
+        "recording" if snapshot.is_live && snapshot.resource_kind == ResourceKind::File => {
+            vec!["finish".into(), "cancel".into(), "delete".into()]
+        }
+        "recording" if snapshot.is_live => {
+            vec![
+                "finish".into(),
+                "pause".into(),
+                "cancel".into(),
+                "delete".into(),
+            ]
+        }
         "downloading" | "recording" | "merging" | "checking" | "parsing" => {
             vec!["pause".into(), "cancel".into(), "delete".into()]
         }
@@ -1891,6 +1924,40 @@ mod tests {
         assert!(retrying.error_hint.is_empty());
         assert!(retrying.http_status.is_none());
         assert_eq!(retrying.error_attempt, 0);
+    }
+
+    #[test]
+    fn late_recording_progress_cannot_reopen_a_finished_recording() {
+        let mut runtime = CoreRuntime::new();
+        runtime.handle(CoreCommand::CreateTask { spec: task() });
+        let progress = |stage: &str, status: &str| CoreCommand::UpdateProgress {
+            task_id: "task-1".into(),
+            downloaded_bytes: 32,
+            total_bytes: None,
+            speed_bytes_per_sec: 3,
+            stage: stage.into(),
+            status: status.into(),
+        };
+        runtime.handle(progress("transfer", "recording"));
+        let active = runtime.snapshot("task-1").unwrap();
+        assert!(active.available_actions.iter().any(|a| a == "finish"));
+        if active.resource_kind == ResourceKind::File {
+            assert!(!active.available_actions.iter().any(|a| a == "pause"));
+        }
+        runtime.handle(CoreCommand::TaskAction {
+            task_id: "task-1".into(),
+            action: "finish".into(),
+        });
+        runtime.handle(progress("transfer", "recording"));
+        let saving = runtime.snapshot("task-1").unwrap();
+        assert_eq!(saving.status, "merging");
+        assert!(!saving
+            .available_actions
+            .iter()
+            .any(|action| action == "finish"));
+        runtime.handle(progress("merging", "merging"));
+        runtime.handle(progress("finished", "completed"));
+        assert_eq!(runtime.snapshot("task-1").unwrap().status, "completed");
     }
 
     #[test]

@@ -17,44 +17,12 @@ pub fn classify_url(url: &str) -> ResourceKind {
     } else if lower.starts_with("ftp://") || lower.starts_with("ftps://") {
         ResourceKind::Ftp
     } else if path.ends_with(".m3u8") || lower.contains("vnd.apple.mpegurl") {
-        if path_marks_live(path) || query_marks_live(&lower) {
-            ResourceKind::Live
-        } else {
-            ResourceKind::Hls
-        }
+        ResourceKind::Hls
     } else if path.ends_with(".mpd") || lower.contains("dash+xml") {
         ResourceKind::Dash
     } else {
         ResourceKind::File
     }
-}
-
-fn path_marks_live(url_without_query: &str) -> bool {
-    let path = if let Some((_, authority_and_path)) = url_without_query.split_once("://") {
-        authority_and_path
-            .find('/')
-            .map(|index| &authority_and_path[index..])
-            .unwrap_or("")
-    } else {
-        url_without_query
-    };
-    path.split(|character: char| !character.is_ascii_alphanumeric())
-        .any(|token| token.eq_ignore_ascii_case("live"))
-}
-
-fn query_marks_live(url: &str) -> bool {
-    let resource = url.split('#').next().unwrap_or(url);
-    let Some((_, query)) = resource.split_once('?') else {
-        return false;
-    };
-    query.split('&').any(|pair| {
-        let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
-        if !key.eq_ignore_ascii_case("live") {
-            return false;
-        }
-        let value = value.trim().to_ascii_lowercase();
-        value.is_empty() || !matches!(value.as_str(), "0" | "false" | "no" | "off")
-    })
 }
 
 fn is_http_resource_url(url: &str) -> bool {
@@ -92,13 +60,14 @@ pub fn probe_with_harvest(
     ),
     String,
 > {
-    probe_with_harvest_context(url, &Default::default(), "")
+    probe_with_harvest_context(url, &Default::default(), "", None)
 }
 
 pub fn probe_with_harvest_context(
     url: &str,
     headers: &std::collections::HashMap<String, String>,
     proxy: &str,
+    selection: Option<&crate::TaskSpec>,
 ) -> Result<
     (
         ResourceKind,
@@ -115,11 +84,15 @@ pub fn probe_with_harvest_context(
     if !crate::http_engine::remote_resource_url_allowed(url) {
         return Err("链接协议不受支持".into());
     }
-    let path_lower = url
-        .split(['?', '#'])
-        .next()
-        .unwrap_or(url)
-        .to_ascii_lowercase();
+    let _network = crate::http_engine::set_media_network_scope(Some(
+        crate::http_engine::entry_network_scope(url, proxy),
+    ));
+    let inspect = |playlist| {
+        crate::media::with_media_headers(url, headers, || {
+            crate::media::inspect_hls(playlist, headers, proxy, selection)
+        })
+    };
+    let mut dynamic_dash = false;
     let mut kind = classify_url(url);
     let mut variants = Vec::new();
     let mut harvest = Vec::new();
@@ -136,8 +109,7 @@ pub fn probe_with_harvest_context(
             return Err(format!("识别播放列表失败 HTTP {status}"));
         }
         let playlist = crate::media::parse_playlist(&String::from_utf8_lossy(&body), &final_url)?;
-        variants = crate::media::variant_choices(&playlist);
-        variants.extend(crate::media::audio_choices(&playlist));
+        (kind, variants) = inspect(playlist)?;
     } else if kind == ResourceKind::Dash {
         let (status, body, final_url) = crate::http_engine::fetch_manifest_bytes(
             url,
@@ -151,6 +123,7 @@ pub fn probe_with_harvest_context(
             return Err(format!("识别 DASH 失败 HTTP {status}"));
         }
         let manifest = crate::media::parse_mpd(&String::from_utf8_lossy(&body), &final_url)?;
+        dynamic_dash = manifest.dynamic;
         variants = crate::media::representation_choices(&manifest);
         variants.extend(crate::media::dash_audio_choices(&manifest));
     } else if kind == ResourceKind::File && is_http_resource_url(url) {
@@ -165,17 +138,12 @@ pub fn probe_with_harvest_context(
                 let text = String::from_utf8_lossy(&body);
                 if text.contains("#EXTM3U") {
                     if let Ok(playlist) = crate::media::parse_playlist(&text, &final_url) {
-                        kind = if path_marks_live(&path_lower) || query_marks_live(url) {
-                            ResourceKind::Live
-                        } else {
-                            ResourceKind::Hls
-                        };
-                        variants = crate::media::variant_choices(&playlist);
-                        variants.extend(crate::media::audio_choices(&playlist));
+                        (kind, variants) = inspect(playlist)?;
                     }
                 } else if text.contains("<MPD") || text.contains("urn:mpeg:dash") {
                     if let Ok(manifest) = crate::media::parse_mpd(&text, &final_url) {
                         kind = ResourceKind::Dash;
+                        dynamic_dash = manifest.dynamic;
                         variants = crate::media::representation_choices(&manifest);
                         variants.extend(crate::media::dash_audio_choices(&manifest));
                     }
@@ -187,31 +155,39 @@ pub fn probe_with_harvest_context(
             Ok(_) => {}
             Err(error) => {
                 let msg = error.to_string();
-                let lower = msg.to_ascii_lowercase();
-                if msg.contains("允许的域名")
-                    || msg.contains("代理")
-                    || lower.contains("private network")
-                    || lower.contains("permitted network")
-                    || lower.contains("punycode")
-                    || lower.contains("disallowed")
-                    || lower.contains("redirect")
-                    || lower.contains("local host")
-                    || lower.contains("not configured")
-                    || lower.contains("proxy")
-                {
+                if is_probe_security_error(&msg) {
                     return Err(msg);
                 }
             }
         }
     }
+    let kind_name = if dynamic_dash {
+        "DASH 直播"
+    } else {
+        kind_label(kind)
+    };
     let label = if !harvest.is_empty() {
         format!("页面 · {} 个链接", harvest.len())
     } else if variants.is_empty() {
-        kind_label(kind).to_string()
+        kind_name.to_string()
     } else {
-        format!("{} · {} 个画质", kind_label(kind), variants.len())
+        format!("{} · {} 个画质", kind_name, variants.len())
     };
     Ok((kind, label, variants, harvest))
+}
+
+pub(crate) fn is_probe_security_error(msg: &str) -> bool {
+    let lower = msg.to_ascii_lowercase();
+    msg.contains("允许的域名")
+        || msg.contains("代理")
+        || lower.contains("private network")
+        || lower.contains("permitted network")
+        || lower.contains("punycode")
+        || lower.contains("disallowed")
+        || lower.contains("redirect")
+        || lower.contains("local host")
+        || lower.contains("not configured")
+        || lower.contains("proxy")
 }
 
 fn looks_html(text: &str) -> bool {
@@ -257,12 +233,45 @@ mod tests {
     }
 
     #[test]
+    fn hls_probe_follows_the_media_playlist_for_opaque_and_named_urls() {
+        fn response(body: &str) -> String {
+            format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            )
+        }
+        let master = "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=500000\ntrack\n";
+        for (path, master_first, end, expected) in [
+            ("archive.m3u8", false, "", ResourceKind::Live),
+            ("channel", true, "", ResourceKind::Live),
+            (
+                "live/master.m3u8",
+                true,
+                "#EXT-X-ENDLIST",
+                ResourceKind::Hls,
+            ),
+            ("live", false, "#EXT-X-ENDLIST", ResourceKind::Hls),
+        ] {
+            let media = format!("#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXTINF:4,\nseg.ts\n{end}\n");
+            let mut responses = Vec::new();
+            if master_first {
+                responses.push(response(master));
+            }
+            responses.push(response(&media));
+            let (origin, server) = crate::http_engine::serve_redirect_test_responses(responses);
+            let (kind, _, variants) = probe_url(&format!("{origin}/{path}")).unwrap();
+            assert_eq!(kind, expected);
+            assert_eq!(!variants.is_empty(), master_first);
+            server.join().unwrap();
+        }
+    }
+
+    #[test]
     fn query_values_do_not_reclassify_the_resource_path() {
         assert_eq!(
             classify_url("https://cdn/movie.m3u8#?live=1"),
             ResourceKind::Hls
         );
-        assert!(!query_marks_live("https://cdn/media#?live=1"));
         assert_eq!(
             classify_url("https://cdn/file#application/dash+xml"),
             ResourceKind::File
@@ -281,11 +290,11 @@ mod tests {
         );
         assert_eq!(
             classify_url("https://cdn/live/channel.m3u8?token=session"),
-            ResourceKind::Live
+            ResourceKind::Hls
         );
         assert_eq!(
             classify_url("https://cdn/movie.m3u8?live=1"),
-            ResourceKind::Live
+            ResourceKind::Hls
         );
         assert_eq!(
             classify_url("https://cdn/movie.m3u8?live=false"),
@@ -299,15 +308,9 @@ mod tests {
             classify_url("https://cdn/manifest.mpd.json"),
             ResourceKind::File
         );
-        for value in ["FALSE", "False", "NO", "Off"] {
-            assert!(
-                !query_marks_live(&format!("https://cdn/movie.m3u8?live={value}")),
-                "live={value} must remain false"
-            );
-        }
         assert_eq!(
             classify_url("https://cdn/opaque?content_type=application/vnd.apple.mpegurl&live=1"),
-            ResourceKind::Live
+            ResourceKind::Hls
         );
         assert_eq!(
             classify_url("https://cdn/opaque?content_type=application/vnd.apple.mpegurl"),
@@ -316,7 +319,7 @@ mod tests {
     }
 
     #[test]
-    fn live_path_detection_uses_path_tokens_not_hostname_or_substrings() {
+    fn live_url_labels_do_not_override_playlist_detection() {
         assert_eq!(
             classify_url("https://live.example.com/movie.m3u8"),
             ResourceKind::Hls
@@ -331,15 +334,15 @@ mod tests {
         );
         assert_eq!(
             classify_url("https://cdn/live/channel.m3u8"),
-            ResourceKind::Live
+            ResourceKind::Hls
         );
         assert_eq!(
             classify_url("https://cdn/events/live.m3u8"),
-            ResourceKind::Live
+            ResourceKind::Hls
         );
         assert_eq!(
             classify_url("https://cdn/events/my-live-stream.m3u8"),
-            ResourceKind::Live
+            ResourceKind::Hls
         );
     }
 }

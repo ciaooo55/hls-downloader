@@ -25,6 +25,21 @@ export struct TaskMenuRow { label: string, action: string, icon: string, enabled
 export struct TaskColumn { id: string, label: string, width: float }
 export struct ToolbarItem { action: string, label: string, icon: string }
 
+component BoxSelectionHandle inherits TouchArea {
+    callback begin(length, length, bool);
+    callback update(length, length);
+    callback end();
+    pointer-event(event) => {
+        if event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
+            root.begin(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y, event.modifiers.control);
+        }
+        if event.kind == PointerEventKind.up || event.kind == PointerEventKind.cancel { root.end(); }
+    }
+    moved => {
+        if self.pressed { root.update(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y); }
+    }
+}
+
 component HeaderCell inherits Rectangle {
     in property <string> label;
     in property <bool> sortable: true;
@@ -116,15 +131,15 @@ component TaskInspector inherits Rectangle {
                 WorkbenchIcon { name: "panel-right"; ink: Tokens.accent; width: 16px; height: 16px; y: (parent.height - self.height) / 2; }
                 Text { text: "任务检视"; color: Tokens.ink; font-size: 13px; font-weight: 700; vertical-alignment: center; horizontal-stretch: 1; }
                 if root.title-text != "" && root.can-open-folder: WorkbenchButton {
-                    label: "打开位置"; icon: "folder"; icon-only: true; subtle: true; width: 28px; height: 28px; y: (parent.height - self.height) / 2;
+                    label: "打开位置"; icon: "folder"; icon-only: true; width: 28px; height: 28px; y: (parent.height - self.height) / 2;
                     clicked => { root.open-folder(); }
                 }
                 if root.title-text != "": WorkbenchButton {
-                    label: "完整详情"; icon: "details"; icon-only: true; subtle: true; width: 28px; height: 28px; y: (parent.height - self.height) / 2;
+                    label: "完整详情"; icon: "details"; icon-only: true; width: 28px; height: 28px; y: (parent.height - self.height) / 2;
                     clicked => { root.open-details(); }
                 }
                 WorkbenchButton {
-                    label: "收起检视"; hint: "收起检视抽屉 (Alt+I)"; icon: "chevron-right"; icon-only: true; subtle: true; width: 28px; height: 28px; y: (parent.height - self.height) / 2;
+                    label: "收起检视"; hint: "收起检视抽屉 (Alt+I)"; icon: "chevron-right"; icon-only: true; width: 28px; height: 28px; y: (parent.height - self.height) / 2;
                     clicked => { root.collapse(); }
                 }
             }
@@ -256,7 +271,7 @@ component TaskInspector inherits Rectangle {
                         HorizontalLayout {
                             Text { text: "实时日志"; color: Tokens.muted; font-size: 11px; font-weight: 600; vertical-alignment: center; horizontal-stretch: 1; }
                             WorkbenchButton {
-                                label: "查看完整日志"; icon: "details"; subtle: true; height: 24px;
+                                label: "查看完整日志"; icon: "details"; height: 24px;
                                 clicked => { root.open-details(); }
                             }
                         }
@@ -342,7 +357,8 @@ export component WorkbenchWindow inherits Window {
     out property <length> sidebar-width: compact-sidebar ? 64px : 228px;
     out property <length> content-inset: viewport-width < 900px ? 12px : 16px;
     out property <length> row-height: 64px;
-    private property <length> task-scroll-y: 0px;
+    out property <bool> box-selecting: false;
+    out property <length> task-scroll-y: 0px;
     private property <int> drag-source-index: -1;
     private property <int> drag-target-index: -1;
     in-out property <bool> queues-expanded: true;
@@ -398,6 +414,9 @@ export component WorkbenchWindow inherits Window {
     forward-focus: keyboard;
     callback action(string);
     callback select-row(string, bool, bool);
+    callback begin-box-selection(bool);
+    callback box-select(int, int);
+    callback end-box-selection();
     callback filter(string);
     callback sort(string);
     callback place-row(string, string);
@@ -415,6 +434,9 @@ export component WorkbenchWindow inherits Window {
             root.shift-down = event.modifiers.shift;
             if (root.media-fullscreen) {
                 if (event.text == Key.Escape) { root.media-action("escape"); return accept; }
+                if (event.text == " ") { root.media-action(root.media-state.paused ? "resume" : "pause"); return accept; }
+                if (event.text == Key.LeftArrow) { root.media-action("seek_back"); return accept; }
+                if (event.text == Key.RightArrow) { root.media-action("seek_fwd"); return accept; }
                 return reject;
             }
             if (event.text == Key.Escape && search.has-focus) {
@@ -423,7 +445,7 @@ export component WorkbenchWindow inherits Window {
                 return accept;
             }
             if (event.modifiers.control && (event.text == "a" || event.text == "A") && !search.has-focus) { root.key-command("select_all", true, false); return accept; }
-            if (event.text == Key.Escape) { root.media-action("escape"); root.context-open = false; root.tools-open = false; root.key-command("clear_selection", false, false); return accept; }
+            if (event.text == Key.Escape) { root.box-selecting = false; root.media-action("escape"); root.context-open = false; root.tools-open = false; root.key-command("clear_selection", false, false); return accept; }
             if (event.text == Key.Delete && !search.has-focus) { root.action("delete"); return accept; }
             if (event.text == Key.Return && !search.has-focus) { root.action("details"); return accept; }
             if (event.text == Key.UpArrow && !search.has-focus) { root.key-command("up", event.modifiers.control, event.modifiers.shift); return accept; }
@@ -544,7 +566,7 @@ export component WorkbenchWindow inherits Window {
                                                 label: entry.group == "queues" ? "展开或收起队列" : "展开或收起分类";
                                                 y: (parent.height - self.height) / 2;
                                                 icon: (entry.group == "queues" ? root.queues-expanded : root.categories-expanded) ? "chevron-up" : "chevron-down";
-                                                icon-only: true; subtle: true; width: 24px; height: 24px;
+                                                icon-only: true; width: 24px; height: 24px;
                                                 clicked => { if entry.group == "queues" { root.queues-expanded = !root.queues-expanded; } else { root.categories-expanded = !root.categories-expanded; } }
                                             }
                                         }
@@ -737,7 +759,6 @@ export component WorkbenchWindow inherits Window {
                                     icon: item.icon;
                                     primary: item.action == "new";
                                     tonal: item.action == "paste";
-                                    subtle: item.action != "new" && item.action != "paste";
                                     icon-only: item.action == "new" ? root.viewport-width < 820px
                                         : item.action == "paste" ? (root.viewport-width < 1180px || (root.selected-count > 0 && root.viewport-width < 1520px))
                                         : root.viewport-width < 1480px;
@@ -764,9 +785,9 @@ export component WorkbenchWindow inherits Window {
                                     sel-layout := HorizontalLayout {
                                         padding-left: 10px; padding-right: 4px; spacing: 2px;
                                         Text { text: "已选 " + root.selected-count + " 项"; color: Tokens.accent; font-size: 11.5px; font-weight: 600; vertical-alignment: center; }
-                                        if root.viewport-width >= 760px: WorkbenchButton { label: "移动到队列"; icon: "queue"; icon-only: true; subtle: true; width: 26px; height: 26px; y: (parent.height - self.height) / 2; clicked => { root.action("queues"); } }
-                                        WorkbenchButton { label: "删除所选任务"; icon: "delete"; danger: true; icon-only: true; subtle: true; width: 26px; height: 26px; y: (parent.height - self.height) / 2; enabled: root.can-delete; clicked => { root.action("delete"); } }
-                                        WorkbenchButton { label: "取消选择"; icon: "close"; icon-only: true; subtle: true; width: 26px; height: 26px; y: (parent.height - self.height) / 2; clicked => { root.key-command("clear_selection", false, false); } }
+                                        if root.viewport-width >= 760px: WorkbenchButton { label: "移动到队列"; icon: "queue"; icon-only: true; width: 26px; height: 26px; y: (parent.height - self.height) / 2; clicked => { root.action("queues"); } }
+                                        WorkbenchButton { label: "删除所选任务"; icon: "delete"; danger: true; icon-only: true; width: 26px; height: 26px; y: (parent.height - self.height) / 2; enabled: root.can-delete; clicked => { root.action("delete"); } }
+                                        WorkbenchButton { label: "取消选择"; icon: "close"; icon-only: true; width: 26px; height: 26px; y: (parent.height - self.height) / 2; clicked => { root.key-command("clear_selection", false, false); } }
                                     }
                                 }
                             }
@@ -808,7 +829,7 @@ export component WorkbenchWindow inherits Window {
                                         }
                                     }
                                     if root.query != "": WorkbenchButton {
-                                        label: "清除搜索"; icon: "close"; icon-only: true; subtle: true; width: 22px; height: 22px;
+                                        label: "清除搜索"; icon: "close"; icon-only: true; width: 22px; height: 22px;
                                         y: (parent.height - self.height) / 2;
                                         clicked => { root.query = ""; root.query-edited(""); }
                                     }
@@ -816,11 +837,11 @@ export component WorkbenchWindow inherits Window {
                             }
 
                             // 轻量次级图标按钮群（带悬停提示；620x480 窄窗下亦保持导入/导出/工具/设置完整可见）
-                            WorkbenchButton { label: "导入"; hint: "导入种子或链接列表"; icon: "import"; subtle: true; icon-only: true; y: (parent.height - self.height) / 2; clicked => { root.action("import"); } }
-                            WorkbenchButton { label: "导出"; hint: "导出任务列表"; icon: "export"; subtle: true; icon-only: true; y: (parent.height - self.height) / 2; clicked => { root.action("export"); } }
-                            if root.viewport-width >= 780px: WorkbenchButton { label: "刷新"; hint: "刷新任务快照"; icon: "refresh"; subtle: true; icon-only: true; y: (parent.height - self.height) / 2; clicked => { root.action("refresh"); } }
+                            WorkbenchButton { label: "导入"; hint: "导入种子或链接列表"; icon: "import"; icon-only: true; y: (parent.height - self.height) / 2; clicked => { root.action("import"); } }
+                            WorkbenchButton { label: "导出"; hint: "导出任务列表"; icon: "export"; icon-only: true; y: (parent.height - self.height) / 2; clicked => { root.action("export"); } }
+                            if root.viewport-width >= 780px: WorkbenchButton { label: "刷新"; hint: "刷新任务快照"; icon: "refresh"; icon-only: true; y: (parent.height - self.height) / 2; clicked => { root.action("refresh"); } }
                             tools-button := WorkbenchButton {
-                                label: "工具"; hint: self.icon-only ? "更多批量、抓取、投屏与系统工具" : ""; icon: "more"; open: root.tools-open; subtle: true;
+                                label: "工具"; hint: self.icon-only ? "更多批量、抓取、投屏与系统工具" : ""; icon: "more"; open: root.tools-open;
                                 icon-only: root.viewport-width < 1320px;
                                 y: (parent.height - self.height) / 2;
                                 clicked => { root.context-open = false; root.tools-x = self.absolute-position.x; root.tools-y = self.absolute-position.y + self.height + 4px; root.tools-open = !root.tools-open; }
@@ -830,7 +851,6 @@ export component WorkbenchWindow inherits Window {
                                 hint: self.icon-only ? "切换右侧实时任务检视抽屉 (Alt+I)" : "";
                                 icon: root.inspector-open ? "chevron-right" : "chevron-left";
                                 active: root.inspector-open;
-                                subtle: !root.inspector-open;
                                 icon-only: root.viewport-width < 1480px;
                                 y: (parent.height - self.height) / 2;
                                 clicked => {
@@ -840,8 +860,8 @@ export component WorkbenchWindow inherits Window {
                                 }
                             }
                             if root.viewport-width >= 760px: Rectangle { width: 1px; height: 20px; y: (parent.height - self.height) / 2; background: Tokens.hairline; }
-                            WorkbenchButton { label: "设置"; hint: "设置 (Ctrl+,)"; icon: "settings"; subtle: true; icon-only: true; y: (parent.height - self.height) / 2; clicked => { root.action("settings"); } }
-                            if root.viewport-width >= 760px: WorkbenchButton { label: "切换主题"; hint: "切换主题（跟随系统 / 浅色 / 深色）"; icon: Tokens.dark ? "sun" : "theme"; subtle: true; icon-only: true; y: (parent.height - self.height) / 2; clicked => { root.action("theme"); } }
+                            WorkbenchButton { label: "设置"; hint: "设置 (Ctrl+,)"; icon: "settings"; icon-only: true; y: (parent.height - self.height) / 2; clicked => { root.action("settings"); } }
+                            if root.viewport-width >= 760px: WorkbenchButton { label: "切换主题"; hint: "切换主题（跟随系统 / 浅色 / 深色）"; icon: Tokens.dark ? "sun" : "theme"; icon-only: true; y: (parent.height - self.height) / 2; clicked => { root.action("theme"); } }
                         }
                         Rectangle { y: parent.height - 1px; height: 1px; background: Tokens.line; }
                     }
@@ -981,199 +1001,284 @@ export component WorkbenchWindow inherits Window {
                                             }
 
                                             // 虚拟化任务行列表（64px 行高）
-                                            if root.tasks.length > 0: task-list := ListView {
-                                                viewport-y <=> root.task-scroll-y;
-                                                for row[index] in root.tasks: Rectangle {
-                                                    height: root.row-height;
-                                                    if index < root.tasks.length - 1: Rectangle {
-                                                        height: 1px; x: 16px; y: parent.height - 1px; width: parent.width - 32px;
-                                                        background: Tokens.hairline;
+                                            if root.tasks.length > 0: task-area := Rectangle {
+                                                vertical-stretch: 1;
+                                                clip: true;
+                                                in property <bool> selecting: root.box-selecting;
+                                                changed selecting => { if !self.selecting { self.dragging = false; } }
+                                                private property <bool> dragging: false;
+                                                private property <length> start-x;
+                                                private property <length> start-y;
+                                                private property <length> pointer-x;
+                                                private property <length> pointer-y;
+                                                private property <length> first-y: min(self.start-y, self.pointer-y - root.task-scroll-y);
+                                                private property <length> last-y: max(self.start-y, self.pointer-y - root.task-scroll-y);
+                                                function begin-selection(x: length, y: length, additive: bool) {
+                                                    keyboard.focus();
+                                                    root.context-open = false;
+                                                    root.box-selecting = true;
+                                                    self.dragging = false;
+                                                    self.start-x = x - self.absolute-position.x;
+                                                    self.start-y = y - self.absolute-position.y - root.task-scroll-y;
+                                                    self.pointer-x = self.start-x;
+                                                    self.pointer-y = y - self.absolute-position.y;
+                                                    root.begin-box-selection(additive);
+                                                }
+                                                function update-selection(x: length, y: length) {
+                                                    if !root.box-selecting { return; }
+                                                    self.pointer-x = x - self.absolute-position.x;
+                                                    self.pointer-y = y - self.absolute-position.y;
+                                                    if abs(self.pointer-x - self.start-x) >= 4px || abs(self.pointer-y - root.task-scroll-y - self.start-y) >= 4px {
+                                                        self.dragging = true;
                                                     }
-                                                    Rectangle {
-                                                        x: 6px; y: 3px;
-                                                        width: parent.width - 12px - (task-list.viewport-height > task-list.visible-height ? 8px : 0px);
-                                                        height: parent.height - 6px;
-                                                        border-radius: 8px;
-                                                        background: row.selected ? Tokens.selected : row-touch.pressed ? Tokens.surface-3 : row-touch.has-hover ? Tokens.surface-2 : transparent;
-                                                        border-width: row.selected ? 1px : 0px;
-                                                        border-color: Tokens.accent-border;
-                                                        animate background, border-color { duration: Tokens.motion-fast; }
+                                                    if self.dragging {
+                                                        root.box-select(max(0, floor(self.first-y / root.row-height)), min(root.tasks.length, ceil(self.last-y / root.row-height)));
                                                     }
-                                                    if row.selected: Rectangle {
-                                                        x: 6px; y: 14px; width: 3px; height: parent.height - 28px; border-radius: 1.5px;
-                                                        background: Tokens.accent;
+                                                }
+                                                function finish-selection() {
+                                                    if root.box-selecting {
+                                                        if !self.dragging { root.box-select(0, 0); }
+                                                        root.box-selecting = false;
+                                                        root.end-box-selection();
                                                     }
-                                                    row-touch := TouchArea {
-                                                        accessible-role: list-item; accessible-label: row.name + " " + row.status;
-                                                        pointer-event(event) => {
-                                                            if event.kind == PointerEventKind.down {
-                                                                keyboard.focus();
-                                                                if event.button != PointerEventButton.right || !row.selected { root.select-row(row.id, event.modifiers.control, event.modifiers.shift); }
-                                                                if event.button == PointerEventButton.right {
-                                                                    root.context-x = self.absolute-position.x + self.mouse-x;
-                                                                    root.context-y = self.absolute-position.y + self.mouse-y;
-                                                                    root.context-open = true;
-                                                                }
-                                                            }
+                                                }
+                                                task-list := ListView {
+                                                    width: parent.width; height: parent.height;
+                                                    viewport-y <=> root.task-scroll-y;
+                                                    for row[index] in root.tasks: Rectangle {
+                                                        height: root.row-height;
+                                                        if index < root.tasks.length - 1: Rectangle {
+                                                            height: 1px; x: 16px; y: parent.height - 1px; width: parent.width - 32px;
+                                                            background: Tokens.hairline;
                                                         }
-                                                        double-clicked => { root.action("details"); }
-                                                    }
-                                                    HorizontalLayout {
-                                                        spacing: 0px;
-                                                        for column in root.columns: Rectangle {
-                                                            width: column.width * 1px; horizontal-stretch: 0;
-
-                                                            if column.id == "name": HorizontalLayout {
-                                                                padding-left: 14px; padding-right: 12px; spacing: 12px;
-                                                                HotCheckBox { checked <=> row.selected; width: 20px; accessible-label: "选择 " + row.name; toggled => { root.select-row(row.id, true, false); } }
-                                                                FileTile { kind: row.kind; y: (parent.height - self.height) / 2; }
-                                                                VerticalLayout {
-                                                                    alignment: center; spacing: 4px; horizontal-stretch: 1; min-width: 0px;
-                                                                    Text {
-                                                                        text: row.name;
-                                                                        color: Tokens.ink;
-                                                                        overflow: elide;
-                                                                        font-size: 13.5px;
-                                                                        font-weight: 700;
+                                                        Rectangle {
+                                                            x: 6px; y: 3px;
+                                                            width: parent.width - 12px - (task-list.viewport-height > task-list.visible-height ? 8px : 0px);
+                                                            height: parent.height - 6px;
+                                                            border-radius: 8px;
+                                                            background: row.selected ? Tokens.selected : row-touch.pressed ? Tokens.surface-3 : row-touch.has-hover ? Tokens.surface-2 : transparent;
+                                                            border-width: 1px;
+                                                            border-color: row.selected ? Tokens.accent-border : transparent;
+                                                            animate background, border-color { duration: Tokens.motion-fast; }
+                                                        }
+                                                        if row.selected: Rectangle {
+                                                            x: 6px; y: 14px; width: 3px; height: parent.height - 28px; border-radius: 1.5px;
+                                                            background: Tokens.accent;
+                                                        }
+                                                        row-touch := TouchArea {
+                                                            accessible-role: list-item; accessible-label: row.name + " " + row.status;
+                                                            pointer-event(event) => {
+                                                                if event.kind == PointerEventKind.down {
+                                                                    keyboard.focus();
+                                                                    if event.button == PointerEventButton.right {
+                                                                        if !row.selected { root.select-row(row.id, false, false); }
+                                                                        root.context-x = self.absolute-position.x + self.mouse-x;
+                                                                        root.context-y = self.absolute-position.y + self.mouse-y;
+                                                                        root.context-open = true;
+                                                                    } else if event.button == PointerEventButton.left {
+                                                                        task-area.begin-selection(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y, event.modifiers.control);
                                                                     }
-                                                                    HorizontalLayout {
-                                                                        spacing: 6px;
-                                                                        alignment: start;
-                                                                        if row.protocol != "": Rectangle {
-                                                                            height: 16px;
-                                                                            width: proto-lbl.preferred-width + 10px;
-                                                                            y: (parent.height - self.height) / 2;
-                                                                            border-radius: 4px;
-                                                                            background: row.protocol == "BT" ? Tokens.torrent-bg : Tokens.info-bg;
-                                                                            border-width: 1px;
-                                                                            border-color: row.protocol == "BT" ? Tokens.torrent-border : Tokens.accent-border;
-                                                                            proto-lbl := Text {
-                                                                                text: row.protocol;
-                                                                                color: row.protocol == "BT" ? Tokens.torrent-ink : Tokens.info;
-                                                                                font-size: 9.5px;
-                                                                                font-weight: 700;
-                                                                                horizontal-alignment: center;
-                                                                                vertical-alignment: center;
-                                                                            }
-                                                                        }
+                                                                } else if event.kind == PointerEventKind.up && event.button == PointerEventButton.left && root.box-selecting {
+                                                                    if !task-area.dragging { root.select-row(row.id, event.modifiers.control, event.modifiers.shift); }
+                                                                    root.box-selecting = false;
+                                                                    root.end-box-selection();
+                                                                } else if event.kind == PointerEventKind.cancel && root.box-selecting {
+                                                                    root.box-selecting = false;
+                                                                    root.end-box-selection();
+                                                                }
+                                                            }
+                                                            moved => {
+                                                                if self.pressed && root.box-selecting { task-area.update-selection(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y); }
+                                                            }
+                                                            double-clicked => { root.action("details"); }
+                                                        }
+                                                        HorizontalLayout {
+                                                            spacing: 0px;
+                                                            for column in root.columns: Rectangle {
+                                                                width: column.width * 1px; horizontal-stretch: 0;
+
+                                                                if column.id == "name": HorizontalLayout {
+                                                                    padding-left: 14px; padding-right: 12px; spacing: 12px;
+                                                                    HotCheckBox { checked <=> row.selected; width: 20px; accessible-label: "选择 " + row.name; toggled => { root.select-row(row.id, true, false); } }
+                                                                    FileTile { kind: row.kind; y: (parent.height - self.height) / 2; }
+                                                                    VerticalLayout {
+                                                                        alignment: center; spacing: 4px; horizontal-stretch: 1; min-width: 0px;
                                                                         Text {
-                                                                            text: row.metadata;
-                                                                            color: Tokens.faint;
+                                                                            text: row.name;
+                                                                            color: Tokens.ink;
                                                                             overflow: elide;
-                                                                            font-size: 11px;
-                                                                            vertical-alignment: center;
-                                                                            horizontal-stretch: 1;
-                                                                            min-width: 0px;
+                                                                            font-size: 13.5px;
+                                                                            font-weight: 700;
+                                                                        }
+                                                                        HorizontalLayout {
+                                                                            spacing: 6px;
+                                                                            alignment: start;
+                                                                            if row.protocol != "": Rectangle {
+                                                                                height: 16px;
+                                                                                width: proto-lbl.preferred-width + 10px;
+                                                                                y: (parent.height - self.height) / 2;
+                                                                                border-radius: 4px;
+                                                                                background: row.protocol == "BT" ? Tokens.torrent-bg : Tokens.info-bg;
+                                                                                border-width: 1px;
+                                                                                border-color: row.protocol == "BT" ? Tokens.torrent-border : Tokens.accent-border;
+                                                                                proto-lbl := Text {
+                                                                                    text: row.protocol;
+                                                                                    color: row.protocol == "BT" ? Tokens.torrent-ink : Tokens.info;
+                                                                                    font-size: 9.5px;
+                                                                                    font-weight: 700;
+                                                                                    horizontal-alignment: center;
+                                                                                    vertical-alignment: center;
+                                                                                }
+                                                                            }
+                                                                            Text {
+                                                                                text: row.metadata;
+                                                                                color: Tokens.faint;
+                                                                                overflow: elide;
+                                                                                font-size: 11px;
+                                                                                vertical-alignment: center;
+                                                                                horizontal-stretch: 1;
+                                                                                min-width: 0px;
+                                                                            }
                                                                         }
                                                                     }
                                                                 }
-                                                            }
 
-                                                            if column.id == "size" || column.id == "speed": Text {
-                                                                x: root.compact-columns ? 10px : 16px;
-                                                                width: parent.width - self.x - 4px;
-                                                                text: column.id == "size" ? row.size : row.speed;
-                                                                color: column.id == "speed" && row.speed != "—" ? Tokens.ink : Tokens.muted;
-                                                                vertical-alignment: center;
-                                                                font-size: 12px;
-                                                                font-weight: column.id == "speed" && row.speed != "—" ? 600 : 400;
-                                                                overflow: elide;
-                                                            }
+                                                                if column.id == "size" || column.id == "speed": Text {
+                                                                    x: root.compact-columns ? 10px : 16px;
+                                                                    width: parent.width - self.x - 4px;
+                                                                    text: column.id == "size" ? row.size : row.speed;
+                                                                    color: column.id == "speed" && row.speed != "—" ? Tokens.ink : Tokens.muted;
+                                                                    vertical-alignment: center;
+                                                                    font-size: 12px;
+                                                                    font-weight: column.id == "speed" && row.speed != "—" ? 600 : 400;
+                                                                    overflow: elide;
+                                                                }
 
-                                                            if column.id == "progress": HorizontalLayout {
-                                                                private property <bool> is-processing: row.status-code == "merging" || row.status-code == "checking" || row.status-code == "processing" || row.status-code == "remuxing" || row.status-code == "finalizing";
-                                                                padding-left: root.compact-columns ? 10px : 16px;
-                                                                padding-right: root.compact-columns ? 8px : 14px;
-                                                                spacing: root.compact-columns ? 6px : 10px;
-                                                                Rectangle {
-                                                                    height: 6px; y: (parent.height - self.height) / 2; border-radius: 3px; background: Tokens.surface-3; horizontal-stretch: 1;
+                                                                if column.id == "progress": HorizontalLayout {
+                                                                    private property <bool> is-processing: row.status-code == "merging" || row.status-code == "checking" || row.status-code == "processing" || row.status-code == "remuxing" || row.status-code == "finalizing";
+                                                                    padding-left: root.compact-columns ? 10px : 16px;
+                                                                    padding-right: root.compact-columns ? 8px : 14px;
+                                                                    spacing: root.compact-columns ? 6px : 10px;
                                                                     Rectangle {
-                                                                        x: 0px; height: parent.height;
-                                                                        width: row.progress <= 0 ? 0px : max(parent.height * 2, parent.width * Math.clamp(row.progress, 0, 1));
-                                                                        background: row.status-code == "paused" || is-processing ? Tokens.warn : row.status-code == "failed" || row.status-code == "canceled" ? Tokens.fail : row.status-code == "completed" || row.status-code == "done" ? Tokens.done : Tokens.accent;
-                                                                        border-radius: 3px;
-                                                                        animate width { duration: Tokens.motion; easing: ease-out; }
-                                                                        animate background { duration: Tokens.motion-fast; }
+                                                                        height: 6px; y: (parent.height - self.height) / 2; border-radius: 3px; background: Tokens.surface-3; horizontal-stretch: 1;
+                                                                        Rectangle {
+                                                                            x: 0px; height: parent.height;
+                                                                            width: row.progress <= 0 ? 0px : max(parent.height * 2, parent.width * Math.clamp(row.progress, 0, 1));
+                                                                            background: row.status-code == "paused" || is-processing ? Tokens.warn : row.status-code == "failed" || row.status-code == "canceled" ? Tokens.fail : row.status-code == "completed" || row.status-code == "done" ? Tokens.done : Tokens.accent;
+                                                                            border-radius: 3px;
+                                                                            animate width { duration: Tokens.motion; easing: ease-out; }
+                                                                            animate background { duration: Tokens.motion-fast; }
+                                                                        }
+                                                                    }
+                                                                    Text {
+                                                                        text: row.status-code == "merging" || row.status-code == "remuxing" ? "合并中" : row.status-code == "checking" ? "校验中" : row.status-code == "processing" || row.status-code == "finalizing" ? "处理中" : round(row.progress * 100) + "%";
+                                                                        width: root.compact-columns ? 38px : 44px;
+                                                                        color: row.status-code == "failed" || row.status-code == "canceled" ? Tokens.fail : is-processing ? Tokens.warn : row.status-code == "completed" || row.status-code == "done" ? Tokens.done : Tokens.muted;
+                                                                        font-size: 11px; font-weight: 600; vertical-alignment: center; horizontal-alignment: right;
                                                                     }
                                                                 }
-                                                                Text {
-                                                                    text: row.status-code == "merging" || row.status-code == "remuxing" ? "合并中" : row.status-code == "checking" ? "校验中" : row.status-code == "processing" || row.status-code == "finalizing" ? "处理中" : round(row.progress * 100) + "%";
-                                                                    width: root.compact-columns ? 38px : 44px;
-                                                                    color: row.status-code == "failed" || row.status-code == "canceled" ? Tokens.fail : is-processing ? Tokens.warn : row.status-code == "completed" || row.status-code == "done" ? Tokens.done : Tokens.muted;
-                                                                    font-size: 11px; font-weight: 600; vertical-alignment: center; horizontal-alignment: right;
-                                                                }
-                                                            }
 
-                                                            if column.id == "status": VerticalLayout {
-                                                                alignment: center;
-                                                                padding-left: root.compact-columns ? 10px : 16px;
-                                                                padding-right: 6px;
-                                                                spacing: 3px;
-                                                                StatusBadge {
-                                                                    label: row.status;
-                                                                    status-code: row.status-code;
-                                                                    show-dot: column.width >= 100;
+                                                                if column.id == "status": VerticalLayout {
+                                                                    alignment: center;
+                                                                    padding-left: root.compact-columns ? 10px : 16px;
+                                                                    padding-right: 6px;
+                                                                    spacing: 3px;
+                                                                    StatusBadge {
+                                                                        label: row.status;
+                                                                        status-code: row.status-code;
+                                                                        show-dot: column.width >= 100;
+                                                                    }
+                                                                    if row.eta != "": Text { text: row.eta; color: Tokens.faint; font-size: 10px; overflow: elide; }
                                                                 }
-                                                                if row.eta != "": Text { text: row.eta; color: Tokens.faint; font-size: 10px; overflow: elide; }
-                                                            }
 
-                                                            if column.id == "actions": HorizontalLayout {
-                                                                spacing: 3px; padding-left: 4px;
-                                                                if row.primary-action != "": WorkbenchButton {
-                                                                    label: row.primary-label + "：" + row.name;
-                                                                    icon: row.primary-action == "pause" ? "pause" : row.primary-action == "retry" ? "retry" : row.primary-action == "open" ? "file" : row.primary-action == "open_folder" ? "folder" : "play";
-                                                                    subtle: true; icon-only: true; width: 30px; height: 30px; y: (parent.height - self.height) / 2;
-                                                                    clicked => { root.select-row(row.id, false, false); root.action("task:" + row.primary-action); }
-                                                                }
-                                                                WorkbenchButton {
-                                                                    label: "更多操作：" + row.name; icon: "more"; subtle: true; icon-only: true; width: 30px; height: 30px; y: (parent.height - self.height) / 2;
-                                                                    clicked => { if !row.selected { root.select-row(row.id, false, false); } root.context-x = self.absolute-position.x; root.context-y = self.absolute-position.y + self.height; root.context-open = true; }
-                                                                }
-                                                                Rectangle {
-                                                                    width: 22px; height: 30px;
-                                                                    y: (parent.height - self.height) / 2;
-                                                                    border-radius: 6px;
-                                                                    background: drag.pressed ? Tokens.control-pressed : drag.has-hover ? Tokens.control-hover : transparent;
-                                                                    opacity: row-touch.has-hover || drag.has-hover || drag.pressed ? 1 : 0.24;
-                                                                    animate background, opacity { duration: Tokens.motion-fast; }
-                                                                    WorkbenchIcon { name: "drag"; ink: drag.pressed ? Tokens.accent : drag.has-hover ? Tokens.ink : Tokens.muted; width: 14px; height: 14px; x: 4px; y: 8px; }
-                                                                    Tooltip { text: @markdown("按队列顺序拖动排序"); }
-                                                                    drag := TouchArea {
-                                                                        mouse-cursor: grab; accessible-role: button; accessible-label: "调整任务队列顺序";
-                                                                        pointer-event(event) => {
-                                                                            if event.kind == PointerEventKind.move && self.pressed && root.sort-column == "queue" {
-                                                                                root.drag-source-index = index;
-                                                                                root.drag-target-index = abs(self.mouse-y - self.pressed-y) >= root.row-height * 0.4
-                                                                                    ? max(0, min(root.tasks.length - 1, index + round((self.mouse-y - self.pressed-y) / root.row-height)))
-                                                                                    : -1;
-                                                                            }
-                                                                            if (event.kind == PointerEventKind.up || event.kind == PointerEventKind.cancel) {
-                                                                                root.drag-source-index = -1;
-                                                                                root.drag-target-index = -1;
-                                                                            }
-                                                                            if event.kind == PointerEventKind.up && event.button == PointerEventButton.left {
-                                                                                if abs(self.mouse-y - self.pressed-y) >= root.row-height * 0.4 {
-                                                                                    root.place-row(row.id, root.tasks[max(0, min(root.tasks.length - 1, index + round((self.mouse-y - self.pressed-y) / root.row-height)))].id);
+                                                                if column.id == "actions": HorizontalLayout {
+                                                                    spacing: 3px; padding-left: 4px;
+                                                                    if row.primary-action != "": WorkbenchButton {
+                                                                        label: row.primary-label + "：" + row.name;
+                                                                        icon: row.primary-action == "finish" ? "stop" : row.primary-action == "pause" ? "pause" : row.primary-action == "retry" ? "retry" : row.primary-action == "open" ? "file" : row.primary-action == "open_folder" ? "folder" : "play";
+                                                                        icon-only: true; width: 30px; height: 30px; y: (parent.height - self.height) / 2;
+                                                                        clicked => { root.select-row(row.id, false, false); root.action("task:" + row.primary-action); }
+                                                                    }
+                                                                    WorkbenchButton {
+                                                                        label: "更多操作：" + row.name; icon: "more"; icon-only: true; width: 30px; height: 30px; y: (parent.height - self.height) / 2;
+                                                                        clicked => { if !row.selected { root.select-row(row.id, false, false); } root.context-x = self.absolute-position.x; root.context-y = self.absolute-position.y + self.height; root.context-open = true; }
+                                                                    }
+                                                                    Rectangle {
+                                                                        width: 22px; height: 30px;
+                                                                        y: (parent.height - self.height) / 2;
+                                                                        border-radius: 6px;
+                                                                        background: drag.pressed ? Tokens.control-pressed : drag.has-hover ? Tokens.control-hover : transparent;
+                                                                        opacity: row-touch.has-hover || drag.has-hover || drag.pressed ? 1 : 0.24;
+                                                                        animate background, opacity { duration: Tokens.motion-fast; }
+                                                                        WorkbenchIcon { name: "drag"; ink: drag.pressed ? Tokens.accent : drag.has-hover ? Tokens.ink : Tokens.muted; width: 14px; height: 14px; x: 4px; y: 8px; }
+                                                                        Tooltip { text: @markdown("按队列顺序拖动排序"); }
+                                                                        drag := TouchArea {
+                                                                            mouse-cursor: grab; accessible-role: button; accessible-label: "调整任务队列顺序";
+                                                                            pointer-event(event) => {
+                                                                                if event.kind == PointerEventKind.move && self.pressed && root.sort-column == "queue" {
+                                                                                    root.drag-source-index = index;
+                                                                                    root.drag-target-index = abs(self.mouse-y - self.pressed-y) >= root.row-height * 0.4
+                                                                                        ? max(0, min(root.tasks.length - 1, index + round((self.mouse-y - self.pressed-y) / root.row-height)))
+                                                                                        : -1;
+                                                                                }
+                                                                                if (event.kind == PointerEventKind.up || event.kind == PointerEventKind.cancel) {
+                                                                                    root.drag-source-index = -1;
+                                                                                    root.drag-target-index = -1;
+                                                                                }
+                                                                                if event.kind == PointerEventKind.up && event.button == PointerEventButton.left {
+                                                                                    if abs(self.mouse-y - self.pressed-y) >= root.row-height * 0.4 {
+                                                                                        root.place-row(row.id, root.tasks[max(0, min(root.tasks.length - 1, index + round((self.mouse-y - self.pressed-y) / root.row-height)))].id);
+                                                                                    }
                                                                                 }
                                                                             }
                                                                         }
                                                                     }
                                                                 }
                                                             }
+                                                            Rectangle { horizontal-stretch: 1; }
                                                         }
-                                                        Rectangle { horizontal-stretch: 1; }
-                                                    }
-                                                    if root.drag-target-index == index && root.drag-target-index != root.drag-source-index && root.drag-source-index >= 0: Rectangle {
-                                                        x: 12px;
-                                                        y: root.drag-target-index > root.drag-source-index ? parent.height - 2px : 0px;
-                                                        width: parent.width - 26px;
-                                                        height: 2px;
-                                                        border-radius: 1px;
-                                                        background: Tokens.accent;
-                                                        Rectangle {
-                                                            x: -3px; y: -2px; width: 6px; height: 6px; border-radius: 3px;
+                                                        if root.drag-target-index == index && root.drag-target-index != root.drag-source-index && root.drag-source-index >= 0: Rectangle {
+                                                            x: 12px;
+                                                            y: root.drag-target-index > root.drag-source-index ? parent.height - 2px : 0px;
+                                                            width: parent.width - 26px;
+                                                            height: 2px;
+                                                            border-radius: 1px;
                                                             background: Tokens.accent;
+                                                            Rectangle {
+                                                                x: -3px; y: -2px; width: 6px; height: 6px; border-radius: 3px;
+                                                                background: Tokens.accent;
+                                                            }
                                                         }
+                                                    }
+                                                }
+
+                                                BoxSelectionHandle {
+                                                    x: 0px; y: max(0px, root.tasks.length * root.row-height + root.task-scroll-y);
+                                                    width: parent.width - 14px; height: max(0px, parent.height - self.y);
+                                                    begin(x, y, additive) => { task-area.begin-selection(x, y, additive); }
+                                                    update(x, y) => { task-area.update-selection(x, y); }
+                                                    end => { task-area.finish-selection(); }
+                                                }
+                                                BoxSelectionHandle {
+                                                    x: 0px; y: 0px; width: 6px; height: parent.height;
+                                                    begin(x, y, additive) => { task-area.begin-selection(x, y, additive); }
+                                                    update(x, y) => { task-area.update-selection(x, y); }
+                                                    end => { task-area.finish-selection(); }
+                                                }
+                                                if root.box-selecting && task-area.dragging: Rectangle {
+                                                    x: max(0px, min(task-area.start-x, task-area.pointer-x));
+                                                    y: max(0px, task-area.first-y + root.task-scroll-y);
+                                                    width: min(task-area.width - self.x, max(1px, abs(task-area.pointer-x - task-area.start-x)));
+                                                    height: max(1px, min(task-area.height, task-area.last-y + root.task-scroll-y) - self.y);
+                                                    background: Tokens.accent-soft;
+                                                    border-width: 1px; border-color: Tokens.accent;
+                                                }
+                                                Timer {
+                                                    interval: 40ms;
+                                                    running: root.box-selecting && task-area.dragging && (task-area.pointer-y < 16px || task-area.pointer-y > task-area.height - 16px);
+                                                    triggered => {
+                                                        root.task-scroll-y = Math.clamp(root.task-scroll-y + (task-area.pointer-y < 16px ? 12px : -12px), min(0px, task-area.height - root.tasks.length * root.row-height), 0px);
+                                                        task-area.update-selection(task-area.pointer-x + task-area.absolute-position.x, task-area.pointer-y + task-area.absolute-position.y);
                                                     }
                                                 }
                                             }
@@ -1283,8 +1388,7 @@ export component WorkbenchWindow inherits Window {
             }
 
             dock := Rectangle {
-                height: root.media-visible && !root.media-detached ? min(390px, root.viewport-height * 0.48) : 0px;
-                animate height { duration: Tokens.motion-slow; easing: ease-out; }
+                height: root.media-visible && !root.media-detached ? min(500px, root.viewport-height * 0.56) : 0px;
             }
         }
 
@@ -1389,12 +1493,12 @@ export component WorkbenchWindow inherits Window {
             private property <length> base-y: min(max(0px, self.context ? root.context-y : root.tools-y), root.height - self.height);
             width: 228px; height: min(menu-layout.preferred-height, root.height - 12px);
             x: min(max(0px, self.context ? root.context-x : root.tools-x), root.width - self.width);
-            y: self.base-y + ((root.tools-open || root.context-open) ? 0px : -6px);
+            y: self.base-y;
             background: Tokens.dialog; border-width: 1px; border-color: Tokens.line; border-radius: 10px;
             drop-shadow-offset-y: 8px; drop-shadow-blur: 24px; drop-shadow-color: Tokens.dark ? #00000070 : #0f172a24;
             opacity: root.tools-open || root.context-open ? 1 : 0;
-            visible: !root.media-fullscreen && self.opacity > 0;
-            animate opacity, y { duration: Tokens.motion-fast; easing: ease-out; }
+            visible: !root.media-fullscreen && (root.tools-open || root.context-open);
+            animate opacity { duration: Tokens.motion-fast; easing: ease-out; }
             HotScrollView {
                 menu-layout := VerticalLayout {
                     padding: 6px; spacing: 1px;

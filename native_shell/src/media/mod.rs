@@ -21,7 +21,7 @@ pub(crate) const MAX_MANIFEST_BYTES: u64 = 8 * 1024 * 1024;
 
 /// Direct media callers can supply sensitive headers without a stored replay context.
 /// Bind them to the initial URL so every nested fetch uses the HTTP engine's origin rules.
-fn with_media_headers<R>(
+pub(crate) fn with_media_headers<R>(
     url: &str,
     headers: &std::collections::HashMap<String, String>,
     run: impl FnOnce() -> R,
@@ -291,9 +291,43 @@ pub(crate) use dash::parse_mpd_document;
 pub use dash::{
     audio_choices as dash_audio_choices, download_dash_selected, parse_mpd, representation_choices,
 };
-pub use hls::{
-    audio_choices, download_hls_with, parse_playlist, variant_choices, HlsDownloadOptions,
-};
+pub(crate) fn inspect_hls(
+    playlist: hls::Playlist,
+    headers: &std::collections::HashMap<String, String>,
+    proxy: &str,
+    selection: Option<&crate::TaskSpec>,
+) -> Result<(crate::ResourceKind, Vec<crate::StreamVariant>), String> {
+    let mut choices = hls::variant_choices(&playlist);
+    choices.extend(hls::audio_choices(&playlist));
+    let media = if playlist.is_master {
+        let variant = hls::select_variant_for(
+            &playlist,
+            selection.map_or(0, |s| s.preferred_bandwidth),
+            selection.map_or(0, |s| s.preferred_height),
+            selection.map_or("", |s| &s.preferred_variant_id),
+        )
+        .ok_or("HLS 主清单缺少可用画质")?;
+        match hls::load_playlist(&variant.uri, headers, proxy) {
+            Ok(media) => media,
+            Err(error) if crate::recognize::is_probe_security_error(&error) => return Err(error),
+            Err(_) => return Ok((crate::ResourceKind::Hls, choices)),
+        }
+    } else {
+        playlist
+    };
+    if media.is_master {
+        return Err("HLS 变体不支持嵌套主清单".into());
+    }
+    let kind = if media.end_list {
+        crate::ResourceKind::Hls
+    } else {
+        crate::ResourceKind::Live
+    };
+    Ok((kind, choices))
+}
+
+pub(crate) use hls::download_hls_observed;
+pub use hls::{parse_playlist, HlsDownloadOptions};
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]

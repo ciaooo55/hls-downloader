@@ -760,6 +760,7 @@ export default defineContentScript({
     }
 
     const applySendState = (resource: MediaResource, button: HTMLButtonElement, fallbackLabel: string, action: OverlayAction = 'download') => {
+      if (action === 'download' && resource.isLive && (fallbackLabel === '下载' || fallbackLabel === '下载视频')) fallbackLabel = '录制直播'
       const key = overlaySendKey(resourceFingerprint(resource), action)
       if (button.dataset.sendKey !== key) button.dataset.sendKey = key
       if (button.dataset.sendFallback !== fallbackLabel) button.dataset.sendFallback = fallbackLabel
@@ -889,7 +890,7 @@ export default defineContentScript({
           return
         }
         show('queued')
-        showResult(`已加入下载队列：${resource.filename || resource.title || resource.kind.toUpperCase()}`)
+        showResult(`${resource.isLive ? '已加入录制队列' : '已加入下载队列'}：${resource.filename || resource.title || resource.kind.toUpperCase()}`)
         sendResetTracker.scheduleReset(key, generation, 2_500, () => setSendState(resource, button, '', false))
       }).catch(reason => {
         if (!sendResetTracker.isCurrent(key, generation)) return
@@ -1390,7 +1391,7 @@ export default defineContentScript({
       const fallbackLabel = oneClickChoice ? '下载视频' : '选择资源'
       if (oneClickChoice && primaryChoice) {
         if (state.button.dataset.resourceId !== primaryChoice.id) state.button.dataset.resourceId = primaryChoice.id
-        setAttrIfChanged(state.button, 'aria-label', '下载当前视频')
+        setAttrIfChanged(state.button, 'aria-label', primaryChoice.isLive ? '录制当前直播' : '下载当前视频')
         applySendState(primaryChoice, state.button, fallbackLabel)
       } else {
         delete state.button.dataset.resourceId

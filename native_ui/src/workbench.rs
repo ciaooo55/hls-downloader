@@ -41,6 +41,7 @@ pub struct Workbench {
     state: Rc<RefCell<TaskList>>,
     rows: Rc<VecModel<TaskRow>>,
     navigation: Rc<VecModel<NavigationRow>>,
+    menu: Rc<VecModel<TaskMenuRow>>,
     positions: RefCell<HashMap<String, usize>>,
     commands: RefCell<mpsc::SyncSender<WorkbenchJob>>,
     editor_commands: RefCell<mpsc::SyncSender<WorkbenchJob>>,
@@ -257,6 +258,8 @@ impl Workbench {
         window.set_tasks(ModelRc::from(rows.clone()));
         let navigation = Rc::new(VecModel::default());
         window.set_navigation(ModelRc::from(navigation.clone()));
+        let menu = Rc::new(VecModel::default());
+        window.set_task_menu(ModelRc::from(menu.clone()));
         let commands = Self::spawn_command_worker(&window, 32);
         // Task setup and resource tools can each wait for network metadata.
         let editor_commands = Self::spawn_command_worker(&window, 8);
@@ -267,6 +270,7 @@ impl Workbench {
             state,
             rows,
             navigation,
+            menu,
             positions: RefCell::new(HashMap::new()),
             commands: RefCell::new(commands),
             editor_commands: RefCell::new(editor_commands),
@@ -492,6 +496,27 @@ impl Workbench {
             }
         });
         let weak = Rc::downgrade(self);
+        self.window.on_begin_box_selection(move |additive| {
+            if let Some(this) = weak.upgrade() {
+                this.state.borrow_mut().begin_box_selection(additive);
+            }
+        });
+        let weak = Rc::downgrade(self);
+        self.window.on_box_select(move |first, end| {
+            if let Some(this) = weak.upgrade() {
+                this.state
+                    .borrow_mut()
+                    .select_box(first.max(0) as usize, end.max(0) as usize);
+                this.render_selection();
+            }
+        });
+        let weak = Rc::downgrade(self);
+        self.window.on_end_box_selection(move || {
+            if let Some(this) = weak.upgrade() {
+                this.state.borrow_mut().end_box_selection();
+            }
+        });
+        let weak = Rc::downgrade(self);
         self.window.on_filter(move |filter| {
             if let Some(this) = weak.upgrade() {
                 let mut state = this.state.borrow_mut();
@@ -540,7 +565,10 @@ impl Workbench {
                 let mut state = this.state.borrow_mut();
                 match action.as_str() {
                     "select_all" => state.selected = state.visible.iter().cloned().collect(),
-                    "clear_selection" => state.selected.clear(),
+                    "clear_selection" => {
+                        state.end_box_selection();
+                        state.selected.clear();
+                    }
                     "toggle_pause" => {
                         let targets: Vec<_> = state
                             .visible
@@ -1263,6 +1291,7 @@ impl Workbench {
         let entries = [
             ("开始 / 继续", "start", "play", "transfer"),
             ("暂停", "pause", "pause", "transfer"),
+            ("结束录制并保存", "task:finish", "stop", "transfer"),
             ("重新下载", "task:retry", "refresh", "transfer"),
             ("取消", "cancel", "close", "transfer"),
             ("播放", "task:play", "play", "media"),
@@ -1290,6 +1319,13 @@ impl Workbench {
         let mut prev_group: Option<&str> = None;
         let mut rows = Vec::with_capacity(entries.len());
         for (label, action, icon, group) in &entries {
+            if *action == "task:finish"
+                && !selected
+                    .iter()
+                    .any(|task| task_action_allowed(task, "finish"))
+            {
+                continue;
+            }
             if *group == "media" && !any_media_selected {
                 continue;
             }
@@ -1317,8 +1353,16 @@ impl Workbench {
                 divider,
             });
         }
-        self.window
-            .set_task_menu(ModelRc::new(VecModel::from(rows)));
+        // Progress updates must not recreate a menu item while the pointer is pressed.
+        if self.menu.row_count() != rows.len() {
+            self.menu.set_vec(rows);
+        } else {
+            for (index, entry) in rows.into_iter().enumerate() {
+                if self.menu.row_data(index).as_ref() != Some(&entry) {
+                    self.menu.set_row_data(index, entry);
+                }
+            }
+        }
     }
 
     fn render_status(&self) {
@@ -4091,19 +4135,25 @@ fn row(task: &TaskSnapshot, selected: bool) -> TaskRow {
         .split_once(':')
         .map_or("HTTP", |(scheme, _)| scheme)
         .to_ascii_uppercase();
-    let protocol_badge: &str = match task.resource_kind {
-        ResourceKind::Hls => "HLS",
-        ResourceKind::Dash => "DASH",
-        ResourceKind::Live => "LIVE",
-        ResourceKind::Torrent => "BT",
-        ResourceKind::Ftp => "FTP",
-        ResourceKind::Sftp => "SFTP",
-        ResourceKind::File => match scheme.as_str() {
-            "FTP" => "FTP",
-            "SFTP" => "SFTP",
-            "MAGNET" => "BT",
-            _ => "",
-        },
+    let protocol_badge: &str = if task.is_live && task.resource_kind == ResourceKind::File {
+        "FLV"
+    } else if task.is_live {
+        "LIVE"
+    } else {
+        match task.resource_kind {
+            ResourceKind::Hls => "HLS",
+            ResourceKind::Dash => "DASH",
+            ResourceKind::Live => "LIVE",
+            ResourceKind::Torrent => "BT",
+            ResourceKind::Ftp => "FTP",
+            ResourceKind::Sftp => "SFTP",
+            ResourceKind::File => match scheme.as_str() {
+                "FTP" => "FTP",
+                "SFTP" => "SFTP",
+                "MAGNET" => "BT",
+                _ => "",
+            },
+        }
     };
     let extension = name
         .rsplit_once('.')
@@ -4137,6 +4187,7 @@ fn row(task: &TaskSnapshot, selected: bool) -> TaskRow {
         ]
     } else {
         &[
+            ("finish", "结束录制并保存"),
             ("pause", "暂停"),
             ("resume", "继续"),
             ("retry", "重试"),
@@ -4631,6 +4682,127 @@ mod file_selection_tests {
             serde_json::json!(true)
         );
         assert!(!values.contains_key("download_speed_limit_kib"));
+    }
+
+    #[test]
+    fn pressed_menu_action_survives_selected_task_progress() {
+        use slint::platform::{PointerEventButton, WindowEvent};
+
+        crate::offscreen::OffscreenPlatform::init_test();
+        let mut task = TaskSnapshot {
+            task_id: "active".into(),
+            filename: "clip.mp4".into(),
+            status: "downloading".into(),
+            available_actions: vec!["pause".into(), "cancel".into()],
+            ..Default::default()
+        };
+        let workbench = Workbench::new(vec![task.clone()], 1, false, false, true).unwrap();
+        let ui = &workbench.window;
+        ui.show().unwrap();
+        ui.window().dispatch_event(WindowEvent::Resized {
+            size: slint::LogicalSize::new(1280., 900.),
+        });
+        ui.invoke_select_row("active".into(), false, false);
+        let fired = Rc::new(RefCell::new(Vec::new()));
+        ui.on_action({
+            let fired = fired.clone();
+            move |action| fired.borrow_mut().push(action.to_string())
+        });
+        ui.set_context_x(40.);
+        ui.set_context_y(20.);
+        ui.set_context_open(true);
+        slint::platform::update_timers_and_animations();
+        let position = slint::LogicalPosition::new(84., 75.);
+        ui.window()
+            .dispatch_event(WindowEvent::PointerMoved { position });
+        ui.window().dispatch_event(WindowEvent::PointerPressed {
+            position,
+            button: PointerEventButton::Left,
+        });
+        task.downloaded_bytes = 8192;
+        workbench.apply(&EventEnvelope {
+            sequence: 2,
+            event: CoreEvent::TaskProgress { snapshot: task },
+        });
+        ui.window().dispatch_event(WindowEvent::PointerReleased {
+            position,
+            button: PointerEventButton::Left,
+        });
+        assert_eq!(&*fired.borrow(), &["pause"]);
+    }
+
+    #[test]
+    fn escape_during_box_selection_cancels_drag_and_prevents_selection_resurrection() {
+        use slint::platform::{Key, PointerEventButton, WindowEvent};
+
+        crate::offscreen::OffscreenPlatform::init_test();
+        let tasks: Vec<TaskSnapshot> = (0..20)
+            .map(|index| TaskSnapshot {
+                task_id: format!("task-{index}"),
+                filename: format!("clip-{index}.mp4"),
+                status: "paused".into(),
+                ..Default::default()
+            })
+            .collect();
+        let workbench = Workbench::new(tasks, 1, false, false, true).unwrap();
+        let ui = &workbench.window;
+        ui.show().unwrap();
+        ui.window().dispatch_event(WindowEvent::Resized {
+            size: slint::LogicalSize::new(1280., 900.),
+        });
+        slint::platform::update_timers_and_animations();
+
+        // Start drag on row 0 and pull down across multiple rows.
+        let start = slint::LogicalPosition::new(420., 160.);
+        let mid = slint::LogicalPosition::new(420., 340.);
+        ui.window()
+            .dispatch_event(WindowEvent::PointerMoved { position: start });
+        ui.window().dispatch_event(WindowEvent::PointerPressed {
+            position: start,
+            button: PointerEventButton::Left,
+        });
+        ui.window()
+            .dispatch_event(WindowEvent::PointerMoved { position: mid });
+        assert!(ui.get_box_selecting(), "drag should activate box selection");
+        assert!(
+            ui.get_selected_count() >= 2,
+            "dragging across rows should select multiple tasks, got {}",
+            ui.get_selected_count()
+        );
+
+        // Press Escape while still holding the left button.
+        ui.window().dispatch_event(WindowEvent::KeyPressed {
+            text: Key::Escape.into(),
+        });
+        ui.window().dispatch_event(WindowEvent::KeyReleased {
+            text: Key::Escape.into(),
+        });
+        assert!(!ui.get_box_selecting(), "Escape must cancel box selection");
+        assert_eq!(ui.get_selected_count(), 0, "Escape must clear selection");
+        let scroll_after_escape = ui.get_task_scroll_y();
+
+        // Continuing to drag toward the bottom edge, ticking timers, and releasing must not
+        // resurrect selection or auto-scroll the list.
+        let edge = slint::LogicalPosition::new(420., 840.);
+        ui.window()
+            .dispatch_event(WindowEvent::PointerMoved { position: edge });
+        std::thread::sleep(std::time::Duration::from_millis(60));
+        slint::platform::update_timers_and_animations();
+        ui.window().dispatch_event(WindowEvent::PointerReleased {
+            position: edge,
+            button: PointerEventButton::Left,
+        });
+        assert!(!ui.get_box_selecting());
+        assert_eq!(
+            ui.get_selected_count(),
+            0,
+            "moving/releasing after Escape must not resurrect selection"
+        );
+        assert_eq!(
+            ui.get_task_scroll_y(),
+            scroll_after_escape,
+            "edge auto-scroll timer must stay stopped after Escape"
+        );
     }
 
     #[test]

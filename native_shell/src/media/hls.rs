@@ -774,6 +774,7 @@ pub fn download_hls(
 /// Staging name of the concatenated TS before the optional MP4 remux.
 pub(crate) const REMUX_STAGING_TS: &str = "merged.ts";
 
+#[cfg(test)]
 pub fn download_hls_with(
     url: &str,
     headers: &HashMap<String, String>,
@@ -782,31 +783,34 @@ pub fn download_hls_with(
     control: &Path,
     options: HlsDownloadOptions,
 ) -> Result<PathBuf, String> {
-    let _network = set_media_network_scope(Some(entry_network_scope(url, proxy)));
-    super::with_media_headers(url, headers, || {
-        download_hls_scoped(url, headers, proxy, task_dir, control, options)
-    })
+    download_hls_observed(url, headers, proxy, task_dir, control, options, |_| Ok(()))
 }
 
-fn download_hls_scoped(
+pub(crate) fn download_hls_observed(
     url: &str,
     headers: &HashMap<String, String>,
     proxy: &str,
     task_dir: &Path,
     control: &Path,
     options: HlsDownloadOptions,
+    resolved: impl FnOnce(bool) -> Result<(), String>,
 ) -> Result<PathBuf, String> {
-    download_hls_scoped_with_control(
-        url,
-        headers,
-        proxy,
-        task_dir,
-        LiveControl::direct(control),
-        options,
-        true,
-    )
+    let _network = set_media_network_scope(Some(entry_network_scope(url, proxy)));
+    super::with_media_headers(url, headers, || {
+        download_hls_scoped_with_control(
+            url,
+            headers,
+            proxy,
+            task_dir,
+            LiveControl::direct(control),
+            options,
+            true,
+            resolved,
+        )
+    })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn download_hls_scoped_with_control(
     url: &str,
     headers: &HashMap<String, String>,
@@ -815,6 +819,7 @@ fn download_hls_scoped_with_control(
     live_ctl: LiveControl<'_>,
     options: HlsDownloadOptions,
     allow_external_audio: bool,
+    resolved: impl FnOnce(bool) -> Result<(), String>,
 ) -> Result<PathBuf, String> {
     let control = live_ctl.control;
     fs::create_dir_all(task_dir).map_err(|error| error.to_string())?;
@@ -875,7 +880,14 @@ fn download_hls_scoped_with_control(
         return Err("HLS 变体不支持嵌套主清单".into());
     }
     // 主清单和 URL 都不能证明直播类型；以最终媒体清单及已有录制状态为准。
-    let live = options.live || !playlist.end_list || !saved_timeline.entries.is_empty();
+    let live = !playlist.end_list || !saved_timeline.entries.is_empty();
+    // Expose recording controls before fetching a slow first segment or key.
+    if live {
+        if let Some(progress) = options.progress.as_deref() {
+            crate::http_engine::write_media_progress(progress, 0, 0, 0, true);
+        }
+    }
+    resolved(live)?;
     apply_ad_policy(&mut playlist, options.skip_ads);
     let has_external_audio = audio_uri.is_some();
     let mut audio_merged = None;
@@ -2897,6 +2909,7 @@ impl LiveAudioRecorder {
                                     ..HlsDownloadOptions::default()
                                 },
                                 false,
+                                |_| Ok(()),
                             )
                         })
                     })
@@ -3498,7 +3511,7 @@ fn download_vod_subtitle(
         .map_err(|error| error.to_string())
 }
 
-fn load_playlist(
+pub(super) fn load_playlist(
     url: &str,
     headers: &HashMap<String, String>,
     proxy: &str,

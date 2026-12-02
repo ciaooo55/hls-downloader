@@ -4135,6 +4135,7 @@ fn present_claimed_offer(item: &ConfirmWindow, state: &EventLoopState, offer: &R
     state
         .confirm_dir_overridden
         .store(false, std::sync::atomic::Ordering::Relaxed);
+    item.set_live_recording(offer.resource_kind == ResourceKind::Live);
     item.set_is_local_payload(
         offer
             .local_source_path
