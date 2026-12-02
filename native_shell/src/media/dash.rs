@@ -5294,10 +5294,11 @@ mod tests {
         };
         let restored = download();
         let restored_bytes = fs::read(&restored[0]).unwrap();
-        if restored != [previous_file.clone()] {
+        let expected = std::slice::from_ref(&previous_file);
+        if restored.as_slice() != expected {
             fs::remove_dir_all(&root).unwrap();
         }
-        assert_eq!(restored, [previous_file.clone()]);
+        assert_eq!(restored.as_slice(), expected);
         assert_eq!(restored_bytes, cached);
 
         fs::write(&previous_file, b"truncated").unwrap();
