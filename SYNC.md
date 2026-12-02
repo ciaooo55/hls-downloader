@@ -4,9 +4,9 @@
 
 ## 元信息
 
-- **同步序号** `#7`，核对日期 `2026-12-01`（UTC+8）。
-- **核对基线** `origin/main@bb761072`，含 [PR #183](https://github.com/ciaooo55/hls-downloader/pull/183)。
-- **候选集成分支** `integration/v10-1-candidate-fixes` 保留 #184–#191 的提交，在同一棵源码树验证依赖更新、下载恢复、浏览器接管与 BT 扫描。新增修正涉及扩展 Cookie 授权与设置、隐私和启动说明，以及 FFmpeg 合流和缩略图的输入范围。候选验收结果以该分支提交和候选包摘要为准。
+- **同步序号** `#8`，核对日期 `2026-12-02`（UTC+8）。
+- **核对基线** `origin/main@45ac1234`（已正式发布 [v10.1.0](https://github.com/ciaooo55/hls-downloader/releases/tag/v10.1.0)，含 [PR #192](https://github.com/ciaooo55/hls-downloader/pull/192) 整合 #184、#186–#191）。
+- **发布基线**：`v10.1.0` 已在 `main@45ac1234` 完成同源 `v7 CI`、`Rust Security`、`Maintenance Security`、候选包（含 10.0.0 → 10.1.0 MSI 真实升级与故障回滚）、浏览器接管回归、原生桌面与 30 分钟长稳压测以及正式发布工作流（`#46854563706`），`docs/validation/current-evidence.json` 与 `scripts/validation/verify-v7-msi-lifecycle.ps1` 已同步更新为 `v10.1.0` 基准。
 - 上轮要求认领的浏览器媒体回归门禁 `CR-P1-5` 已合入。云端也已提交对 #160、#161 的独立复核。详见 [PR #163](https://github.com/ciaooo55/hls-downloader/pull/163)、[PR #164](https://github.com/ciaooo55/hls-downloader/pull/164) 和[云端复核回执](docs/sync/CLOUD_REPORT.md)。
 
 - **发布与安全红线（不可违背）**：
@@ -40,8 +40,9 @@
 | 候选验收与用户界面 | #171 修复 CLI 暂停与抓站验收，#172 修复 YouTube 悬停浮条，#173 补齐安装器中文提示，#174 修复 DPI 窗口边界与托盘限速提示，#175 修复全屏播放切换缩放时的崩溃，#176 修复退出全屏后的工作台重绘。 |
 | 打包与下载接管 | #178 将随包分发的 VC 运行库纳入 SBOM。#179 更新浏览器验收契约，说明可重放 GET 的接管条件，以及 POST、一次性请求和受限凭据响应的保全方式。#180 补齐 EXE 卸载失败时的文件占用提示。 |
 | 媒体与导入 | #181 修正 HTTP 回环测试中完整请求的计数。#182 为缺少可下载源的 YouTube 点播增加悬停提示，纯 SABR 点播仍不支持下载。#183 在拖入本地媒体时提示用户改用链接文件、种子或下载清单。 |
+| 10.1.0 发布整合 | #192 整合 #184、#186–#191（含 Rust/扩展安全依赖修复、站点 Cookie 授权与设置保全、媒体输入范围与导入导出边界），并冻结发布 [v10.1.0](https://github.com/ciaooo55/hls-downloader/releases/tag/v10.1.0)（`main@45ac1234`）。 |
 
-本轮源码基线与正式发布证据分别记录。当前公开发布为 `v10.0.0`，10.1.0 的发布状态见[功能对等清单](config/release/feature-parity.json)和[验收证据](docs/validation/current-evidence.json)。
+当前公开发布为 `v10.1.0`（`main@45ac1234`），验收证据与 MSI 升级基准已同步记录于[验收证据](docs/validation/current-evidence.json)与[当前验证状态](docs/validation/v7-verification.md)。
 
 - **对 `net_policy.rs:28-29` 的既定设计结论（继续生效）**：`GLOBAL_CONNECTION_LIMIT = 128` 与 `PER_HOST_CONNECTION_LIMIT = 24` 维持 `http_engine.rs` `run_job_once` 任务级槽位语义，**严禁**将 `acquire()` 塞入 `fetch_range` 以免父任务持槽引发 worker 饥饿/自锁。
 
