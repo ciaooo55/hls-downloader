@@ -71,6 +71,19 @@ impl TaskPaths {
         )
     }
 
+    pub(crate) fn output_filename_candidates(
+        spec: &TaskSpec,
+        hls_remux_ts_to_mp4: bool,
+    ) -> Vec<String> {
+        hls_client::media_ext::download_output_filename_candidates(
+            &spec.filename,
+            &spec.url,
+            spec.resource_kind,
+            !spec.audio_url.trim().is_empty(),
+            hls_remux_ts_to_mp4,
+        )
+    }
+
     fn download_root(spec: &TaskSpec) -> PathBuf {
         if !spec.download_dir.trim().is_empty() {
             PathBuf::from(&spec.download_dir)
