@@ -124,25 +124,25 @@ export component QueueWindow inherits Window {
                             padding: 16px; spacing: 12px;
                             Text { text: "队列设置"; color: Tokens.ink; font-size: 15px; font-weight: 700; }
                             // 标签与输入框成组（6px），组与组之间 12px，与左右并排字段一致。
-                            VerticalLayout { spacing: 6px; FieldLabel { label: "队列名称"; } LineEdit { text <=> root.queue-name; height: Tokens.control-height; accessible-label: "队列名称"; } }
-                            HotCheckBox { text: "启用队列"; checked <=> root.queue-enabled; }
+                            VerticalLayout { spacing: 6px; FieldLabel { label: "队列名称"; } LineEdit { enabled: !root.busy; text <=> root.queue-name; height: Tokens.control-height; accessible-label: "队列名称"; } }
+                            HotCheckBox { enabled: !root.busy; text: "启用队列"; checked <=> root.queue-enabled; }
                             HorizontalLayout {
                                 spacing: 12px;
-                                VerticalLayout { spacing: 6px; FieldLabel { label: "优先级 -100 至 100"; } LineEdit { text <=> root.priority; height: Tokens.control-height; } }
-                                VerticalLayout { spacing: 6px; FieldLabel { label: "活动任务 1 至 64"; } LineEdit { text <=> root.max-active; height: Tokens.control-height; } }
+                                VerticalLayout { spacing: 6px; FieldLabel { label: "优先级 -100 至 100"; } LineEdit { enabled: !root.busy; text <=> root.priority; height: Tokens.control-height; } }
+                                VerticalLayout { spacing: 6px; FieldLabel { label: "活动任务 1 至 64"; } LineEdit { enabled: !root.busy; text <=> root.max-active; height: Tokens.control-height; } }
                             }
-                            VerticalLayout { spacing: 6px; FieldLabel { label: "队列总限速 KiB/s（0 不限制）"; } LineEdit { text <=> root.speed-limit; height: Tokens.control-height; } }
+                            VerticalLayout { spacing: 6px; FieldLabel { label: "队列总限速 KiB/s（0 不限制）"; } LineEdit { enabled: !root.busy; text <=> root.speed-limit; height: Tokens.control-height; } }
                         }
                     }
                     Panel {
                         VerticalLayout {
                             padding: 16px; spacing: 12px;
                             Text { text: "时间与完成动作"; color: Tokens.ink; font-size: 15px; font-weight: 700; }
-                            HotCheckBox { text: "启用时间表"; checked <=> root.schedule-enabled; }
+                            HotCheckBox { enabled: !root.busy; text: "启用时间表"; checked <=> root.schedule-enabled; }
                             HorizontalLayout {
                                 spacing: 12px;
-                                VerticalLayout { spacing: 6px; FieldLabel { label: "开始 HH:mm"; } LineEdit { text <=> root.start-time; height: Tokens.control-height; enabled: root.schedule-enabled; } }
-                                VerticalLayout { spacing: 6px; FieldLabel { label: "停止 HH:mm"; } LineEdit { text <=> root.stop-time; height: Tokens.control-height; enabled: root.schedule-enabled; } }
+                                VerticalLayout { spacing: 6px; FieldLabel { label: "开始 HH:mm"; } LineEdit { text <=> root.start-time; height: Tokens.control-height; enabled: !root.busy && root.schedule-enabled; } }
+                                VerticalLayout { spacing: 6px; FieldLabel { label: "停止 HH:mm"; } LineEdit { text <=> root.stop-time; height: Tokens.control-height; enabled: !root.busy && root.schedule-enabled; } }
                             }
                             VerticalLayout {
                                 spacing: 6px;
@@ -159,6 +159,7 @@ export component QueueWindow inherits Window {
                                 }
                             }
                             VerticalLayout { spacing: 6px; FieldLabel { label: "队列全部完成后"; } HotComboBox {
+                                enabled: !root.busy;
                                 model: ["无操作", "关机", "睡眠", "休眠"];
                                 property <string> bound: root.completion-action;
                                 current-index: root.completion-action == "休眠" ? 3 : root.completion-action == "睡眠" ? 2 : root.completion-action == "关机" ? 1 : 0;

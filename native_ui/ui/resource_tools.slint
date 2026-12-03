@@ -84,27 +84,27 @@ export component ResourceToolsWindow inherits Window {
                 padding: 16px; spacing: 12px; alignment: start;
                 HorizontalLayout {
                     spacing: 8px;
-                    FieldLabel { label: "保存目录"; width: 80px; } LineEdit { height: Tokens.control-height; text <=> root.output-dir; }
-                    HotButton { label: "浏览…"; icon: "folder"; clicked => { root.action("folder"); } }
+                    FieldLabel { label: "保存目录"; width: 80px; } LineEdit { enabled: !root.busy; height: Tokens.control-height; text <=> root.output-dir; }
+                    HotButton { label: "浏览…"; icon: "folder"; enabled: !root.busy; clicked => { root.action("folder"); } }
                 }
                 HorizontalLayout {
                     spacing: 12px;
-                    VerticalLayout { spacing: 6px; FieldLabel { label: "最大深度 0–10"; } LineEdit { height: Tokens.control-height; text <=> root.max-depth; } }
-                    VerticalLayout { spacing: 6px; FieldLabel { label: "最多页面 1–500"; } LineEdit { height: Tokens.control-height; text <=> root.max-pages; } }
-                    VerticalLayout { spacing: 6px; FieldLabel { label: "页面并发 1–2"; } LineEdit { height: Tokens.control-height; text <=> root.concurrency; } }
+                    VerticalLayout { spacing: 6px; FieldLabel { label: "最大深度 0–10"; } LineEdit { enabled: !root.busy; height: Tokens.control-height; text <=> root.max-depth; } }
+                    VerticalLayout { spacing: 6px; FieldLabel { label: "最多页面 1–500"; } LineEdit { enabled: !root.busy; height: Tokens.control-height; text <=> root.max-pages; } }
+                    VerticalLayout { spacing: 6px; FieldLabel { label: "页面并发 1–2"; } LineEdit { enabled: !root.busy; height: Tokens.control-height; text <=> root.concurrency; } }
                 }
                 HorizontalLayout {
                     spacing: 12px;
-                    VerticalLayout { spacing: 6px; FieldLabel { label: "扩展名（逗号分隔）"; } LineEdit { height: Tokens.control-height; text <=> root.extensions; } }
-                    VerticalLayout { spacing: 6px; FieldLabel { label: "包含路径前缀"; } LineEdit { height: Tokens.control-height; text <=> root.includes; } }
-                    VerticalLayout { spacing: 6px; FieldLabel { label: "排除路径前缀"; } LineEdit { height: Tokens.control-height; text <=> root.excludes; } }
+                    VerticalLayout { spacing: 6px; FieldLabel { label: "扩展名（逗号分隔）"; } LineEdit { enabled: !root.busy; height: Tokens.control-height; text <=> root.extensions; } }
+                    VerticalLayout { spacing: 6px; FieldLabel { label: "包含路径前缀"; } LineEdit { enabled: !root.busy; height: Tokens.control-height; text <=> root.includes; } }
+                    VerticalLayout { spacing: 6px; FieldLabel { label: "排除路径前缀"; } LineEdit { enabled: !root.busy; height: Tokens.control-height; text <=> root.excludes; } }
                 }
                 HorizontalLayout {
                     spacing: 12px;
                     VerticalLayout {
                         spacing: 6px;
                         FieldLabel { label: "下载队列"; }
-                        HotComboBox {
+                        HotComboBox { enabled: !root.busy;
                             height: Tokens.control-height;
                             model: root.queue-names;
                             a11y-label: "下载队列";
@@ -117,10 +117,10 @@ export component ResourceToolsWindow inherits Window {
                             }
                         }
                     }
-                    VerticalLayout { spacing: 6px; FieldLabel { label: "同步间隔秒（0 关闭，最少 60）"; } LineEdit { height: Tokens.control-height; text <=> root.sync-interval; } }
+                    VerticalLayout { spacing: 6px; FieldLabel { label: "同步间隔秒（0 关闭，最少 60）"; } LineEdit { enabled: !root.busy; height: Tokens.control-height; text <=> root.sync-interval; } }
                 }
-                HotCheckBox { text: "只访问同源页面"; checked <=> root.same-origin; }
-                HotCheckBox { text: "保存静态离线页面和引用资源"; checked <=> root.offline; }
+                HotCheckBox { enabled: !root.busy; text: "只访问同源页面"; checked <=> root.same-origin; }
+                HotCheckBox { enabled: !root.busy; text: "保存静态离线页面和引用资源"; checked <=> root.offline; }
             }
             }
         }

@@ -870,6 +870,216 @@ fn hot_combo_box_one_way_index_bindings_keep_changed_sync() {
     }
 }
 
+mod form_interaction {
+    use slint::{
+        platform::{Key, WindowEvent},
+        ComponentHandle,
+    };
+
+    fn prepare(window: &slint::Window, width: f32, height: f32) {
+        window.dispatch_event(WindowEvent::WindowActiveChanged(true));
+        window.dispatch_event(WindowEvent::Resized {
+            size: slint::LogicalSize::new(width, height),
+        });
+        slint::platform::update_timers_and_animations();
+    }
+
+    fn press(window: &slint::Window, text: slint::SharedString) {
+        window.dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+        window.dispatch_event(WindowEvent::KeyReleased { text });
+    }
+
+    #[test]
+    fn queue_save_freezes_focused_fields_and_restores_editing() {
+        crate::offscreen::OffscreenPlatform::init_test();
+        let window = crate::QueueWindow::new().unwrap();
+        window.global::<crate::Tokens>().set_reduce_motion(true);
+        window.set_queue_name("队列".into());
+        window.set_completion_action("无操作".into());
+        window.show().unwrap();
+        prepare(window.window(), 780., 1100.);
+        for _ in 0..24 {
+            press(window.window(), Key::Tab.into());
+            press(window.window(), "x".into());
+            if window.get_queue_name() != "队列" {
+                break;
+            }
+        }
+        let name = window.get_queue_name();
+        assert_ne!(name, "队列", "Tab must reach queue name");
+        window.set_busy(true);
+        press(window.window(), "y".into());
+        assert_eq!(
+            window.get_queue_name(),
+            name,
+            "saving must freeze text input"
+        );
+        window.set_busy(false);
+        press(window.window(), "z".into());
+        assert_ne!(window.get_queue_name(), name);
+        for _ in 0..24 {
+            press(window.window(), Key::Tab.into());
+            press(window.window(), " ".into());
+            if window.get_queue_enabled() {
+                break;
+            }
+        }
+        assert!(window.get_queue_enabled(), "Tab must reach queue checkbox");
+        window.set_busy(true);
+        press(window.window(), " ".into());
+        assert!(window.get_queue_enabled());
+        window.set_busy(false);
+        press(window.window(), " ".into());
+        assert!(!window.get_queue_enabled());
+        for _ in 0..24 {
+            press(window.window(), Key::Tab.into());
+            press(window.window(), Key::DownArrow.into());
+            if window.get_completion_action() != "无操作" {
+                break;
+            }
+        }
+        let action = window.get_completion_action();
+        assert_ne!(action, "无操作", "Tab must reach completion dropdown");
+        window.set_busy(true);
+        press(window.window(), Key::DownArrow.into());
+        assert_eq!(window.get_completion_action(), action);
+        window.hide().unwrap();
+    }
+
+    #[test]
+    fn subtitle_read_and_save_freeze_preferences_until_ready() {
+        crate::offscreen::OffscreenPlatform::init_test();
+        let window = crate::ServiceSettingsWindow::new().unwrap();
+        window.global::<crate::Tokens>().set_reduce_motion(true);
+        window.set_mode("subtitle".into());
+        window.set_loaded(true);
+        window.show().unwrap();
+        prepare(window.window(), 650., 1100.);
+        for _ in 0..24 {
+            press(window.window(), Key::Tab.into());
+            press(window.window(), " ".into());
+            if !window.get_show_source() {
+                break;
+            }
+        }
+        assert!(
+            !window.get_show_source(),
+            "Tab must reach subtitle preference checkbox"
+        );
+        window.set_busy(true);
+        press(window.window(), " ".into());
+        assert!(!window.get_show_source());
+        window.set_busy(false);
+        window.set_loaded(false);
+        press(window.window(), " ".into());
+        assert!(!window.get_show_source());
+        window.set_loaded(true);
+        press(window.window(), " ".into());
+        assert!(window.get_show_source());
+        for _ in 0..24 {
+            press(window.window(), Key::Tab.into());
+            press(window.window(), Key::DownArrow.into());
+            if window.get_target() != "zh" {
+                break;
+            }
+        }
+        let target = window.get_target();
+        assert_ne!(target, "zh", "Tab must reach target-language dropdown");
+        window.set_busy(true);
+        press(window.window(), Key::DownArrow.into());
+        assert_eq!(window.get_target(), target);
+        window.set_busy(false);
+        window.set_loaded(false);
+        press(window.window(), Key::DownArrow.into());
+        assert_eq!(window.get_target(), target);
+        window.set_loaded(true);
+        press(window.window(), Key::DownArrow.into());
+        assert_ne!(window.get_target(), target);
+        window.hide().unwrap();
+    }
+
+    #[test]
+    fn credential_save_freezes_host_and_recovers_after_response() {
+        crate::offscreen::OffscreenPlatform::init_test();
+        let window = crate::ServiceSettingsWindow::new().unwrap();
+        window.set_mode("credentials".into());
+        window.set_loaded(true);
+        window.show().unwrap();
+        prepare(window.window(), 650., 900.);
+        for _ in 0..16 {
+            press(window.window(), Key::Tab.into());
+            press(window.window(), "x".into());
+            if !window.get_host().is_empty() {
+                break;
+            }
+        }
+        let host = window.get_host();
+        assert!(!host.is_empty(), "Tab must reach host input");
+        window.set_busy(true);
+        press(window.window(), "y".into());
+        assert_eq!(window.get_host(), host);
+        window.set_busy(false);
+        press(window.window(), "z".into());
+        assert_ne!(window.get_host(), host);
+        window.hide().unwrap();
+    }
+
+    #[test]
+    fn task_submission_and_probe_freeze_source_in_all_editor_modes() {
+        crate::offscreen::OffscreenPlatform::init_test();
+        for mode in ["new", "batch", "curl"] {
+            let window = crate::TaskEditorWindow::new().unwrap();
+            window.set_mode(mode.into());
+            window.show().unwrap();
+            prepare(window.window(), 720., 900.);
+            for _ in 0..16 {
+                press(window.window(), Key::Tab.into());
+                press(window.window(), "x".into());
+                if !window.get_url().is_empty() {
+                    break;
+                }
+            }
+            let url = window.get_url();
+            assert!(!url.is_empty(), "Tab must reach {mode} source input");
+            window.set_busy(true);
+            press(window.window(), "y".into());
+            assert_eq!(
+                window.get_url(),
+                url,
+                "{mode} source must stay tied to submitted data"
+            );
+            window.set_busy(false);
+            press(window.window(), "z".into());
+            assert_ne!(window.get_url(), url);
+            window.hide().unwrap();
+        }
+    }
+
+    #[test]
+    fn crawl_creation_freezes_focused_options() {
+        crate::offscreen::OffscreenPlatform::init_test();
+        let window = crate::ResourceToolsWindow::new().unwrap();
+        window.set_mode("crawl".into());
+        window.show().unwrap();
+        prepare(window.window(), 880., 1000.);
+        for _ in 0..24 {
+            press(window.window(), Key::Tab.into());
+            press(window.window(), " ".into());
+            if !window.get_same_origin() {
+                break;
+            }
+        }
+        assert!(!window.get_same_origin(), "Tab must reach crawl options");
+        window.set_busy(true);
+        press(window.window(), " ".into());
+        assert!(!window.get_same_origin());
+        window.set_busy(false);
+        press(window.window(), " ".into());
+        assert!(window.get_same_origin());
+        window.hide().unwrap();
+    }
+}
+
 mod control_interaction {
     use slint::{
         platform::{Key, PointerEventButton, WindowEvent},
