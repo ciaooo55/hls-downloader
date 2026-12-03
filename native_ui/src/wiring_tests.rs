@@ -494,27 +494,146 @@ fn scanner_rejects_unknown_actions_and_ignores_comments_and_forwarders() {
 }
 
 #[test]
-fn docked_preview_does_not_resize_the_video() {
-    use slint::{platform::WindowEvent, ComponentHandle, LogicalSize};
-
+fn independent_preview_does_not_resize_the_player() {
+    use slint::ComponentHandle;
     crate::offscreen::OffscreenPlatform::init_test();
-    let ui = crate::WorkbenchWindow::new().unwrap();
-    ui.show().unwrap();
-    ui.window().dispatch_event(WindowEvent::Resized {
-        size: LogicalSize::new(1024., 600.),
-    });
-    ui.set_media_visible(true);
+    let player = crate::PlayerWindow::new().unwrap();
+    player.show().unwrap();
+    let height = player.get_video_height();
+    let preview = crate::MediaPreviewWindow::new().unwrap();
+    preview.set_thumbnail(slint::Image::from_rgb8(slint::SharedPixelBuffer::new(
+        120, 68,
+    )));
+    preview.show().unwrap();
     slint::platform::update_timers_and_animations();
-    let height = ui.get_video_height();
-    assert!(height >= 190., "video height was {height}");
-    let frame = slint::SharedPixelBuffer::<slint::Rgb8Pixel>::new(120, 68);
-    ui.set_media_thumbnail(slint::Image::from_rgb8(frame));
-    slint::platform::update_timers_and_animations();
-    assert_eq!(ui.get_video_height(), height);
+    assert_eq!(player.get_video_height(), height);
+    preview.hide().unwrap();
+    player.hide().unwrap();
 }
 
 #[test]
-fn fullscreen_media_blocks_task_shortcuts_and_routes_escape() {
+fn settings_switches_are_keyboard_accessible_and_disabled_while_saving() {
+    use slint::{
+        platform::{Key, WindowEvent},
+        ComponentHandle, ModelRc, VecModel,
+    };
+    use std::{cell::RefCell, rc::Rc};
+
+    crate::offscreen::OffscreenPlatform::init_test();
+    let window = crate::SettingsWindow::new().unwrap();
+    window.global::<crate::Tokens>().set_reduce_motion(true);
+    window.set_groups(ModelRc::new(VecModel::from(vec!["通用".into()])));
+    window.set_fields(ModelRc::new(VecModel::from(vec![crate::SettingField {
+        key: "clipboard_watch".into(),
+        label: "监视剪贴板".into(),
+        kind: "bool".into(),
+        section: "常规行为".into(),
+        ..Default::default()
+    }])));
+    let edits = Rc::new(RefCell::new(Vec::new()));
+    window.on_edited({
+        let edits = edits.clone();
+        move |key, value| {
+            edits
+                .borrow_mut()
+                .push((key.to_string(), value.to_string()))
+        }
+    });
+    window.show().unwrap();
+    window
+        .window()
+        .dispatch_event(WindowEvent::WindowActiveChanged(true));
+    window.window().dispatch_event(WindowEvent::Resized {
+        size: slint::LogicalSize::new(880., 700.),
+    });
+    slint::platform::update_timers_and_animations();
+    let press = |text: slint::SharedString| {
+        window
+            .window()
+            .dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+        window
+            .window()
+            .dispatch_event(WindowEvent::KeyReleased { text });
+    };
+    for _ in 0..12 {
+        press(Key::Tab.into());
+        press(" ".into());
+        if !edits.borrow().is_empty() {
+            break;
+        }
+    }
+    assert_eq!(*edits.borrow(), [("clipboard_watch".into(), "true".into())]);
+    press(" ".into());
+    assert_eq!(edits.borrow().last().unwrap().1, "false");
+    window.set_busy(true);
+    press(" ".into());
+    assert_eq!(edits.borrow().len(), 2);
+    window.hide().unwrap();
+}
+
+#[test]
+fn player_shortcuts_route_playback_and_clamp_volume() {
+    use slint::{
+        platform::{Key, WindowEvent},
+        ComponentHandle,
+    };
+    use std::{cell::RefCell, rc::Rc};
+
+    crate::offscreen::OffscreenPlatform::init_test();
+    let player = crate::PlayerWindow::new().unwrap();
+    player.set_state(crate::MediaView {
+        volume: 98.,
+        paused: true,
+        ..Default::default()
+    });
+    let actions = Rc::new(RefCell::new(Vec::new()));
+    let volumes = Rc::new(RefCell::new(Vec::new()));
+    player.on_action({
+        let actions = actions.clone();
+        move |value| actions.borrow_mut().push(value.to_string())
+    });
+    player.on_volume({
+        let volumes = volumes.clone();
+        move |value| volumes.borrow_mut().push(value)
+    });
+    player.show().unwrap();
+    for key in [
+        "f".into(),
+        "M".into(),
+        Key::LeftArrow.into(),
+        Key::RightArrow.into(),
+        " ".into(),
+        Key::UpArrow.into(),
+        Key::Escape.into(),
+    ] {
+        player
+            .window()
+            .dispatch_event(WindowEvent::KeyPressed { text: key });
+    }
+    player.set_state(crate::MediaView {
+        volume: 2.,
+        ..Default::default()
+    });
+    player.window().dispatch_event(WindowEvent::KeyPressed {
+        text: Key::DownArrow.into(),
+    });
+    assert_eq!(
+        *actions.borrow(),
+        [
+            "fullscreen",
+            "mute",
+            "seek_back",
+            "seek_fwd",
+            "resume",
+            "escape"
+        ]
+    );
+    assert_eq!(*volumes.borrow(), [100., 0.]);
+    player.hide().unwrap();
+}
+
+#[test]
+fn workbench_task_shortcuts_stay_available_with_an_independent_player() {
     use crate::WorkbenchWindow;
     use slint::{
         platform::{Key, WindowEvent},
@@ -526,7 +645,6 @@ fn fullscreen_media_blocks_task_shortcuts_and_routes_escape() {
     let ui = WorkbenchWindow::new().unwrap();
     let actions = Rc::new(RefCell::new(Vec::new()));
     let keys = Rc::new(RefCell::new(Vec::new()));
-    let media = Rc::new(RefCell::new(Vec::new()));
     ui.on_action({
         let actions = actions.clone();
         move |action| actions.borrow_mut().push(action.to_string())
@@ -534,10 +652,6 @@ fn fullscreen_media_blocks_task_shortcuts_and_routes_escape() {
     ui.on_key_command({
         let keys = keys.clone();
         move |key, _, _| keys.borrow_mut().push(key.to_string())
-    });
-    ui.on_media_action({
-        let media = media.clone();
-        move |action| media.borrow_mut().push(action.to_string())
     });
     ui.show().unwrap();
     let press = |text: SharedString| {
@@ -560,21 +674,9 @@ fn fullscreen_media_blocks_task_shortcuts_and_routes_escape() {
             text: Key::Control.into(),
         });
     };
-    ui.set_media_visible(true);
-    ui.set_media_fullscreen(true);
-    task_shortcuts();
-    assert!(actions.borrow().is_empty());
-    assert!(keys.borrow().is_empty());
-    ui.set_context_open(true);
-    ui.set_tools_open(true);
-    press(Key::Escape.into());
-    assert_eq!(*media.borrow(), ["escape"]);
-    assert!(keys.borrow().is_empty());
-    assert!(ui.get_context_open());
-    assert!(ui.get_tools_open());
-    ui.set_context_open(false);
-    ui.set_tools_open(false);
-    ui.set_media_fullscreen(false);
+    let player = crate::PlayerWindow::new().unwrap();
+    player.set_fullscreen(true);
+    player.show().unwrap();
     task_shortcuts();
     assert_eq!(
         *actions.borrow(),
@@ -614,6 +716,7 @@ fn fullscreen_media_blocks_task_shortcuts_and_routes_escape() {
         keys.borrow().last().map(String::as_str),
         Some("toggle_pause")
     );
+    player.hide().unwrap();
     ui.hide().unwrap();
 }
 
@@ -707,6 +810,10 @@ fn search_focus_blocks_task_shortcuts_and_escape_exits_search() {
 #[test]
 fn task_editor_advanced_panel_can_collapse_even_with_values() {
     use crate::TaskEditorWindow;
+    use slint::{
+        platform::{Key, PointerEventButton, WindowEvent},
+        ComponentHandle,
+    };
 
     crate::offscreen::OffscreenPlatform::init_test();
     let editor = TaskEditorWindow::new().unwrap();
@@ -725,6 +832,74 @@ fn task_editor_advanced_panel_can_collapse_even_with_values() {
     assert!(editor.get_advanced_expanded());
     editor.set_advanced_expanded(false);
     assert!(!editor.get_advanced_expanded());
+
+    editor.global::<crate::Tokens>().set_reduce_motion(true);
+    editor.show().unwrap();
+    editor
+        .window()
+        .dispatch_event(WindowEvent::WindowActiveChanged(true));
+    editor.window().dispatch_event(WindowEvent::Resized {
+        size: slint::LogicalSize::new(720., 1000.),
+    });
+    slint::platform::update_timers_and_animations();
+    let press = |text: slint::SharedString| {
+        editor
+            .window()
+            .dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+        editor
+            .window()
+            .dispatch_event(WindowEvent::KeyReleased { text });
+    };
+    // Focus the audio field immediately before the disclosure, without activating
+    // unrelated buttons or inserting spaces while searching for a tab stop.
+    let position = slint::LogicalPosition::new(250., 237.);
+    for event in [
+        WindowEvent::PointerPressed {
+            position,
+            button: PointerEventButton::Left,
+        },
+        WindowEvent::PointerReleased {
+            position,
+            button: PointerEventButton::Left,
+        },
+    ] {
+        editor.window().dispatch_event(event);
+    }
+    press(Key::Tab.into());
+    press(" ".into());
+    assert!(
+        editor.get_advanced_expanded(),
+        "Tab and Space must open advanced options"
+    );
+    press(Key::Return.into());
+    assert!(
+        !editor.get_advanced_expanded(),
+        "Enter must collapse the focused disclosure"
+    );
+    press(Key::Return.into());
+    assert!(editor.get_advanced_expanded());
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    slint::platform::update_timers_and_animations();
+    press(Key::Tab.into());
+    press(Key::DownArrow.into());
+    assert_eq!(
+        editor.get_method().as_str(),
+        "POST",
+        "Tab must enter the expanded fields"
+    );
+    // Collapsing while a field owns focus must block hidden edits immediately,
+    // using the default animation duration, before processing another frame.
+    editor.global::<crate::Tokens>().set_reduce_motion(false);
+    editor.set_advanced_expanded(false);
+    press(Key::DownArrow.into());
+    assert_eq!(editor.get_method().as_str(), "POST");
+    press(Key::Tab.into());
+    press(" ".into());
+    assert!(
+        editor.get_start_paused(),
+        "collapsed fields must be skipped by Tab"
+    );
+    editor.hide().unwrap();
 }
 
 #[test]
@@ -764,6 +939,458 @@ fn hot_combo_box_one_way_index_bindings_keep_changed_sync() {
             }
             cursor = end.max(start + 1);
         }
+    }
+}
+
+mod form_interaction {
+    use slint::{
+        platform::{Key, WindowEvent},
+        ComponentHandle,
+    };
+
+    fn prepare(window: &slint::Window, width: f32, height: f32) {
+        window.dispatch_event(WindowEvent::WindowActiveChanged(true));
+        window.dispatch_event(WindowEvent::Resized {
+            size: slint::LogicalSize::new(width, height),
+        });
+        slint::platform::update_timers_and_animations();
+    }
+
+    fn press(window: &slint::Window, text: slint::SharedString) {
+        window.dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+        window.dispatch_event(WindowEvent::KeyReleased { text });
+    }
+
+    #[test]
+    fn confirm_queue_enter_does_not_submit_download() {
+        use std::{cell::RefCell, rc::Rc};
+        crate::offscreen::OffscreenPlatform::init_test();
+        let window = crate::ConfirmWindow::new().unwrap();
+        window.global::<crate::Tokens>().set_reduce_motion(true);
+        window.set_filename("test.mp4".into());
+        window.set_queue_names(slint::ModelRc::new(slint::VecModel::from(vec![
+            "默认队列".into(),
+            "视频队列".into(),
+        ])));
+        let commands = Rc::new(RefCell::new(Vec::new()));
+        window.on_command({
+            let commands = commands.clone();
+            move |command| commands.borrow_mut().push(command.to_string())
+        });
+        window.show().unwrap();
+        prepare(window.window(), 620., 680.);
+        for _ in 0..24 {
+            press(window.window(), Key::Tab.into());
+            press(window.window(), Key::DownArrow.into());
+            if window.get_queue_index() == 1 {
+                break;
+            }
+        }
+        assert_eq!(
+            window.get_queue_index(),
+            1,
+            "Tab must reach the queue chooser"
+        );
+        press(window.window(), Key::Return.into());
+        assert!(
+            commands.borrow().is_empty(),
+            "opening choices must not submit the offer: {:?}",
+            commands.borrow()
+        );
+        press(window.window(), Key::Escape.into());
+        assert!(
+            commands.borrow().is_empty(),
+            "closing choices must not reject the offer"
+        );
+        window.hide().unwrap();
+    }
+
+    #[test]
+    fn settings_save_disables_secondary_entries() {
+        use std::{cell::RefCell, rc::Rc};
+        crate::offscreen::OffscreenPlatform::init_test();
+        for (group, expected) in [
+            ("网络", "default_cookie"),
+            ("字幕翻译", "subtitle"),
+            ("安全", "update"),
+            ("浏览器", "extension"),
+        ] {
+            let window = crate::SettingsWindow::new().unwrap();
+            window.global::<crate::Tokens>().set_reduce_motion(true);
+            window.set_selected_group(group.into());
+            let actions = Rc::new(RefCell::new(Vec::new()));
+            window.on_action({
+                let actions = actions.clone();
+                move |action| actions.borrow_mut().push(action.to_string())
+            });
+            window.show().unwrap();
+            prepare(window.window(), 880., 700.);
+            for _ in 0..16 {
+                press(window.window(), Key::Tab.into());
+                press(window.window(), " ".into());
+                if actions.borrow().iter().any(|action| action == expected) {
+                    break;
+                }
+            }
+            assert!(
+                actions.borrow().iter().any(|action| action == expected),
+                "{group} must expose its entry before saving"
+            );
+            actions.borrow_mut().clear();
+            window.set_busy(true);
+            press(window.window(), " ".into());
+            assert!(
+                actions.borrow().is_empty(),
+                "focused {group} entry must stop activating during save"
+            );
+            for _ in 0..16 {
+                press(window.window(), Key::Tab.into());
+                press(window.window(), " ".into());
+            }
+            assert!(
+                actions.borrow().iter().all(|action| action == "close"),
+                "{group} entries must be disabled while saving: {:?}",
+                actions.borrow()
+            );
+            window.hide().unwrap();
+        }
+    }
+
+    #[test]
+    fn queue_save_freezes_focused_fields_and_restores_editing() {
+        crate::offscreen::OffscreenPlatform::init_test();
+        let window = crate::QueueWindow::new().unwrap();
+        window.global::<crate::Tokens>().set_reduce_motion(true);
+        window.set_queue_name("队列".into());
+        window.set_completion_action("无操作".into());
+        window.show().unwrap();
+        prepare(window.window(), 780., 1100.);
+        for _ in 0..24 {
+            press(window.window(), Key::Tab.into());
+            press(window.window(), "x".into());
+            if window.get_queue_name() != "队列" {
+                break;
+            }
+        }
+        let name = window.get_queue_name();
+        assert_ne!(name, "队列", "Tab must reach queue name");
+        window.set_busy(true);
+        press(window.window(), "y".into());
+        assert_eq!(
+            window.get_queue_name(),
+            name,
+            "saving must freeze text input"
+        );
+        window.set_busy(false);
+        press(window.window(), "z".into());
+        assert_ne!(window.get_queue_name(), name);
+        for _ in 0..24 {
+            press(window.window(), Key::Tab.into());
+            press(window.window(), " ".into());
+            if window.get_queue_enabled() {
+                break;
+            }
+        }
+        assert!(window.get_queue_enabled(), "Tab must reach queue checkbox");
+        window.set_busy(true);
+        press(window.window(), " ".into());
+        assert!(window.get_queue_enabled());
+        window.set_busy(false);
+        press(window.window(), " ".into());
+        assert!(!window.get_queue_enabled());
+        for _ in 0..24 {
+            press(window.window(), Key::Tab.into());
+            press(window.window(), Key::DownArrow.into());
+            if window.get_completion_action() != "无操作" {
+                break;
+            }
+        }
+        let action = window.get_completion_action();
+        assert_ne!(action, "无操作", "Tab must reach completion dropdown");
+        window.set_busy(true);
+        press(window.window(), Key::DownArrow.into());
+        assert_eq!(window.get_completion_action(), action);
+        window.hide().unwrap();
+    }
+
+    #[test]
+    fn subtitle_read_and_save_freeze_preferences_until_ready() {
+        crate::offscreen::OffscreenPlatform::init_test();
+        let window = crate::ServiceSettingsWindow::new().unwrap();
+        window.global::<crate::Tokens>().set_reduce_motion(true);
+        window.set_mode("subtitle".into());
+        window.set_loaded(true);
+        window.show().unwrap();
+        prepare(window.window(), 650., 1100.);
+        for _ in 0..24 {
+            press(window.window(), Key::Tab.into());
+            press(window.window(), " ".into());
+            if !window.get_show_source() {
+                break;
+            }
+        }
+        assert!(
+            !window.get_show_source(),
+            "Tab must reach subtitle preference checkbox"
+        );
+        window.set_busy(true);
+        press(window.window(), " ".into());
+        assert!(!window.get_show_source());
+        window.set_busy(false);
+        window.set_loaded(false);
+        press(window.window(), " ".into());
+        assert!(!window.get_show_source());
+        window.set_loaded(true);
+        press(window.window(), " ".into());
+        assert!(window.get_show_source());
+        for _ in 0..24 {
+            press(window.window(), Key::Tab.into());
+            press(window.window(), Key::DownArrow.into());
+            if window.get_target() != "zh" {
+                break;
+            }
+        }
+        let target = window.get_target();
+        assert_ne!(target, "zh", "Tab must reach target-language dropdown");
+        window.set_busy(true);
+        press(window.window(), Key::DownArrow.into());
+        assert_eq!(window.get_target(), target);
+        window.set_busy(false);
+        window.set_loaded(false);
+        press(window.window(), Key::DownArrow.into());
+        assert_eq!(window.get_target(), target);
+        window.set_loaded(true);
+        press(window.window(), Key::DownArrow.into());
+        assert_ne!(window.get_target(), target);
+        window.hide().unwrap();
+    }
+
+    #[test]
+    fn credential_save_freezes_host_and_recovers_after_response() {
+        crate::offscreen::OffscreenPlatform::init_test();
+        let window = crate::ServiceSettingsWindow::new().unwrap();
+        window.set_mode("credentials".into());
+        window.set_loaded(true);
+        window.show().unwrap();
+        prepare(window.window(), 650., 900.);
+        for _ in 0..16 {
+            press(window.window(), Key::Tab.into());
+            press(window.window(), "x".into());
+            if !window.get_host().is_empty() {
+                break;
+            }
+        }
+        let host = window.get_host();
+        assert!(!host.is_empty(), "Tab must reach host input");
+        window.set_busy(true);
+        press(window.window(), "y".into());
+        assert_eq!(window.get_host(), host);
+        window.set_busy(false);
+        press(window.window(), "z".into());
+        assert_ne!(window.get_host(), host);
+        window.hide().unwrap();
+    }
+
+    #[test]
+    fn task_submission_and_probe_freeze_source_in_all_editor_modes() {
+        crate::offscreen::OffscreenPlatform::init_test();
+        for mode in ["new", "batch", "curl"] {
+            let window = crate::TaskEditorWindow::new().unwrap();
+            window.set_mode(mode.into());
+            window.show().unwrap();
+            prepare(window.window(), 720., 900.);
+            for _ in 0..16 {
+                press(window.window(), Key::Tab.into());
+                press(window.window(), "x".into());
+                if !window.get_url().is_empty() {
+                    break;
+                }
+            }
+            let url = window.get_url();
+            assert!(!url.is_empty(), "Tab must reach {mode} source input");
+            window.set_busy(true);
+            press(window.window(), "y".into());
+            assert_eq!(
+                window.get_url(),
+                url,
+                "{mode} source must stay tied to submitted data"
+            );
+            window.set_busy(false);
+            press(window.window(), "z".into());
+            assert_ne!(window.get_url(), url);
+            window.hide().unwrap();
+        }
+    }
+
+    #[test]
+    fn crawl_creation_freezes_focused_options() {
+        crate::offscreen::OffscreenPlatform::init_test();
+        let window = crate::ResourceToolsWindow::new().unwrap();
+        window.set_mode("crawl".into());
+        window.show().unwrap();
+        prepare(window.window(), 880., 1000.);
+        for _ in 0..24 {
+            press(window.window(), Key::Tab.into());
+            press(window.window(), " ".into());
+            if !window.get_same_origin() {
+                break;
+            }
+        }
+        assert!(!window.get_same_origin(), "Tab must reach crawl options");
+        window.set_busy(true);
+        press(window.window(), " ".into());
+        assert!(!window.get_same_origin());
+        window.set_busy(false);
+        press(window.window(), " ".into());
+        assert!(window.get_same_origin());
+        window.hide().unwrap();
+    }
+}
+
+mod control_interaction {
+    use slint::{
+        platform::{Key, PointerEventButton, WindowEvent},
+        ComponentHandle,
+    };
+    use std::{cell::RefCell, rc::Rc};
+
+    slint::slint! {
+        import { HotCloseButton, ChoiceButton, HotCheckBox, HotComboBox } from "../ui/theme.slint";
+        import { WorkbenchButton } from "../ui/workbench_components.slint";
+        export component ControlsWindow inherits Window {
+            width: 300px; height: 280px;
+            in property <bool> controls-enabled: true;
+            in property <int> bound-index: 0;
+            out property <int> current-index: combo.current-index;
+            out property <string> current-value: combo.current-value;
+            out property <bool> checked: checkbox.checked;
+            callback fired(string);
+            callback focus-combo();
+            focus-combo => { combo.focus(); }
+            FocusScope {
+                width: parent.width; height: parent.height;
+                key-pressed(event) => {
+                    if event.text == " " || event.text == Key.Return { root.fired("parent"); return accept; }
+                    return reject;
+                }
+                HotCloseButton { x: 20px; y: 20px; enabled: root.controls-enabled; clicked => { root.fired("close"); } }
+                ChoiceButton { x: 20px; y: 70px; width: 200px; label: "选择设备"; enabled: root.controls-enabled; clicked => { root.fired("choice"); } }
+                checkbox := HotCheckBox { x: 20px; y: 120px; text: "选择任务"; enabled: root.controls-enabled; toggled => { root.fired("check"); } }
+                WorkbenchButton { x: 20px; y: 170px; width: 200px; icon: "pause"; label: "暂停"; enabled: root.controls-enabled; clicked => { root.fired("workbench"); } }
+                combo := HotComboBox {
+                    x: 20px; y: 220px; width: 200px; height: 34px;
+                    model: ["默认队列", "视频队列", "归档队列"];
+                    enabled: root.controls-enabled;
+                    property <int> bound: root.bound-index;
+                    current-index: root.bound-index;
+                    changed bound => { self.current-index = root.bound-index; }
+                    selected(value) => { root.fired(value); }
+                }
+            }
+        }
+    }
+
+    fn press(window: &ControlsWindow, text: slint::SharedString) {
+        window
+            .window()
+            .dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+        window
+            .window()
+            .dispatch_event(WindowEvent::KeyReleased { text });
+    }
+
+    #[test]
+    fn focused_controls_ignore_activation_after_becoming_disabled() {
+        crate::offscreen::OffscreenPlatform::init_test();
+        let window = ControlsWindow::new().unwrap();
+        let fired = Rc::new(RefCell::new(Vec::new()));
+        window.on_fired({
+            let fired = fired.clone();
+            move |value| fired.borrow_mut().push(value.to_string())
+        });
+        window.show().unwrap();
+        window
+            .window()
+            .dispatch_event(WindowEvent::WindowActiveChanged(true));
+        slint::platform::update_timers_and_animations();
+        for (name, y) in [
+            ("close", 30.),
+            ("choice", 80.),
+            ("check", 130.),
+            ("workbench", 180.),
+        ] {
+            window.set_controls_enabled(true);
+            let position = slint::LogicalPosition::new(30., y);
+            window.window().dispatch_event(WindowEvent::PointerPressed {
+                position,
+                button: PointerEventButton::Left,
+            });
+            window
+                .window()
+                .dispatch_event(WindowEvent::PointerReleased {
+                    position,
+                    button: PointerEventButton::Left,
+                });
+            assert_eq!(fired.borrow().last().unwrap(), name);
+            let before = fired.borrow().len();
+            press(&window, " ".into());
+            assert_eq!(fired.borrow().len(), before + 1, "{name} must accept Space");
+            if name != "check" {
+                press(&window, Key::Return.into());
+                assert_eq!(fired.borrow().len(), before + 2, "{name} must accept Enter");
+            }
+            let before = fired.borrow().len();
+            let checked = window.get_checked();
+            window.set_controls_enabled(false);
+            press(&window, " ".into());
+            if name != "check" {
+                press(&window, Key::Return.into());
+            }
+            assert_eq!(
+                fired.borrow().len(),
+                before,
+                "disabled {name} must not activate or bubble to task shortcuts"
+            );
+            assert_eq!(window.get_checked(), checked);
+        }
+        window.hide().unwrap();
+    }
+
+    #[test]
+    fn combo_selection_syncs_without_edits_and_stops_changing_when_disabled() {
+        crate::offscreen::OffscreenPlatform::init_test();
+        let window = ControlsWindow::new().unwrap();
+        let fired = Rc::new(RefCell::new(Vec::new()));
+        window.on_fired({
+            let fired = fired.clone();
+            move |value| fired.borrow_mut().push(value.to_string())
+        });
+        window.show().unwrap();
+        window
+            .window()
+            .dispatch_event(WindowEvent::WindowActiveChanged(true));
+        window.set_bound_index(1);
+        slint::platform::update_timers_and_animations();
+        assert_eq!(window.get_current_index(), 1);
+        assert_eq!(window.get_current_value().as_str(), "视频队列");
+        assert!(
+            fired.borrow().is_empty(),
+            "loading a selection must not mark it edited"
+        );
+        window.invoke_focus_combo();
+        press(&window, Key::DownArrow.into());
+        assert_eq!(window.get_current_index(), 2);
+        assert_eq!(*fired.borrow(), ["归档队列"]);
+        window.set_bound_index(0);
+        slint::platform::update_timers_and_animations();
+        assert_eq!(window.get_current_index(), 0);
+        assert_eq!(window.get_current_value().as_str(), "默认队列");
+        assert_eq!(fired.borrow().len(), 1);
+        window.set_controls_enabled(false);
+        press(&window, Key::DownArrow.into());
+        assert_eq!(window.get_current_index(), 0);
+        assert_eq!(fired.borrow().len(), 1);
+        window.hide().unwrap();
     }
 }
 

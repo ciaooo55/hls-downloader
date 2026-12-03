@@ -7,7 +7,7 @@ export { DetailsWindow } from "details.slint";
 export { SettingsWindow, SettingField, SiteRuleRow } from "settings.slint";
 export { QueueWindow } from "queues.slint";
 export { ResourceToolsWindow, ResourceRow } from "resource_tools.slint";
-export { PlayerWindow, MediaView } from "media.slint";
+export { PlayerWindow, MediaPreviewWindow, MediaView } from "media.slint";
 export { SystemWindow, DecisionWindow } from "system.slint";
 export { ServiceSettingsWindow } from "service_settings.slint";
 export { CastWindow } from "cast_tools.slint";
@@ -75,6 +75,7 @@ component ConfirmIconButton inherits Rectangle {
     animate background { duration: Tokens.motion-fast; easing: ease-out; }
     accessible-role: button;
     accessible-label: root.label;
+    accessible-enabled: root.enabled;
     accessible-action-default => { if root.enabled { root.clicked(); } }
     WorkbenchIcon { name: root.icon; ink: root.active ? Tokens.accent : touch.has-hover && root.enabled ? Tokens.ink : Tokens.muted; x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2 + (touch.pressed && root.enabled ? 1px : 0px); }
     focus := FocusScope {
@@ -82,6 +83,7 @@ component ConfirmIconButton inherits Rectangle {
         focus-gained(reason) => { root.focus-visible = reason == FocusReason.tab-navigation; }
         focus-lost(reason) => { root.focus-visible = false; }
         key-pressed(event) => {
+            if !root.enabled { return reject; }
             if event.text == Key.Return || event.text == " " { root.clicked(); return accept; }
             return reject;
         }
@@ -142,6 +144,7 @@ component HudChipButton inherits Rectangle {
         focus-gained(reason) => { root.focus-visible = reason == FocusReason.tab-navigation; }
         focus-lost(reason) => { root.focus-visible = false; }
         key-pressed(event) => {
+            if !root.enabled { return reject; }
             if event.text == Key.Return || event.text == " " { root.clicked(); return accept; }
             return reject;
         }

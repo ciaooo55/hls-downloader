@@ -56,7 +56,7 @@ The setup wizard supports choosing a custom installation directory. By default, 
 | ⚡ **Multi-connection speed & resume**<br>Dynamic HTTP Range tail splitting, breakpoint recovery, global and per-task speed limits, and expired presigned URL refresh without losing downloaded bytes. | 🎬 **HLS, DASH & dual-track muxing**<br>VOD/live HLS (`.m3u8`), DASH (`.mpd`), and split video+audio streams (such as Bilibili `.m4s`) with exact quality selection and lossless FFmpeg `.mp4` muxing. |
 | 🌐 **Seamless browser handoff**<br>On-video hover quality pills, popup search/category filtering, batch capture, confirmation dialog, and 1-click silent quick download. | 🧠 **Independent Rust Core**<br>Owns SQLite state and DPAPI-encrypted credentials independently of UI windows, with Win32 Job Object child-process cleanup. |
 | 📦 **One queue, every protocol**<br>HTTP/HTTPS, HLS/DASH, FTP/FTPS, SFTP (with HTTP/SOCKS proxy tunneling), and BitTorrent/Magnet share named queues and scheduling. | 🧩 **Productive desktop workbench**<br>Collapsible right-side Task Inspector Drawer (live speed curve & segment map), wildcard batch URLs, site crawl/sync, remote ZIP preview, and CLI. |
-| 📺 **Play-while-downloading & LAN cast**<br>Built-in `libmpv` overlay and Picture-in-Picture player with play-while-downloading support, plus DLNA / Chromecast / TVBox LAN streaming. | 🛟 **Safe upgrades & rollback**<br>Installer flows coordinate running processes, register the Native Messaging Host, and roll back cleanly on failure to protect user data. |
+| 📺 **Play-while-downloading & LAN cast**<br>A `libmpv` player in a separate window with play-while-downloading support, plus DLNA / Chromecast / TVBox LAN streaming. | 🛟 **Safe upgrades & rollback**<br>Installer flows coordinate running processes, register the Native Messaging Host, and roll back cleanly on failure to protect user data. |
 
 ## 🔌 Supported workflows
 
@@ -70,7 +70,7 @@ The setup wizard supports choosing a custom installation directory. By default, 
 | BitTorrent / Magnet | ✅ | Torrent probing, multi-file selection, and magnet-link workflows |
 | Browser extensions | ✅ | Chromium (Chrome / Edge) and Firefox Manifest V3 + Native Messaging |
 | CLI, Site Crawl & ZIP Preview | ✅ | Headless CLI, static site crawl/sync, and HTTP Range remote ZIP preview ([Tools guide](docs/free-edition.md)) |
-| Local playback | ✅ | Bundled `libmpv` overlay & PiP player, including play-while-downloading |
+| Local playback | ✅ | Bundled `libmpv` player in a separate window, including play-while-downloading |
 | LAN casting | ✅ | LAN media proxy publishing, DLNA / Chromecast device selection, and TVBox push |
 | Subtitle translation | Optional | Real-time web video speech-to-subtitle translation with user API key ([QwenCloud guide](docs/guides/qwencloud-subtitles.md)) |
 

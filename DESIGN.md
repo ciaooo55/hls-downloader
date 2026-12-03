@@ -29,7 +29,7 @@ The Rust + Slint presenter is the main workbench. Rust Core is the only task, tr
 
 Task selection supports Ctrl, Shift, select-all, keyboard navigation, capability-filtered secondary-click menus and visual drag ordering. Every action maps to a structured Core command and observable success/error result. Internal protocol or implementation names never appear in product copy.
 
-Local playback opens in a main-workbench overlay with controls inside that surface. Picture-in-picture reuses the playback session. Casting and TVBox controls remain separate.
+Local playback opens in a separate, resizable player window. Closing it stops playback while downloads continue. Casting and TVBox controls remain separate.
 
 ## Release contract
 

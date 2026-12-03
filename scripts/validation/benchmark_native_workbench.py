@@ -16,6 +16,7 @@ import uuid
 from smoke_v7_resource_boundaries import Core, seeded_progress, wait
 from soak_v7_runtime import percentile
 from validation_workspace import test_tmp
+from native_workbench_accessibility import toolbar_layout
 
 
 def main():
@@ -104,19 +105,14 @@ def main():
                         return outer if outer.right-outer.left == width and outer.bottom-outer.top == height else None
                     outer = wait(resized)
                     bounds = outer
-                    for name in ('新建', '设置', '工具', '导入', '导出'):
-                        def find():
-                            return next((e for e in window.descendants(control_type='Button')
-                                         if e.element_info.name == name and e.is_visible()), None)
-                        button = wait(find, 10)
-                        r = button.rectangle()
-                        assert bounds.left <= r.left < r.right <= bounds.right and bounds.top <= r.top < r.bottom <= bounds.bottom, (scale, name, bounds, r)
+                    locations = toolbar_layout(window, bounds)
                     window.capture_as_image().save(args.report.with_name(f'scale-{scale}.png'))
                     report['layouts'].append({'slint_scale_factor': scale,
                         'actual_os_window_dpi': user.GetDpiForWindow(window.handle),
                         'window_pixels': [bounds.right-bounds.left, bounds.bottom-bounds.top],
                         'native_outer_pixels': [outer.right-outer.left, outer.bottom-outer.top],
-                        'toolbar_accessible_and_inside_window': True})
+                        'toolbar_accessible_and_inside_window': True,
+                        'toolbar_locations': locations})
                     ui.terminate()
                     ui.wait(timeout=10)
             report['passed'] = True

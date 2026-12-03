@@ -22,7 +22,7 @@ export component WorkbenchButton inherits Rectangle {
     min-width: icon-only ? 0px : content.min-width;
     preferred-width: icon-only ? Tokens.control-height : content.min-width;
     horizontal-stretch: menu-item ? 1 : 0;
-    border-radius: menu-item ? 6px : 7px;
+    border-radius: Tokens.control-radius;
     private property <bool> focus-visible: false;
     border-width: 1px;
     border-color: primary ? Tokens.accent
@@ -75,7 +75,7 @@ export component WorkbenchButton inherits Rectangle {
         enabled: root.enabled;
         focus-gained(reason) => { root.focus-visible = reason == FocusReason.tab-navigation; }
         focus-lost(reason) => { root.focus-visible = false; }
-        key-pressed(event) => { if event.text == Key.Return || event.text == " " { root.clicked(); return accept; } return reject; }
+        key-pressed(event) => { if event.text == Key.Return || event.text == " " { if root.enabled { root.clicked(); } return accept; } return reject; }
     }
     touch := TouchArea {
         enabled: root.enabled; mouse-cursor: root.enabled ? pointer : default;
@@ -108,6 +108,8 @@ export component NavigationItem inherits Rectangle {
     animate background, border-color { duration: Tokens.motion-fast; }
     opacity: root.enabled ? 1 : 0.58;
     accessible-role: tab; accessible-label: root.show-count ? root.label + "，" + root.count + " 项" : root.label; accessible-enabled: root.enabled;
+    accessible-item-selectable: true;
+    accessible-item-selected: root.active;
     accessible-action-default => { if root.enabled { root.clicked(); } }
     Tooltip { text: root.show-count ? @markdown("\{root.label}（\{root.count}）") : @markdown("\{root.label}"); }
     FocusRing { x: -1px; y: -1px; width: root.width + 2px; height: root.height + 2px; radius: 8px; shown: root.focus-visible && focus.has-focus; }
@@ -131,7 +133,7 @@ export component NavigationItem inherits Rectangle {
     focus := FocusScope { enabled: root.enabled;
         focus-gained(reason) => { root.focus-visible = reason == FocusReason.tab-navigation; }
         focus-lost(reason) => { root.focus-visible = false; }
-        key-pressed(event) => { if event.text == Key.Return || event.text == " " { root.clicked(); return accept; } return reject; } }
+        key-pressed(event) => { if !root.enabled { return reject; } if event.text == Key.Return || event.text == " " { root.clicked(); return accept; } return reject; } }
     forward-focus: focus;
     touch := TouchArea { enabled: root.enabled; mouse-cursor: root.enabled ? pointer : default; clicked => { focus.focus(); root.clicked(); } }
 }

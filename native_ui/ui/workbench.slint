@@ -1,7 +1,6 @@
 import { ListView } from "std-widgets.slint";
-import { Tokens, HotCheckBox, HotCloseButton, HotScrollView, ScrollCue, SegmentBlock, SegmentMapBar, Panel } from "theme.slint";
+import { Tokens, HotCheckBox, HotCloseButton, HotScrollView, ScrollCue, SegmentBlock, SegmentMapBar, Panel, FocusRing } from "theme.slint";
 import { WorkbenchIcon, WorkbenchButton, NavigationItem, FileTile, StatusBadge } from "workbench_components.slint";
-import { MediaSurface, MediaView } from "media.slint";
 
 export struct TaskRow {
     id: string,
@@ -48,40 +47,49 @@ component HeaderCell inherits Rectangle {
     in property <length> hit-x: 0px;
     callback clicked;
     height: 34px;
-    background: !root.sortable ? transparent : touch.pressed ? Tokens.control-pressed : touch.has-hover ? Tokens.control-hover : transparent;
-    animate background { duration: Tokens.motion-fast; }
-    HorizontalLayout {
-        x: root.label-x;
-        width: max(0px, parent.width - root.label-x - 6px);
-        height: parent.height;
-        spacing: 4px;
-        alignment: start;
-        Text {
-            text: root.label;
-            color: root.sort-direction != "" ? Tokens.ink : root.sortable && touch.has-hover ? Tokens.ink : Tokens.muted;
-            font-size: 11px;
-            font-weight: 600;
-            letter-spacing: 0.3px;
-            vertical-alignment: center;
-            overflow: elide;
-            animate color { duration: Tokens.motion-fast; }
-        }
-        if root.sort-direction != "": WorkbenchIcon {
-            name: root.sort-direction == "desc" ? "chevron-down" : "chevron-up";
-            ink: Tokens.accent;
-            width: 13px;
-            height: 13px;
-            y: (parent.height - self.height) / 2;
-        }
+    if !root.sortable: Text {
+        x: root.label-x; width: max(0px, parent.width - root.label-x - 6px);
+        height: parent.height; text: root.label; color: Tokens.muted;
+        font-size: 11px; font-weight: 600; letter-spacing: 0.3px;
+        overflow: elide; vertical-alignment: center;
     }
-    touch := TouchArea {
-        x: root.hit-x;
-        width: max(0px, parent.width - root.hit-x);
-        height: parent.height;
-        mouse-cursor: root.sortable ? pointer : default;
+    if root.sortable: control := FocusScope {
+        x: root.hit-x; width: max(0px, root.width - root.hit-x); height: root.height;
+        private property <bool> focus-visible: false;
         accessible-role: button;
-        accessible-label: root.label;
-        clicked => { root.clicked(); }
+        accessible-label: root.label + (root.sort-direction == "desc" ? "，降序" : root.sort-direction == "asc" ? "，升序" : "");
+        accessible-action-default => { control.focus(); root.clicked(); }
+        focus-gained(reason) => { self.focus-visible = reason == FocusReason.tab-navigation; }
+        focus-lost(reason) => { self.focus-visible = false; }
+        key-pressed(event) => {
+            if event.text == Key.Return || event.text == " " { root.clicked(); return accept; }
+            return reject;
+        }
+        Rectangle {
+            background: touch.pressed ? Tokens.control-pressed : touch.has-hover ? Tokens.control-hover : transparent;
+            animate background { duration: Tokens.motion-fast; }
+        }
+        FocusRing { x: 2px; y: 2px; width: max(0px, parent.width - 4px); height: parent.height - 4px; shown: control.focus-visible && control.has-focus; }
+        HorizontalLayout {
+            x: root.label-x - root.hit-x;
+            width: max(0px, parent.width - self.x - 6px); height: parent.height;
+            spacing: 4px; alignment: start;
+            Text {
+                text: root.label; color: root.sort-direction != "" || touch.has-hover ? Tokens.ink : Tokens.muted;
+                font-size: 11px; font-weight: 600; letter-spacing: 0.3px;
+                vertical-alignment: center; overflow: elide;
+                animate color { duration: Tokens.motion-fast; }
+            }
+            if root.sort-direction != "": WorkbenchIcon {
+                name: root.sort-direction == "desc" ? "chevron-down" : "chevron-up";
+                ink: Tokens.accent; width: 13px; height: 13px;
+                y: (parent.height - self.height) / 2;
+            }
+        }
+        touch := TouchArea {
+            mouse-cursor: pointer;
+            clicked => { control.focus(); root.clicked(); }
+        }
     }
 }
 
@@ -120,6 +128,7 @@ component TaskInspector inherits Rectangle {
     drop-shadow-color: Tokens.shadow;
     clip: true;
 
+    TouchArea {}
     VerticalLayout {
         spacing: 0px;
         // 抽屉顶部栏
@@ -372,14 +381,8 @@ export component WorkbenchWindow inherits Window {
     private property <length> tools-y;
     in-out property <bool> ctrl-down: false;
     in-out property <bool> shift-down: false;
-    in property <bool> media-visible;
-    in property <bool> media-detached;
-    in property <bool> media-fullscreen;
-    in property <MediaView> media-state;
-    in property <image> media-thumbnail;
-    in property <string> media-notice;
     in-out property <bool> inspector-open: false;
-    out property <bool> inspector-docked: root.inspector-open && !(root.media-visible && !root.media-detached) && root.viewport-width >= 900px;
+    out property <bool> inspector-docked: root.inspector-open && root.viewport-width >= 900px;
     out property <length> inspector-width: root.inspector-docked ? 316px : 0px;
     callback inspector-opened();
     in property <string> inspector-title;
@@ -401,16 +404,6 @@ export component WorkbenchWindow inherits Window {
     in property <[SegmentBlock]> inspector-segments;
     in property <[float]> inspector-speed-history;
     in property <bool> inspector-can-open-folder;
-    out property <length> video-x: media.video-x;
-    out property <length> video-y: media.video-y;
-    out property <length> video-width: media.video-width;
-    out property <length> video-height: media.video-height;
-    callback media-action(string);
-    callback media-seek(float);
-    callback media-preview(float);
-    callback media-volume(float);
-    callback media-audio(int);
-    callback media-subtitle(int);
     forward-focus: keyboard;
     callback action(string);
     callback select-row(string, bool, bool);
@@ -432,12 +425,14 @@ export component WorkbenchWindow inherits Window {
         key-pressed(event) => {
             root.ctrl-down = event.modifiers.control;
             root.shift-down = event.modifiers.shift;
-            if (root.media-fullscreen) {
-                if (event.text == Key.Escape) { root.media-action("escape"); return accept; }
-                if (event.text == " ") { root.media-action(root.media-state.paused ? "resume" : "pause"); return accept; }
-                if (event.text == Key.LeftArrow) { root.media-action("seek_back"); return accept; }
-                if (event.text == Key.RightArrow) { root.media-action("seek_fwd"); return accept; }
-                return reject;
+            if root.context-open || root.tools-open {
+                if event.text == Key.Escape {
+                    root.context-open = false;
+                    root.tools-open = false;
+                    keyboard.focus();
+                }
+                if event.text == Key.Tab || event.text == Key.Backtab { return reject; }
+                return accept;
             }
             if (event.text == Key.Escape && search.has-focus) {
                 if (root.query != "") { root.query = ""; root.query-edited(""); }
@@ -445,7 +440,7 @@ export component WorkbenchWindow inherits Window {
                 return accept;
             }
             if (event.modifiers.control && (event.text == "a" || event.text == "A") && !search.has-focus) { root.key-command("select_all", true, false); return accept; }
-            if (event.text == Key.Escape) { root.box-selecting = false; root.media-action("escape"); root.context-open = false; root.tools-open = false; root.key-command("clear_selection", false, false); return accept; }
+            if (event.text == Key.Escape) { root.box-selecting = false; root.context-open = false; root.tools-open = false; root.key-command("clear_selection", false, false); return accept; }
             if (event.text == Key.Delete && !search.has-focus) { root.action("delete"); return accept; }
             if (event.text == Key.Return && !search.has-focus) { root.action("details"); return accept; }
             if (event.text == Key.UpArrow && !search.has-focus) { root.key-command("up", event.modifiers.control, event.modifiers.shift); return accept; }
@@ -467,7 +462,6 @@ export component WorkbenchWindow inherits Window {
         key-released(event) => { root.ctrl-down = event.modifiers.control; root.shift-down = event.modifiers.shift; return reject; }
 
         VerticalLayout {
-            visible: !root.media-fullscreen;
             min-width: 0px;
             spacing: 0px;
             HorizontalLayout {
@@ -636,6 +630,13 @@ export component WorkbenchWindow inherits Window {
                                         spacing: 6px;
                                         speed-pill := Rectangle {
                                             private property <bool> active: root.speed-limit-enabled && root.speed-limit-kib > 0;
+                                            private property <bool> focus-visible: false;
+                                            forward-focus: speed-focus;
+                                            accessible-role: button;
+                                            accessible-label: speed-pill.active ? "关闭全局限速" : "开启全局限速";
+                                            accessible-checkable: true;
+                                            accessible-checked: speed-pill.active;
+                                            accessible-action-default => { root.action("toggle_speed_limit"); }
                                             height: 24px;
                                             horizontal-stretch: 1;
                                             border-radius: 12px;
@@ -662,11 +663,18 @@ export component WorkbenchWindow inherits Window {
                                                 }
                                             }
                                             Tooltip { text: speed-pill.active ? @markdown("点击关闭全局限速") : @markdown("点击开启全局限速"); }
+                                            FocusRing { x: 1px; y: 1px; width: parent.width - 2px; height: parent.height - 2px; radius: 12px; shown: speed-pill.focus-visible && speed-focus.has-focus; }
+                                            speed-focus := FocusScope {
+                                                focus-gained(reason) => { speed-pill.focus-visible = reason == FocusReason.tab-navigation; }
+                                                focus-lost(reason) => { speed-pill.focus-visible = false; }
+                                                key-pressed(event) => {
+                                                    if event.text == " " || event.text == Key.Return { root.action("toggle_speed_limit"); return accept; }
+                                                    return reject;
+                                                }
+                                            }
                                             speed-touch := TouchArea {
                                                 mouse-cursor: pointer;
-                                                accessible-role: button;
-                                                accessible-label: speed-pill.active ? "关闭全局限速" : "开启全局限速";
-                                                clicked => { root.action("toggle_speed_limit"); }
+                                                clicked => { speed-focus.focus(); root.action("toggle_speed_limit"); }
                                             }
                                         }
                                         Rectangle {
@@ -713,7 +721,7 @@ export component WorkbenchWindow inherits Window {
                             spacing: root.viewport-width < 760px ? 4px : root.viewport-width < 1480px ? 6px : 8px;
 
                             // 视图标题 + 计数胶囊
-                            HorizontalLayout {
+                            if root.viewport-width >= 1024px || root.selected-count == 0: HorizontalLayout {
                                 spacing: 7px;
                                 alignment: start;
                                 Text {
@@ -744,7 +752,7 @@ export component WorkbenchWindow inherits Window {
                                 }
                             }
 
-                            if root.viewport-width >= 720px: Rectangle { width: 1px; height: 20px; y: (parent.height - self.height) / 2; background: Tokens.hairline; }
+                            if root.viewport-width >= 720px && (root.viewport-width >= 1024px || root.selected-count == 0): Rectangle { width: 1px; height: 20px; y: (parent.height - self.height) / 2; background: Tokens.hairline; }
 
                             // 核心动作与队列控制条（自适应切换图标/完整文字，绝不横向截断半个字符）
                             HorizontalLayout {
@@ -836,9 +844,9 @@ export component WorkbenchWindow inherits Window {
                                 }
                             }
 
-                            // 轻量次级图标按钮群（带悬停提示；620x480 窄窗下亦保持导入/导出/工具/设置完整可见）
-                            WorkbenchButton { label: "导入"; hint: "导入种子或链接列表"; icon: "import"; icon-only: true; y: (parent.height - self.height) / 2; clicked => { root.action("import"); } }
-                            WorkbenchButton { label: "导出"; hint: "导出任务列表"; icon: "export"; icon-only: true; y: (parent.height - self.height) / 2; clicked => { root.action("export"); } }
+                            // 窄窗口把导入、导出收进工具菜单，给常用操作留出空间。
+                            if root.viewport-width >= 1024px: WorkbenchButton { label: "导入"; hint: "导入种子或链接列表"; icon: "import"; icon-only: true; y: (parent.height - self.height) / 2; clicked => { root.action("import"); } }
+                            if root.viewport-width >= 1024px: WorkbenchButton { label: "导出"; hint: "导出任务列表"; icon: "export"; icon-only: true; y: (parent.height - self.height) / 2; clicked => { root.action("export"); } }
                             if root.viewport-width >= 780px: WorkbenchButton { label: "刷新"; hint: "刷新任务快照"; icon: "refresh"; icon-only: true; y: (parent.height - self.height) / 2; clicked => { root.action("refresh"); } }
                             tools-button := WorkbenchButton {
                                 label: "工具"; hint: self.icon-only ? "更多批量、抓取、投屏与系统工具" : ""; icon: "more"; open: root.tools-open;
@@ -987,6 +995,7 @@ export component WorkbenchWindow inherits Window {
                                                     y: (parent.height - self.height) / 2;
                                                     width: 20px;
                                                     checked <=> root.all-selected;
+                                                    indeterminate: root.selected-count > 0 && !root.all-selected;
                                                     enabled: root.tasks.length > 0;
                                                     accessible-label: "全选当前列表";
                                                     toggled => {
@@ -1387,13 +1396,10 @@ export component WorkbenchWindow inherits Window {
                 }
             }
 
-            dock := Rectangle {
-                height: root.media-visible && !root.media-detached ? min(500px, root.viewport-height * 0.56) : 0px;
-            }
         }
 
         // 窄窗口（< 900px）时，任务检视抽屉以右侧浮层方式展开，不挤压主表最小列宽
-        if !root.media-fullscreen && root.inspector-open && !root.inspector-docked && !(root.media-visible && !root.media-detached): TaskInspector {
+        if root.inspector-open && !root.inspector-docked: TaskInspector {
             x: max(0px, parent.width - self.width - 12px);
             y: 68px;
             width: min(316px, parent.width - 24px);
@@ -1420,19 +1426,6 @@ export component WorkbenchWindow inherits Window {
             open-folder => { root.action("task:open_folder"); }
             open-details => { root.action("details"); }
             collapse => { root.inspector-open = false; }
-        }
-
-        // Fullscreen changes the overlay, not the workbench's native size constraints.
-        media := MediaSurface {
-            visible: root.media-visible && !root.media-detached;
-            opacity: self.visible ? 1 : 0;
-            animate opacity { duration: Tokens.motion; easing: ease-out; }
-            x: 0px; y: root.media-fullscreen ? 0px : dock.y;
-            width: parent.width; height: root.media-fullscreen ? parent.height : dock.height;
-            state: root.media-state; fullscreen: root.media-fullscreen; detached: false;
-            thumbnail: root.media-thumbnail; notice: root.media-notice;
-            action(value) => { root.media-action(value); } seek(value) => { root.media-seek(value); } preview(value) => { root.media-preview(value); }
-            volume(value) => { root.media-volume(value); } audio(value) => { root.media-audio(value); } subtitle(value) => { root.media-subtitle(value); }
         }
 
         drop-overlay := Rectangle {
@@ -1483,7 +1476,7 @@ export component WorkbenchWindow inherits Window {
             }
         }
 
-        if !root.media-fullscreen && (root.tools-open || root.context-open): TouchArea { clicked => { root.tools-open = false; root.context-open = false; } }
+        if root.tools-open || root.context-open: TouchArea { clicked => { root.tools-open = false; root.context-open = false; } }
         menu := Rectangle {
             private property <bool> context: false;
             in property <bool> context-open: root.context-open;
@@ -1497,7 +1490,7 @@ export component WorkbenchWindow inherits Window {
             background: Tokens.dialog; border-width: 1px; border-color: Tokens.line; border-radius: 10px;
             drop-shadow-offset-y: 8px; drop-shadow-blur: 24px; drop-shadow-color: Tokens.dark ? #00000070 : #0f172a24;
             opacity: root.tools-open || root.context-open ? 1 : 0;
-            visible: !root.media-fullscreen && (root.tools-open || root.context-open);
+            visible: root.tools-open || root.context-open;
             animate opacity { duration: Tokens.motion-fast; easing: ease-out; }
             HotScrollView {
                 menu-layout := VerticalLayout {
@@ -1517,6 +1510,8 @@ export component WorkbenchWindow inherits Window {
                     if !menu.context: VerticalLayout {
                         spacing: 1px;
                         Text { text: "  批量与资源"; color: Tokens.faint; font-size: 10.5px; font-weight: 600; height: 22px; vertical-alignment: center; }
+                        if root.viewport-width < 1024px: WorkbenchButton { label: "导入任务"; icon: "import"; menu-item: true; enabled: root.tools-open; clicked => { root.tools-open = false; root.action("import"); } }
+                        if root.viewport-width < 1024px: WorkbenchButton { label: "导出任务"; icon: "export"; menu-item: true; enabled: root.tools-open; clicked => { root.tools-open = false; root.action("export"); } }
                         for item in ["批量添加", "导入 cURL", "页面抓取", "抓站与同步项目", "ZIP 内容预览"]: WorkbenchButton {
                             label: item;
                             menu-item: true;

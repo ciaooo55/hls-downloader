@@ -4,6 +4,40 @@ use slint::Window;
 use slint::winit_030::{winit, CustomApplicationHandler, EventResult};
 
 #[cfg(windows)]
+thread_local! {
+    static CREATING_MEDIA_PREVIEW: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[cfg(windows)]
+pub(crate) fn configure_window_attributes(
+    attributes: winit::window::WindowAttributes,
+) -> winit::window::WindowAttributes {
+    use winit::platform::windows::WindowAttributesExtWindows;
+    if CREATING_MEDIA_PREVIEW.get() {
+        attributes.with_active(false).with_skip_taskbar(true)
+    } else {
+        attributes
+    }
+}
+
+pub fn create_media_preview() -> Result<crate::MediaPreviewWindow, slint::PlatformError> {
+    // Winit's first show precedes its native-window future. Set passive creation
+    // attributes before constructing the adapter, rather than after that show.
+    #[cfg(windows)]
+    CREATING_MEDIA_PREVIEW.set(true);
+    let result = crate::MediaPreviewWindow::new();
+    #[cfg(windows)]
+    {
+        use slint::{winit_030::WinitWindowAccessor, ComponentHandle};
+        if let Ok(window) = &result {
+            let _ = window.window().has_winit_window();
+        }
+        CREATING_MEDIA_PREVIEW.set(false);
+    }
+    result
+}
+
+#[cfg(windows)]
 pub(crate) struct FullscreenDpiHandler;
 
 #[cfg(windows)]
@@ -1044,6 +1078,54 @@ pub fn prepare_dialog<C: slint::ComponentHandle + 'static>(
     }
     #[cfg(not(windows))]
     let _ = (component, center, activate, owner);
+}
+
+/// Anchor the preview above the timeline in screen pixels, respecting the parent's DPI.
+pub fn position_media_preview(parent: &Window, preview: &Window, x: f32, y: f32) -> bool {
+    if !parent.is_visible() {
+        return false;
+    }
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::{
+            Foundation::POINT,
+            Graphics::Gdi::ClientToScreen,
+            UI::WindowsAndMessaging::{GetForegroundWindow, IsIconic, GWLP_HWNDPARENT},
+        };
+        let (Some(owner), Some(popup)) = (hwnd(parent), hwnd(preview)) else {
+            return false;
+        };
+        let mut origin = POINT { x: 0, y: 0 };
+        // SAFETY: both handles belong to live Slint windows. The preview never takes focus.
+        unsafe {
+            if IsIconic(owner as _) != 0 || GetForegroundWindow() != owner as _ {
+                return false;
+            }
+            if ClientToScreen(owner as _, &mut origin) == 0 {
+                return false;
+            }
+            set_window_long_ptr(popup as _, GWLP_HWNDPARENT, owner as isize);
+        }
+        let scale = parent.scale_factor();
+        let size = preview.size();
+        let px = origin.x + (x * scale) as i32 - size.width as i32 / 2;
+        let py = origin.y + (y * scale) as i32 - size.height as i32;
+        let (px, py) = work_area(Some(owner))
+            .map(|work| clamp_window_to_work_area(work, (px, py), (size.width, size.height)).0)
+            .unwrap_or((px, py));
+        preview.set_position(slint::PhysicalPosition::new(px, py));
+    }
+    #[cfg(not(windows))]
+    {
+        let origin = parent.position();
+        let scale = parent.scale_factor();
+        let size = preview.size();
+        preview.set_position(slint::PhysicalPosition::new(
+            origin.x + (x * scale) as i32 - size.width as i32 / 2,
+            origin.y + (y * scale) as i32 - size.height as i32,
+        ));
+    }
+    true
 }
 
 pub fn set_window_logical_size(window: &Window, logical_width: f32, logical_height: f32) {
