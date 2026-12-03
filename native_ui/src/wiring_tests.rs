@@ -810,6 +810,10 @@ fn search_focus_blocks_task_shortcuts_and_escape_exits_search() {
 #[test]
 fn task_editor_advanced_panel_can_collapse_even_with_values() {
     use crate::TaskEditorWindow;
+    use slint::{
+        platform::{Key, WindowEvent},
+        ComponentHandle,
+    };
 
     crate::offscreen::OffscreenPlatform::init_test();
     let editor = TaskEditorWindow::new().unwrap();
@@ -828,6 +832,56 @@ fn task_editor_advanced_panel_can_collapse_even_with_values() {
     assert!(editor.get_advanced_expanded());
     editor.set_advanced_expanded(false);
     assert!(!editor.get_advanced_expanded());
+
+    editor.global::<crate::Tokens>().set_reduce_motion(true);
+    editor.show().unwrap();
+    editor
+        .window()
+        .dispatch_event(WindowEvent::WindowActiveChanged(true));
+    editor.window().dispatch_event(WindowEvent::Resized {
+        size: slint::LogicalSize::new(720., 1000.),
+    });
+    slint::platform::update_timers_and_animations();
+    let press = |text: slint::SharedString| {
+        editor
+            .window()
+            .dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+        editor
+            .window()
+            .dispatch_event(WindowEvent::KeyReleased { text });
+    };
+    for _ in 0..16 {
+        press(Key::Tab.into());
+        press(" ".into());
+        if editor.get_advanced_expanded() {
+            break;
+        }
+    }
+    assert!(
+        editor.get_advanced_expanded(),
+        "Tab and Space must open advanced options"
+    );
+    press(Key::Return.into());
+    assert!(
+        !editor.get_advanced_expanded(),
+        "Enter must collapse the focused disclosure"
+    );
+    press(Key::Return.into());
+    assert!(editor.get_advanced_expanded());
+    slint::platform::update_timers_and_animations();
+    press(Key::Tab.into());
+    press(Key::DownArrow.into());
+    assert_eq!(
+        editor.get_method().as_str(),
+        "POST",
+        "Tab must enter the expanded fields"
+    );
+    // Collapsing while a field owns focus must block hidden edits immediately,
+    // including the interval before the collapse animation finishes.
+    editor.set_advanced_expanded(false);
+    press(Key::DownArrow.into());
+    assert_eq!(editor.get_method().as_str(), "POST");
+    editor.hide().unwrap();
 }
 
 #[test]
