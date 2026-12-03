@@ -2462,24 +2462,127 @@ fn run_visual_fixture(kind: &str, dark: bool) -> Result<(), Box<dyn std::error::
             write_ready_marker();
             slint::run_event_loop_until_quit()?;
         }
-        "settings" => {
+        "settings" | "settings-appearance" => {
             let window = SettingsWindow::new()?;
             crate::native_window::apply_dialog_theme(&window, dark);
-            window
-                .global::<Tokens>()
-                .set_reduce_motion(env::var_os("HLS_V7_RENDER_MOTION").is_none());
-            window.set_groups(slint::ModelRc::new(slint::VecModel::from(vec![
-                "通用".into(),
-                "网络".into(),
-            ])));
-            window.set_site_rules(slint::ModelRc::new(slint::VecModel::from(vec![
-                SiteRuleRow {
-                    host: "media.example.test".into(),
-                    enabled: true,
-                    ..Default::default()
-                },
-            ])));
-            window.set_selected_group("网络".into());
+            window.global::<Tokens>().set_reduce_motion(true);
+            window.set_groups(slint::ModelRc::new(slint::VecModel::from(
+                settings_editor::GROUPS
+                    .iter()
+                    .map(|group| (*group).into())
+                    .collect::<Vec<_>>(),
+            )));
+            let appearance = kind == "settings-appearance";
+            window.set_selected_group(if appearance { "外观" } else { "通用" }.into());
+            let fields = if appearance {
+                vec![
+                    SettingField {
+                        key: "theme_mode".into(),
+                        label: "主题".into(),
+                        kind: "choice".into(),
+                        value: "跟随系统".into(),
+                        choices: slint::ModelRc::new(slint::VecModel::from(vec![
+                            "跟随系统".into(),
+                            "浅色".into(),
+                            "深色".into(),
+                        ])),
+                        choice_index: 0,
+                        section: "界面显示".into(),
+                        ..Default::default()
+                    },
+                    SettingField {
+                        key: "reduce_motion".into(),
+                        label: "减少动态效果".into(),
+                        kind: "bool".into(),
+                        section: "界面显示".into(),
+                        ..Default::default()
+                    },
+                    SettingField {
+                        key: "task_sort".into(),
+                        label: "任务排序".into(),
+                        kind: "choice".into(),
+                        value: "队列顺序".into(),
+                        choices: slint::ModelRc::new(slint::VecModel::from(vec![
+                            "队列顺序".into(),
+                            "名称 A→Z".into(),
+                        ])),
+                        choice_index: 0,
+                        section: "任务列表".into(),
+                        ..Default::default()
+                    },
+                ]
+            } else {
+                vec![
+                    SettingField {
+                        key: "download_dir".into(),
+                        label: "默认下载目录".into(),
+                        value: r"D:\下载".into(),
+                        kind: "directory".into(),
+                        section: "文件存储".into(),
+                        ..Default::default()
+                    },
+                    SettingField {
+                        key: "auto_category".into(),
+                        label: "自动分类目录".into(),
+                        checked: true,
+                        kind: "bool".into(),
+                        section: "文件存储".into(),
+                        ..Default::default()
+                    },
+                    SettingField {
+                        key: "clipboard_watch".into(),
+                        label: "监视剪贴板".into(),
+                        checked: true,
+                        kind: "bool".into(),
+                        section: "启动与常规行为".into(),
+                        ..Default::default()
+                    },
+                    SettingField {
+                        key: "start_on_login".into(),
+                        label: "开机启动".into(),
+                        kind: "bool".into(),
+                        section: "启动与常规行为".into(),
+                        ..Default::default()
+                    },
+                    SettingField {
+                        key: "completion_sound_enabled".into(),
+                        label: "完成提示音".into(),
+                        checked: true,
+                        kind: "bool".into(),
+                        section: "提示与通知".into(),
+                        ..Default::default()
+                    },
+                ]
+            };
+            window.set_fields(slint::ModelRc::new(slint::VecModel::from(fields)));
+            window.set_status("修改后点击保存设置。".into());
+            window.set_status_tone("info".into());
+            window.show()?;
+            write_ready_marker();
+            slint::run_event_loop_until_quit()?;
+        }
+        "player" | "player-options" => {
+            let window = PlayerWindow::new()?;
+            crate::native_window::apply_dialog_theme(&window, dark);
+            window.global::<Tokens>().set_reduce_motion(true);
+            window.set_state(MediaView {
+                title: "示例视频 · 1080p.mp4".into(),
+                speed: 1.,
+                position: 83.,
+                duration: 360.,
+                time: "01:23 / 06:00".into(),
+                volume: 75.,
+                audio: slint::ModelRc::new(slint::VecModel::from(vec![
+                    "中文 · 立体声".into(),
+                    "English · Stereo".into(),
+                ])),
+                subtitles: slint::ModelRc::new(slint::VecModel::from(vec![
+                    "关闭字幕".into(),
+                    "简体中文".into(),
+                ])),
+                ..Default::default()
+            });
+            window.set_options_open(kind == "player-options");
             window.show()?;
             write_ready_marker();
             slint::run_event_loop_until_quit()?;

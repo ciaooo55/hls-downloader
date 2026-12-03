@@ -89,81 +89,86 @@ export global Tokens {
     out property <color> media-tint: media-ink;
     out property <color> archive-tint: archive-ink;
 
-    // ── 播放器影院舞台与浅/深色自适应控制栏令牌 ─────────────────────────
+    // ── 播放器影院舞台与深色控制栏令牌 ─────────────────────────
     out property <color> cinema-bg: #07090d;
-    out property <color> cinema-bar: dark ? #121722 : #f6f8fc;
-    out property <color> cinema-subbar: dark ? #171d2a : #edf1f8;
-    out property <color> cinema-pill: #0b0e14d9;
-    out property <color> cinema-pill-border: #ffffff24;
+    out property <color> cinema-bar: #121722;
+    out property <color> cinema-subbar: #1b2230;
 }
 
-// Existing toolbar artwork is shared with the desktop UI. The remaining
-// outline symbols use the same 24-unit grid and follow the active palette.
+// Lucide 0.468.0: one 24-unit grid and consistent rounded strokes throughout the UI.
 export component WorkbenchIcon inherits Rectangle {
     in property <string> name;
     in property <color> ink: Tokens.muted;
     width: 18px; height: 18px;
-    private property <bool> artwork: name == "paste" || name == "play" || name == "pause" || name == "refresh" || name == "retry" || name == "settings" || name == "theme" || name == "batch" || name == "harvest" || name == "extension";
-    if root.artwork: Image {
-        width: parent.width; height: parent.height; colorize: root.ink; image-fit: contain;
-        source: root.name == "paste" ? @image-url("../../assets/toolbar-paste.svg") : root.name == "play" ? @image-url("../../assets/toolbar-play.svg") : root.name == "pause" ? @image-url("../../assets/toolbar-pause.svg") : root.name == "refresh" ? @image-url("../../assets/toolbar-refresh.svg") : root.name == "retry" ? @image-url("../../assets/toolbar-retry.svg") : root.name == "settings" ? @image-url("../../assets/toolbar-settings.svg") : root.name == "theme" ? @image-url("../../assets/toolbar-theme.svg") : root.name == "batch" ? @image-url("../../assets/toolbar-batch.svg") : root.name == "harvest" ? @image-url("../../assets/toolbar-harvest.svg") : @image-url("../../assets/toolbar-extension.svg");
-    }
-    if !root.artwork: Path {
-        width: parent.width; height: parent.height; viewbox-width: 24; viewbox-height: 24;
-        fill: transparent; stroke: root.ink; stroke-width: 1.75px; stroke-line-cap: round; stroke-line-join: round;
-        commands: root.name == "new" ? "M12 5V19 M5 12H19" :
-            root.name == "more" ? "M4.5 12H5.5 M11.5 12H12.5 M18.5 12H19.5" :
-            root.name == "search" ? "M20 20L16 16 M17 10A7 7 0 1 1 3 10A7 7 0 1 1 17 10Z" :
-            root.name == "close" ? "M6 6L18 18 M6 18L18 6" :
-            root.name == "sun" ? "M12 2V4 M12 20V22 M2 12H4 M20 12H22 M5 5L6.5 6.5 M17.5 17.5L19 19 M5 19L6.5 17.5 M17.5 6.5L19 5 M16 12A4 4 0 1 1 8 12A4 4 0 1 1 16 12Z" :
-            root.name == "network" ? "M21 12A9 9 0 1 1 3 12A9 9 0 1 1 21 12Z M3 12H21 M12 3C7 8 7 16 12 21C17 16 17 8 12 3Z" :
-            root.name == "security" ? "M12 3L20 6V12C20 17 16 20 12 22C8 20 4 17 4 12V6Z M8 12L11 15L16 10" :
-            root.name == "subtitle" ? "M3 5H21V19H3Z M6 9H10 M14 9H18 M6 14H8 M11 14H18" :
-            root.name == "torrent" ? "M12 8V3 M9 3H15 M12 8L6 16 M12 8L18 16 M8 18A3 3 0 1 1 2 18A3 3 0 1 1 8 18Z M22 18A3 3 0 1 1 16 18A3 3 0 1 1 22 18Z" :
-            root.name == "notices" ? "M5 17H19L17 14V9A5 5 0 0 0 7 9V14Z M10 21H14 M12 2V4" :
-            root.name == "info" ? "M21 12A9 9 0 1 1 3 12A9 9 0 1 1 21 12Z M12 11V17 M12 7V7.2" :
-            root.name == "save" ? "M4 3H17L21 7V21H3V3Z M7 3V9H16V3 M7 21V14H17V21" :
-            root.name == "check" ? "M4 12L9 17L20 6" :
-            root.name == "clear-done" ? "M4 12.5L8.5 17L17.5 8 M11 17L15 21L21.5 11.5" :
-            root.name == "stop" ? "M5 5H19V19H5Z" :
-            root.name == "volume" ? "M3 9H7L12 5V19L7 15H3Z M16 8A6 6 0 0 1 16 16 M19 5A10 10 0 0 1 19 19" :
-            root.name == "muted" ? "M3 9H7L12 5V19L7 15H3Z M16 9L22 15 M16 15L22 9" :
-            root.name == "back" ? "M11 6L5 12L11 18 M19 6L13 12L19 18" :
-            root.name == "forward" ? "M5 6L11 12L5 18 M13 6L19 12L13 18" :
-            root.name == "pip" ? "M3 4H21V20H3Z M12 12H18V17H12Z" :
-            root.name == "dock" ? "M3 4H21V20H3Z M3 14H21 M8 8L12 11L16 8" :
-            root.name == "fullscreen" ? "M3 9V3H9 M15 3H21V9 M21 15V21H15 M9 21H3V15" :
-            root.name == "restore" ? "M9 3V9H3 M21 9H15V3 M15 21V15H21 M3 15H9V21" :
-            root.name == "chevron-down" || root.name == "down" ? "M6.5 9.5L12 15L17.5 9.5" :
-            root.name == "chevron-up" || root.name == "up" ? "M6.5 14.5L12 9L17.5 14.5" :
-            root.name == "chevron-left" ? "M14.5 6.5L9 12L14.5 17.5" :
-            root.name == "chevron-right" ? "M9.5 6.5L15 12L9.5 17.5" :
-            root.name == "arrow-up" ? "M12 19V5 M6 11L12 5L18 11" :
-            root.name == "arrow-down" ? "M12 5V19 M6 13L12 19L18 13" :
-            root.name == "running" ? "M12 3V14 M8 10L12 14L16 10 M5 16V20H19V16" :
-            root.name == "queued" ? "M12 6V12L16 14 M21 12A9 9 0 1 1 3 12A9 9 0 1 1 21 12Z" :
-            root.name == "paused" ? "M9 8V16 M15 8V16 M21 12A9 9 0 1 1 3 12A9 9 0 1 1 21 12Z" :
-            root.name == "completed" ? "M7 12L10.5 15.5L17 9 M21 12A9 9 0 1 1 3 12A9 9 0 1 1 21 12Z" :
-            root.name == "failed" ? "M12 7V12 M12 16V16.2 M21 12A9 9 0 1 1 3 12A9 9 0 1 1 21 12Z" :
-            root.name == "media" ? "M4 5H20V19H4Z M10 9L16 12L10 15Z" :
-            root.name == "program" ? "M4 4H10V10H4Z M14 4H20V10H14Z M4 14H10V20H4Z M14 14H20V20H14Z" :
-            root.name == "archive" ? "M3 6H10L12 8H21V20H3Z M15 8V10H17V12H15V14H17V17H15V19" :
-            root.name == "document" ? "M6 3H14L19 8V21H6Z M14 3V8H19 M9 13H16 M9 17H14" :
-            root.name == "file" ? "M5 3H14L19 8V21H5Z M14 3V8H19" :
-            root.name == "queue" ? "M4 6H15 M4 11H15 M4 16H11 M17 12L22 16L17 20Z" :
-            root.name == "cast" ? "M3 5H21V19H14 M3 12A7 7 0 0 1 10 19 M3 16A3 3 0 0 1 6 19 M3 19H3.2" :
-            root.name == "tvbox" ? "M3 6H21V19H3Z M8 3L12 6L16 3 M8 22H16" :
-            root.name == "import" ? "M4 4H14 M4 4V20H20V11 M20 3L12 11 M12 5V11H18" :
-            root.name == "export" ? "M4 4H14 M4 4V20H20V11 M12 11L20 3 M14 3H20V9" :
-            root.name == "delete" ? "M4 6H20 M9 6V3H15V6 M6 6L7 21H17L18 6 M10 10V17 M14 10V17" :
-            root.name == "drag" ? "M9 6H9.2 M15 6H15.2 M9 12H9.2 M15 12H15.2 M9 18H9.2 M15 18H15.2" :
-            root.name == "panel-right" ? "M3 4H21V20H3Z M15 4V20" :
-            root.name == "bolt" ? "M13 2L4 14H11L10 22L20 10H13Z" :
-            root.name == "disk" ? "M4 6C4 4.3 7.6 3 12 3C16.4 3 20 4.3 20 6V18C20 19.7 16.4 21 12 21C7.6 21 4 19.7 4 18V6Z M4 12C4 13.7 7.6 15 12 15C16.4 15 20 13.7 20 12" :
-            root.name == "details" ? "M4 4H20V20H4Z M8 8H16 M8 12H16 M8 16H13" :
-            root.name == "link" ? "M10 13A5 5 0 0 0 17.54 13.54L20.54 10.54A5 5 0 0 0 13.46 3.46L11.75 5.17 M14 11A5 5 0 0 0 6.46 10.46L3.46 13.46A5 5 0 0 0 10.54 20.54L12.24 18.84" :
-            root.name == "folder" ? "M3 6H10L12 8H21V20H3Z" :
-            "M5 3H14L19 8V21H5Z M14 3V8H19";
+    Image {
+        width: parent.width; height: parent.height;
+        colorize: root.ink; image-fit: contain;
+        source:
+            root.name == "new" ? @image-url("../../assets/icons/plus.svg") :
+            root.name == "more" ? @image-url("../../assets/icons/ellipsis.svg") :
+            root.name == "search" ? @image-url("../../assets/icons/search.svg") :
+            root.name == "close" ? @image-url("../../assets/icons/x.svg") :
+            root.name == "sun" ? @image-url("../../assets/icons/sun.svg") :
+            root.name == "network" ? @image-url("../../assets/icons/globe.svg") :
+            root.name == "security" ? @image-url("../../assets/icons/shield-check.svg") :
+            root.name == "subtitle" ? @image-url("../../assets/icons/captions.svg") :
+            root.name == "torrent" ? @image-url("../../assets/icons/network.svg") :
+            root.name == "notices" ? @image-url("../../assets/icons/bell.svg") :
+            root.name == "info" ? @image-url("../../assets/icons/info.svg") :
+            root.name == "save" ? @image-url("../../assets/icons/save.svg") :
+            root.name == "check" ? @image-url("../../assets/icons/check.svg") :
+            root.name == "clear-done" ? @image-url("../../assets/icons/list-checks.svg") :
+            root.name == "stop" ? @image-url("../../assets/icons/square.svg") :
+            root.name == "volume" ? @image-url("../../assets/icons/volume-2.svg") :
+            root.name == "muted" ? @image-url("../../assets/icons/volume-x.svg") :
+            root.name == "back" ? @image-url("../../assets/icons/rewind.svg") :
+            root.name == "forward" ? @image-url("../../assets/icons/fast-forward.svg") :
+            root.name == "pip" ? @image-url("../../assets/icons/picture-in-picture-2.svg") :
+            root.name == "dock" ? @image-url("../../assets/icons/panel-bottom.svg") :
+            root.name == "fullscreen" ? @image-url("../../assets/icons/maximize.svg") :
+            root.name == "restore" ? @image-url("../../assets/icons/minimize.svg") :
+            root.name == "chevron-down" ? @image-url("../../assets/icons/chevron-down.svg") :
+            root.name == "down" ? @image-url("../../assets/icons/chevron-down.svg") :
+            root.name == "chevron-up" ? @image-url("../../assets/icons/chevron-up.svg") :
+            root.name == "up" ? @image-url("../../assets/icons/chevron-up.svg") :
+            root.name == "chevron-left" ? @image-url("../../assets/icons/chevron-left.svg") :
+            root.name == "chevron-right" ? @image-url("../../assets/icons/chevron-right.svg") :
+            root.name == "arrow-up" ? @image-url("../../assets/icons/arrow-up.svg") :
+            root.name == "arrow-down" ? @image-url("../../assets/icons/arrow-down.svg") :
+            root.name == "running" ? @image-url("../../assets/icons/download.svg") :
+            root.name == "queued" ? @image-url("../../assets/icons/clock.svg") :
+            root.name == "paused" ? @image-url("../../assets/icons/circle-pause.svg") :
+            root.name == "completed" ? @image-url("../../assets/icons/circle-check.svg") :
+            root.name == "failed" ? @image-url("../../assets/icons/circle-alert.svg") :
+            root.name == "media" ? @image-url("../../assets/icons/clapperboard.svg") :
+            root.name == "program" ? @image-url("../../assets/icons/layout-grid.svg") :
+            root.name == "archive" ? @image-url("../../assets/icons/archive.svg") :
+            root.name == "document" ? @image-url("../../assets/icons/file-text.svg") :
+            root.name == "file" ? @image-url("../../assets/icons/file.svg") :
+            root.name == "queue" ? @image-url("../../assets/icons/list-video.svg") :
+            root.name == "cast" ? @image-url("../../assets/icons/cast.svg") :
+            root.name == "tvbox" ? @image-url("../../assets/icons/tv.svg") :
+            root.name == "import" ? @image-url("../../assets/icons/import.svg") :
+            root.name == "export" ? @image-url("../../assets/icons/upload.svg") :
+            root.name == "delete" ? @image-url("../../assets/icons/trash-2.svg") :
+            root.name == "drag" ? @image-url("../../assets/icons/grip-vertical.svg") :
+            root.name == "panel-right" ? @image-url("../../assets/icons/panel-right.svg") :
+            root.name == "bolt" ? @image-url("../../assets/icons/zap.svg") :
+            root.name == "disk" ? @image-url("../../assets/icons/database.svg") :
+            root.name == "details" ? @image-url("../../assets/icons/list.svg") :
+            root.name == "link" ? @image-url("../../assets/icons/link.svg") :
+            root.name == "folder" ? @image-url("../../assets/icons/folder.svg") :
+            root.name == "paste" ? @image-url("../../assets/icons/clipboard-paste.svg") :
+            root.name == "play" ? @image-url("../../assets/icons/play.svg") :
+            root.name == "pause" ? @image-url("../../assets/icons/pause.svg") :
+            root.name == "refresh" ? @image-url("../../assets/icons/refresh-cw.svg") :
+            root.name == "retry" ? @image-url("../../assets/icons/rotate-cw.svg") :
+            root.name == "settings" ? @image-url("../../assets/icons/settings.svg") :
+            root.name == "theme" ? @image-url("../../assets/icons/moon.svg") :
+            root.name == "batch" ? @image-url("../../assets/icons/list-plus.svg") :
+            root.name == "harvest" ? @image-url("../../assets/icons/radar.svg") :
+            root.name == "extension" ? @image-url("../../assets/icons/puzzle.svg") :
+            @image-url("../../assets/icons/file.svg");
     }
 }
 
@@ -248,6 +253,7 @@ export component HotButton inherits Rectangle {
         focus-gained(reason) => { root.focus-visible = reason == FocusReason.tab-navigation; }
         focus-lost(reason) => { root.focus-visible = false; }
         key-pressed(event) => {
+            if !root.active { return reject; }
             if event.text == Key.Return || event.text == " " { root.focus-visible = true; root.clicked(); return accept; }
             return reject;
         }
@@ -419,6 +425,51 @@ export component CheckRow inherits Rectangle {
         enabled: root.enabled;
         font-size: 12px;
         toggled => { root.toggled(self.checked); }
+    }
+}
+
+export component HotSwitch inherits Rectangle {
+    in property <string> label;
+    in property <bool> enabled: true;
+    in-out property <bool> checked;
+    callback toggled;
+    width: 42px; height: 24px;
+    horizontal-stretch: 0;
+    border-radius: 12px;
+    background: root.checked ? Tokens.accent : Tokens.surface-3;
+    border-width: 1px;
+    border-color: root.checked ? Tokens.accent : Tokens.control-border;
+    opacity: root.enabled ? 1 : 0.5;
+    animate background, border-color { duration: Tokens.motion; }
+    accessible-role: checkbox;
+    accessible-label: root.label;
+    accessible-checkable: true;
+    accessible-checked: root.checked;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { if root.enabled { root.checked = !root.checked; root.toggled(); } }
+    private property <bool> focus-visible: false;
+    forward-focus: focus;
+    FocusRing { x: -3px; y: -3px; width: root.width + 6px; height: root.height + 6px; radius: 12px; shown: root.focus-visible && focus.has-focus; }
+    Rectangle {
+        width: 18px; height: 18px; y: 3px;
+        x: root.checked ? root.width - self.width - 3px : 3px;
+        border-radius: 9px;
+        background: root.checked ? Tokens.on-accent : Tokens.muted;
+        animate x { duration: Tokens.motion; easing: ease-out; }
+    }
+    focus := FocusScope {
+        enabled: root.enabled;
+        focus-gained(reason) => { root.focus-visible = reason == FocusReason.tab-navigation; }
+        focus-lost(reason) => { root.focus-visible = false; }
+        key-pressed(event) => {
+            if !root.enabled { return reject; }
+            if event.text == " " || event.text == Key.Return { root.checked = !root.checked; root.toggled(); return accept; }
+            return reject;
+        }
+    }
+    touch := TouchArea {
+        enabled: root.enabled; mouse-cursor: pointer;
+        clicked => { focus.focus(); root.checked = !root.checked; root.toggled(); }
     }
 }
 

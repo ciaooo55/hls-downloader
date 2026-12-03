@@ -1,5 +1,4 @@
-import { Tokens, HotComboBox, WorkbenchIcon } from "theme.slint";
-import { WorkbenchButton } from "workbench_components.slint";
+import { Tokens, WorkbenchIcon, FocusRing, HotScrollView } from "theme.slint";
 
 export struct MediaView {
     title: string, paused: bool, speed: float, position: float, duration: float,
@@ -15,6 +14,7 @@ export component MediaSeek inherits FocusScope {
     in property <float> step: 5;
     private property <float> target: max(0, min(root.maximum, pointer.mouse-x / max(1px, root.width) * root.maximum));
     private property <float> preview-position: pointer.has-hover && root.enabled ? root.target : -1;
+    out property <length> hover-x: pointer.has-hover ? pointer.mouse-x : root.width * root.value / max(1, root.maximum);
     callback seek(float);
     callback preview(float);
     height: 22px; horizontal-stretch: 1;
@@ -37,14 +37,14 @@ export component MediaSeek inherits FocusScope {
     private property <length> track-h: root.enabled && (pointer.has-hover || pointer.pressed) ? 6px : 4px;
     Rectangle {
         x: 0px; y: (parent.height - root.track-h) / 2; height: root.track-h; width: parent.width;
-        background: root.enabled && (pointer.has-hover || pointer.pressed) ? Tokens.accent-soft : Tokens.surface-3;
+        background: root.enabled && (pointer.has-hover || pointer.pressed) ? #4a5870 : #344056;
         border-radius: root.track-h / 2;
         animate height, background { duration: Tokens.motion-fast; easing: ease-out; }
     }
     Rectangle {
         x: 0px; y: (parent.height - root.track-h) / 2; height: root.track-h;
         width: parent.width * max(0, min(1, root.value / max(1, root.maximum)));
-        background: root.enabled ? Tokens.accent : Tokens.faint;
+        background: root.enabled ? #8cb6ff : #7c8ba4;
         border-radius: root.track-h / 2;
         animate height { duration: Tokens.motion-fast; easing: ease-out; }
     }
@@ -52,9 +52,9 @@ export component MediaSeek inherits FocusScope {
         x: max(0px, min(parent.width - self.width, parent.width * root.value / max(1, root.maximum) - self.width / 2));
         y: (parent.height - self.height) / 2;
         width: root.enabled && pointer.pressed ? 16px : root.enabled && pointer.has-hover ? 15px : 12px; height: self.width; border-radius: self.width / 2;
-        background: root.enabled && pointer.pressed ? Tokens.selected : Tokens.surface;
+        background: #f1f5fb;
         border-width: root.has-focus ? 3.5px : 2.5px;
-        border-color: !root.enabled ? Tokens.faint : pointer.pressed ? Tokens.accent-pressed : pointer.has-hover ? Tokens.accent-hover : Tokens.accent;
+        border-color: root.has-focus ? #b5cfff : #8cb6ff;
         animate width, height { duration: Tokens.motion-fast; easing: ease-out; }
         animate background, border-color { duration: Tokens.motion-fast; }
         drop-shadow-blur: 4px; drop-shadow-offset-y: 1px; drop-shadow-color: Tokens.shadow;
@@ -67,158 +67,180 @@ export component MediaSeek inherits FocusScope {
     }
 }
 
+component MediaButton inherits Rectangle {
+    in property <string> label;
+    in property <string> icon;
+    in property <string> text;
+    in property <bool> primary;
+    in property <bool> active;
+    in property <bool> enabled: true;
+    callback clicked;
+    min-width: 0px;
+    preferred-width: root.text == "" ? 32px : max(54px, caption.preferred-width + 20px);
+    height: 32px; horizontal-stretch: 0;
+    border-radius: Tokens.control-radius;
+    opacity: root.enabled ? 1 : 0.45;
+    background: root.primary ? (touch.pressed ? #6f9de8 : touch.has-hover ? #b0ceff : #8cb6ff) : touch.pressed ? #35445d : touch.has-hover || root.active ? #28354a : transparent;
+    animate background { duration: Tokens.motion-fast; }
+    accessible-role: button; accessible-label: root.label; accessible-enabled: root.enabled;
+    accessible-action-default => { if root.enabled { root.clicked(); } }
+    Tooltip { text: @markdown("\{root.label}"); }
+    WorkbenchIcon { visible: root.text == ""; name: root.icon; ink: root.primary ? #101722 : #e2eaf7; width: 18px; height: 18px; x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; }
+    caption := Text { x: 8px; width: parent.width - 16px; overflow: elide; visible: root.text != ""; text: root.text; color: #e2eaf7; font-size: 12px; font-weight: 600; horizontal-alignment: center; vertical-alignment: center; }
+    private property <bool> focus-visible;
+    forward-focus: focus;
+    FocusRing { x: -2px; y: -2px; width: root.width + 4px; height: root.height + 4px; shown: focus.has-focus && root.focus-visible; }
+    focus := FocusScope {
+        enabled: root.enabled;
+        focus-gained(reason) => { root.focus-visible = reason == FocusReason.tab-navigation; }
+        focus-lost(reason) => { root.focus-visible = false; }
+        key-pressed(event) => { if !root.enabled { return reject; } if event.text == Key.Return || event.text == " " { root.clicked(); return accept; } return reject; }
+    }
+    touch := TouchArea { enabled: root.enabled; mouse-cursor: pointer; clicked => { focus.focus(); root.clicked(); } }
+}
+
 export component MediaSurface inherits Rectangle {
     background: Tokens.cinema-bar;
     in property <MediaView> state;
-    private property <bool> track-options: false;
+    in-out property <bool> track-options: false;
+    private property <string> track-kind: "audio";
+    private property <[string]> speeds: ["0.25×", "0.5×", "0.75×", "1×", "1.25×", "1.5×", "2×", "4×"];
+    private property <int> speed-index: root.state.speed == 0.25 ? 0 : root.state.speed == 0.5 ? 1 : root.state.speed == 0.75 ? 2 : root.state.speed == 1 ? 3 : root.state.speed == 1.25 ? 4 : root.state.speed == 1.5 ? 5 : root.state.speed == 2 ? 6 : root.state.speed == 4 ? 7 : -1;
     in property <bool> detached;
     in property <bool> fullscreen;
-    in property <image> thumbnail;
     in property <string> notice;
     out property <length> video-x: video.absolute-position.x;
     out property <length> video-y: video.absolute-position.y;
     out property <length> video-width: video.width;
     out property <length> video-height: video.height;
+    out property <length> preview-x: timeline.absolute-position.x + timeline.hover-x;
+    out property <length> preview-y: timeline.absolute-position.y - 8px;
     callback action(string);
     callback seek(float);
     callback preview(float);
     callback volume(float);
     callback audio(int);
     callback subtitle(int);
-    VerticalLayout {
-        spacing: 0px;
-        Rectangle {
-            height: 40px;
-            background: Tokens.cinema-bar;
-            HorizontalLayout {
-                width: parent.width; height: parent.height; padding: 6px; padding-left: 14px; padding-right: 12px; spacing: Tokens.control-gap;
-                Rectangle {
-                    width: 26px; height: 26px; y: (parent.height - self.height) / 2;
-                    border-radius: 6px; background: Tokens.selected; border-width: 1px; border-color: Tokens.accent-border;
-                    WorkbenchIcon { name: "media"; ink: Tokens.accent; width: 14px; height: 14px; x: 6px; y: 6px; }
-                }
-                if root.notice != "" && !root.track-options: Text { text: root.notice; min-width: 0px; max-width: 180px; color: Tokens.warn; overflow: elide; vertical-alignment: center; Tooltip { text: @markdown("\{root.notice}"); } }
-                Text { text: root.state.title; color: Tokens.ink; font-size: 13px; font-weight: 600; overflow: elide; min-width: 0px; horizontal-stretch: 1; vertical-alignment: center; }
-                if root.state.buffering: Rectangle {
-                    height: 22px; width: buf-chip.preferred-width + 16px; y: (parent.height - self.height) / 2;
-                    border-radius: 11px; background: Tokens.info-surface; border-width: 1px; border-color: Tokens.accent-border;
-                    buf-chip := Text { text: "缓冲中"; color: Tokens.accent; font-size: 11px; font-weight: 600; horizontal-alignment: center; vertical-alignment: center; }
-                }
-                WorkbenchButton { label: root.detached ? "回到主窗" : "画中画"; icon: root.detached ? "dock" : "pip"; outlined: true; icon-only: true; y: (parent.height - self.height) / 2; clicked => { root.action(root.detached ? "dock" : "pip"); } }
-                WorkbenchButton { label: root.fullscreen ? "退出全屏" : "全屏"; icon: root.fullscreen ? "restore" : "fullscreen"; outlined: true; icon-only: true; y: (parent.height - self.height) / 2; clicked => { root.action("fullscreen"); } }
-                WorkbenchButton { label: "停止"; icon: "stop"; outlined: true; danger: true; icon-only: true; y: (parent.height - self.height) / 2; clicked => { root.action("stop"); } }
-            }
-            Rectangle { y: parent.height - 1px; height: 1px; background: Tokens.line; }
+    public function handle-key(text: string) -> bool {
+        if text == "f" || text == "F" { root.action("fullscreen"); return true; }
+        if text == "m" || text == "M" { root.action("mute"); return true; }
+        if text == Key.UpArrow { root.volume(min(100, root.state.volume + 5)); return true; }
+        if text == Key.DownArrow { root.volume(max(0, root.state.volume - 5)); return true; }
+        if text == Key.LeftArrow { root.action("seek_back"); return true; }
+        if text == Key.RightArrow { root.action("seek_fwd"); return true; }
+        if text == " " { root.action(root.state.paused ? "resume" : "pause"); return true; }
+        if text == Key.Escape { root.action("escape"); return true; }
+        return false;
+    }
+    forward-focus: keys;
+    keys := FocusScope {
+        width: parent.width; height: parent.height;
+        key-pressed(event) => {
+            if !event.modifiers.control && !event.modifiers.alt && root.handle-key(event.text) { return accept; }
+            return reject;
         }
-        // Native video occupies this rectangle only. All controls are outside
-        // it, so the child HWND cannot cover a menu, track picker or preview.
-        video := Rectangle {
-            background: Tokens.cinema-bg; min-height: 40px; vertical-stretch: 1;
-            if root.state.buffering: Rectangle {
-                width: buf-pill.preferred-width + 24px; height: 30px;
-                border-radius: 15px; background: Tokens.cinema-pill; border-width: 1px; border-color: Tokens.cinema-pill-border;
-                buf-pill := Text { text: "正在缓冲…"; color: #e2e8f0; font-size: 12px; font-weight: 500; horizontal-alignment: center; vertical-alignment: center; }
-            }
-        }
-        if root.state.translating: Rectangle {
-            // 字幕条接在视频下方，与视频同一块深色影院底，两种主题下都不出现浅色夹条。
-            background: Tokens.cinema-bg;
-            // 固定高度：字幕条不参与纵向拉伸，视频区域保持最大。
-            height: 46px; vertical-stretch: 0;
+        VerticalLayout {
+            spacing: 0px;
             Rectangle {
-                x: 16px; y: 4px; width: parent.width - 32px; height: parent.height - 8px;
-                border-radius: 8px;
-                background: root.state.caption == "" ? transparent : Tokens.cinema-pill;
-                border-width: root.state.caption == "" ? 0px : 1px;
-                border-color: Tokens.cinema-pill-border;
+                height: 40px;
+                HorizontalLayout {
+                    padding-left: 14px; padding-right: 8px; spacing: 8px;
+                    WorkbenchIcon { name: "media"; ink: #8cb6ff; width: 17px; height: 17px; y: (parent.height - self.height) / 2; }
+                    Text { text: root.state.title; color: #e2eaf7; font-size: 12px; font-weight: 600; overflow: elide; min-width: 0px; horizontal-stretch: 1; vertical-alignment: center; }
+                    if root.state.buffering: Text { text: "缓冲中…"; color: #8cb6ff; font-size: 11px; vertical-alignment: center; }
+                    MediaButton { label: root.detached ? "回到主窗" : "画中画"; icon: root.detached ? "dock" : "pip"; y: 4px; clicked => { root.action(root.detached ? "dock" : "pip"); } }
+                    MediaButton { label: root.fullscreen ? "退出全屏 · F / Esc" : "全屏 · F"; icon: root.fullscreen ? "restore" : "fullscreen"; y: 4px; clicked => { root.action("fullscreen"); } }
+                    MediaButton { label: "停止播放"; icon: "close"; y: 4px; clicked => { root.action("stop"); } }
+                }
+            }
+            // The child HWND is confined to this rectangle; controls and menus stay outside it.
+            video := Rectangle {
+                background: Tokens.cinema-bg; min-height: 40px; vertical-stretch: 1;
+            }
+            if root.state.translating: Rectangle {
+                background: Tokens.cinema-bg; height: 46px;
                 Text {
-                    x: 14px; width: parent.width - 28px; height: parent.height;
+                    x: 18px; width: parent.width - 36px; height: parent.height;
                     text: root.state.caption == "" ? root.state.translation-notice : root.state.caption;
-                    color: root.state.caption == "" ? #94a3b8 : #f8fafc;
+                    color: root.state.caption == "" ? #b8c4d6 : #f8fafc;
                     font-size: root.state.caption == "" ? 12px : 16px;
-                    font-weight: root.state.caption == "" ? 400 : 500;
                     wrap: word-wrap; horizontal-alignment: center; vertical-alignment: center;
                     overflow: elide; accessible-label: "翻译字幕";
                 }
             }
-        }
-        Rectangle {
-            height: root.track-options ? 122px : 76px;
-            background: Tokens.cinema-bar;
-            Rectangle { y: 0px; height: 1px; background: Tokens.line; }
-            VerticalLayout {
-                padding: 0px; spacing: 0px;
+            controls := Rectangle {
+                height: root.track-options ? 210px : 88px;
+                background: Tokens.cinema-bar;
                 VerticalLayout {
-                    padding: 4px; padding-left: 14px; padding-right: 14px; spacing: 2px;
+                    padding-left: 14px; padding-right: 14px; padding-top: 4px; padding-bottom: 8px; spacing: 4px;
+                    timeline := MediaSeek { maximum: max(1, root.state.duration); value: root.state.position; enabled: root.state.duration > 0; seek(value) => { root.seek(value); } preview(value) => { root.preview(value); } }
                     HorizontalLayout {
-                        spacing: 12px;
-                        MediaSeek { maximum: max(1, root.state.duration); value: root.state.position; enabled: root.state.duration > 0; seek(value) => { root.seek(value); } preview(value) => { root.preview(value); } }
-                        Rectangle {
-                            height: 24px; width: max(96px, time-txt.preferred-width + 16px); y: (parent.height - self.height) / 2;
-                            border-radius: 6px; background: Tokens.surface-2; border-width: 1px; border-color: Tokens.line;
-                            time-txt := Text { text: root.state.time; color: Tokens.ink; font-size: 11px; font-weight: 600; horizontal-alignment: center; vertical-alignment: center; }
-                        }
+                        spacing: 6px;
+                        MediaButton { label: root.state.paused ? "播放 · 空格" : "暂停 · 空格"; icon: root.state.paused ? "play" : "pause"; primary: true; clicked => { root.action(root.state.paused ? "resume" : "pause"); } }
+                        MediaButton { label: "后退 10 秒 · ←"; icon: "back"; clicked => { root.action("seek_back"); } }
+                        MediaButton { label: "前进 10 秒 · →"; icon: "forward"; clicked => { root.action("seek_fwd"); } }
+                        Text { text: root.state.time; color: #d4dfee; font-size: 11px; min-width: 0px; overflow: elide; vertical-alignment: center; horizontal-stretch: 1; }
+                        MediaButton { label: root.state.muted ? "取消静音 · M" : "静音 · M"; icon: root.state.muted ? "muted" : "volume"; clicked => { root.action("mute"); } }
+                        MediaSeek { label: "音量"; step: 5; maximum: 100; value: root.state.volume; width: 72px; horizontal-stretch: 0; seek(value) => { root.volume(value); } }
+                        MediaButton { label: "音轨、字幕与播放速度"; text: "" + root.state.speed + "×"; active: root.track-options; clicked => { root.track-kind = "speed"; root.track-options = !root.track-options; } }
+                        MediaButton { label: "音轨、字幕与播放速度"; icon: "settings"; active: root.track-options; clicked => { root.track-options = !root.track-options; } }
+                        MediaButton { label: "查看当前帧"; icon: "media"; clicked => { root.action("preview"); } }
                     }
-                    HorizontalLayout {
-                        spacing: Tokens.control-gap;
-                        WorkbenchButton { label: root.state.paused ? "播放" : "暂停"; icon: root.state.paused ? "play" : "pause"; primary: true; icon-only: true; width: 38px; clicked => { root.action(root.state.paused ? "resume" : "pause"); } }
-                        WorkbenchButton { label: "后退 10 秒"; icon: "back"; icon-only: true; clicked => { root.action("seek_back"); } }
-                        WorkbenchButton { label: "前进 10 秒"; icon: "forward"; icon-only: true; clicked => { root.action("seek_fwd"); } }
-                        WorkbenchButton { label: root.state.muted ? "取消静音" : "静音"; icon: root.state.muted ? "muted" : "volume"; icon-only: true; clicked => { root.action("mute"); } }
-                        // 音量条与进度条同款（钴蓝强调色），不使用随系统强调色变化的 Fluent Slider。
-                        MediaSeek { label: "音量"; step: 5; maximum: 100; value: root.state.volume; min-width: 60px; preferred-width: 88px; horizontal-stretch: 0; height: Tokens.control-height; seek(value) => { root.volume(value); } }
-                        HotComboBox {
-                            a11y-label: "播放速度";
-                            model: ["0.25×", "0.5×", "0.75×", "1×", "1.25×", "1.5×", "2×", "4×"];
-                            property <float> bound: root.state.speed;
-                            current-index: root.state.speed == 0.25 ? 0 : root.state.speed == 0.5 ? 1 : root.state.speed == 0.75 ? 2 : root.state.speed == 1 ? 3 : root.state.speed == 1.25 ? 4 : root.state.speed == 1.5 ? 5 : root.state.speed == 2 ? 6 : root.state.speed == 4 ? 7 : -1;
-                            changed bound => {
-                                self.current-index = root.state.speed == 0.25 ? 0 : root.state.speed == 0.5 ? 1 : root.state.speed == 0.75 ? 2 : root.state.speed == 1 ? 3 : root.state.speed == 1.25 ? 4 : root.state.speed == 1.5 ? 5 : root.state.speed == 2 ? 6 : root.state.speed == 4 ? 7 : -1;
-                                self.current-value = "" + root.state.speed + "×";
-                            }
-                            current-value: "" + root.state.speed + "×";
-                            min-width: 82px; preferred-width: 82px; height: Tokens.control-height; horizontal-stretch: 0;
-                            selected(value) => { root.action("speed:" + (self.current-index == 0 ? "0.25" : self.current-index == 1 ? "0.5" : self.current-index == 2 ? "0.75" : self.current-index == 3 ? "1" : self.current-index == 4 ? "1.25" : self.current-index == 5 ? "1.5" : self.current-index == 6 ? "2" : "4")); }
+                    if root.track-options: VerticalLayout {
+                        spacing: 6px;
+                        HorizontalLayout {
+                            spacing: 8px;
+                            MediaButton { label: "选择音轨"; text: "音轨"; active: root.track-kind == "audio"; clicked => { root.track-kind = "audio"; } }
+                            MediaButton { label: "选择字幕"; text: "字幕"; active: root.track-kind == "subtitle"; clicked => { root.track-kind = "subtitle"; } }
+                            MediaButton { label: "播放速度"; text: "倍速"; active: root.track-kind == "speed"; clicked => { root.track-kind = "speed"; } }
+                            Rectangle { horizontal-stretch: 1; }
+                            MediaButton { label: root.state.translating ? "停止字幕翻译" : "开启字幕翻译"; text: root.state.translating ? "停止翻译" : "字幕翻译"; active: root.state.translating; clicked => { root.action("translate"); } }
                         }
                         Rectangle {
-                            horizontal-stretch: 1;
-                            if root.thumbnail.width > 0: Image {
-                                x: parent.width - self.width; width: min(parent.width, 72px); height: parent.height;
-                                source: root.thumbnail; image-fit: contain;
-                                TouchArea { clicked => { root.action("clear_preview"); } }
+                            height: 72px; background: Tokens.cinema-subbar; border-radius: Tokens.control-radius;
+                            track-scroll := HotScrollView {
+                                property <int> selection-index: root.track-kind == "audio" ? root.state.audio-index : root.track-kind == "subtitle" ? root.state.subtitle-index : root.speed-index;
+                                property <string> selection: root.track-kind + ":" + self.selection-index;
+                                viewport-y: -max(0, self.selection-index - 1) * 34px;
+                                changed selection => { self.viewport-y = -max(0, self.selection-index - 1) * 34px; }
+                                width: parent.width; height: parent.height; viewport-width: self.width; horizontal-scrollbar-policy: always-off;
+                                VerticalLayout {
+                                    padding: 4px; spacing: 2px; alignment: start;
+                                    for item[index] in (root.track-kind == "audio" ? root.state.audio : root.track-kind == "subtitle" ? root.state.subtitles : root.speeds): MediaButton {
+                                        horizontal-stretch: 1; text: item; label: item;
+                                        active: index == (root.track-kind == "audio" ? root.state.audio-index : root.track-kind == "subtitle" ? root.state.subtitle-index : root.speed-index);
+                                        clicked => {
+                                            if root.track-kind == "audio" { root.audio(index); }
+                                            else if root.track-kind == "subtitle" { root.subtitle(index); }
+                                            else { root.action("speed:" + (index == 0 ? "0.25" : index == 1 ? "0.5" : index == 2 ? "0.75" : index == 3 ? "1" : index == 4 ? "1.25" : index == 5 ? "1.5" : index == 6 ? "2" : "4")); }
+                                        }
+                                    }
+                                    if root.track-kind == "audio" && root.state.audio.length == 0: Text { text: "当前媒体没有可用音轨"; color: #b8c4d6; font-size: 12px; }
+                                }
                             }
                         }
-                        WorkbenchButton { label: "音轨与字幕"; icon: "subtitle"; icon-only: true; active: root.track-options; clicked => { root.track-options = !root.track-options; } }
-                        WorkbenchButton { label: "预览帧"; icon: "media"; outlined: true; icon-only: true; clicked => { root.action("preview"); } }
+                        Text { text: root.notice == "" ? "空格 播放 / 暂停   ·   ← → 跳转   ·   ↑ ↓ 音量   ·   M 静音   ·   F 全屏" : root.notice; color: root.notice == "" ? #b8c4d6 : #f8c36a; font-size: 11px; overflow: elide; }
                     }
-                }
-                if root.track-options: Rectangle {
-                    height: 46px;
-                    background: Tokens.cinema-subbar;
-                    Rectangle { y: 0px; height: 1px; background: Tokens.hairline; }
-                    HorizontalLayout {
-                        padding-left: 14px; padding-right: 14px; spacing: Tokens.control-gap;
-                        Text { text: "音轨"; color: Tokens.muted; font-size: 12px; font-weight: 500; vertical-alignment: center; }
-                        HotComboBox {
-                            model: root.state.audio; a11y-label: "音轨"; min-width: 136px; height: Tokens.control-height; y: (parent.height - self.height) / 2; enabled: root.state.audio.length > 0;
-                            property <int> bound: root.state.audio-index;
-                            current-index: root.state.audio-index;
-                            changed bound => { self.current-index = root.state.audio-index; }
-                            selected(value) => { root.audio(self.current-index); }
-                        }
-                        Text { text: "字幕"; color: Tokens.muted; font-size: 12px; font-weight: 500; vertical-alignment: center; }
-                        HotComboBox {
-                            model: root.state.subtitles; a11y-label: "字幕"; min-width: 104px; height: Tokens.control-height; y: (parent.height - self.height) / 2;
-                            property <int> bound: root.state.subtitle-index;
-                            current-index: root.state.subtitle-index;
-                            changed bound => { self.current-index = root.state.subtitle-index; }
-                            selected(value) => { root.subtitle(self.current-index); }
-                        }
-                        WorkbenchButton { label: root.state.translating ? "停止翻译" : "字幕翻译"; icon: "subtitle"; outlined: !root.state.translating; active: root.state.translating; icon-only: true; y: (parent.height - self.height) / 2; clicked => { root.action("translate"); } }
-                        Text { text: root.notice; color: Tokens.warn; overflow: elide; min-width: 0px; horizontal-stretch: 1; vertical-alignment: center; Tooltip { text: @markdown("\{root.notice}"); } }
-                    }
+                    if !root.track-options: Text { text: root.notice; color: #f8c36a; font-size: 11px; overflow: elide; height: 14px; }
                 }
             }
+        }
+    }
+}
+
+export component MediaPreviewWindow inherits Window {
+    title: "播放预览"; no-frame: true; always-on-top: true;
+    width: 240px; height: 160px;
+    background: #121722;
+    default-font-family: Tokens.type-face;
+    in property <image> thumbnail;
+    in property <string> time;
+    Rectangle {
+        border-width: 1px; border-color: #52627c;
+        VerticalLayout {
+            padding: 5px; spacing: 4px;
+            Image { source: root.thumbnail; image-fit: contain; height: 126px; }
+            Text { text: root.time; color: #e2eaf7; font-size: 11px; horizontal-alignment: center; }
         }
     }
 }
@@ -226,40 +248,33 @@ export component MediaSurface inherits Rectangle {
 export component PlayerWindow inherits Window {
     icon: @image-url("../../assets/app-icon.png");
     title: "HLS 播放器 · 画中画";
-    background: Tokens.surface;
+    background: Tokens.cinema-bar;
     default-font-family: Tokens.type-face;
     default-font-size: 12px;
     always-on-top: true;
     preferred-width: 760px; preferred-height: 480px;
     min-width: 560px; min-height: 300px;
     in property <MediaView> state;
-    in property <image> thumbnail;
     in property <string> notice;
     in property <bool> fullscreen;
+    in-out property <bool> options-open <=> surface.track-options;
     out property <length> video-x: surface.video-x;
     out property <length> video-y: surface.video-y;
     out property <length> video-width: surface.video-width;
     out property <length> video-height: surface.video-height;
+    out property <length> preview-x: surface.preview-x;
+    out property <length> preview-y: surface.preview-y;
     callback action(string);
     callback seek(float);
     callback preview(float);
     callback volume(float);
     callback audio(int);
     callback subtitle(int);
-    forward-focus: keys;
-    keys := FocusScope {
-        key-pressed(event) => {
-            if event.text == Key.Escape { root.action("escape"); return accept; }
-            if event.text == Key.LeftArrow { root.action("seek_back"); return accept; }
-            if event.text == Key.RightArrow { root.action("seek_fwd"); return accept; }
-            if event.text == " " { root.action(root.state.paused ? "resume" : "pause"); return accept; }
-            return reject;
-        }
-        surface := MediaSurface {
-            width: parent.width; height: parent.height;
-            state: root.state; detached: true; fullscreen: root.fullscreen; thumbnail: root.thumbnail; notice: root.notice;
-            action(value) => { root.action(value); } seek(value) => { root.seek(value); } preview(value) => { root.preview(value); }
-            volume(value) => { root.volume(value); } audio(value) => { root.audio(value); } subtitle(value) => { root.subtitle(value); }
-        }
+    forward-focus: surface;
+    surface := MediaSurface {
+        width: parent.width; height: parent.height;
+        state: root.state; detached: true; fullscreen: root.fullscreen; notice: root.notice;
+        action(value) => { root.action(value); } seek(value) => { root.seek(value); } preview(value) => { root.preview(value); }
+        volume(value) => { root.volume(value); } audio(value) => { root.audio(value); } subtitle(value) => { root.subtitle(value); }
     }
 }

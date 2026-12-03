@@ -375,8 +375,10 @@ export component WorkbenchWindow inherits Window {
     in property <bool> media-visible;
     in property <bool> media-detached;
     in property <bool> media-fullscreen;
+    in-out property <length> media-dock-height: 0px;
+    out property <length> media-preview-x: media.preview-x;
+    out property <length> media-preview-y: media.preview-y;
     in property <MediaView> media-state;
-    in property <image> media-thumbnail;
     in property <string> media-notice;
     in-out property <bool> inspector-open: false;
     out property <bool> inspector-docked: root.inspector-open && !(root.media-visible && !root.media-detached) && root.viewport-width >= 900px;
@@ -433,11 +435,11 @@ export component WorkbenchWindow inherits Window {
             root.ctrl-down = event.modifiers.control;
             root.shift-down = event.modifiers.shift;
             if (root.media-fullscreen) {
-                if (event.text == Key.Escape) { root.media-action("escape"); return accept; }
-                if (event.text == " ") { root.media-action(root.media-state.paused ? "resume" : "pause"); return accept; }
-                if (event.text == Key.LeftArrow) { root.media-action("seek_back"); return accept; }
-                if (event.text == Key.RightArrow) { root.media-action("seek_fwd"); return accept; }
+                if !event.modifiers.control && !event.modifiers.alt && media.handle-key(event.text) { return accept; }
                 return reject;
+            }
+            if root.media-visible && !root.media-detached && !search.has-focus && !event.modifiers.control && !event.modifiers.alt && (event.text == "f" || event.text == "F" || event.text == "m" || event.text == "M") {
+                media.handle-key(event.text); return accept;
             }
             if (event.text == Key.Escape && search.has-focus) {
                 if (root.query != "") { root.query = ""; root.query-edited(""); }
@@ -1388,7 +1390,7 @@ export component WorkbenchWindow inherits Window {
             }
 
             dock := Rectangle {
-                height: root.media-visible && !root.media-detached ? min(500px, root.viewport-height * 0.56) : 0px;
+                height: root.media-visible && !root.media-detached ? min(max(200px, root.viewport-height - 180px), max(200px, root.media-dock-height > 0px ? root.media-dock-height : min(500px, root.viewport-height * 0.56))) : 0px;
             }
         }
 
@@ -1427,12 +1429,43 @@ export component WorkbenchWindow inherits Window {
             visible: root.media-visible && !root.media-detached;
             opacity: self.visible ? 1 : 0;
             animate opacity { duration: Tokens.motion; easing: ease-out; }
-            x: 0px; y: root.media-fullscreen ? 0px : dock.y;
-            width: parent.width; height: root.media-fullscreen ? parent.height : dock.height;
+            x: 0px; y: root.media-fullscreen ? 0px : dock.y + 8px;
+            width: parent.width; height: root.media-fullscreen ? parent.height : max(0px, dock.height - 8px);
             state: root.media-state; fullscreen: root.media-fullscreen; detached: false;
-            thumbnail: root.media-thumbnail; notice: root.media-notice;
+            notice: root.media-notice;
             action(value) => { root.media-action(value); } seek(value) => { root.media-seek(value); } preview(value) => { root.media-preview(value); }
             volume(value) => { root.media-volume(value); } audio(value) => { root.media-audio(value); } subtitle(value) => { root.media-subtitle(value); }
+        }
+
+        if root.media-visible && !root.media-detached && !root.media-fullscreen: Rectangle {
+            x: 0px; y: dock.y; width: parent.width; height: 8px;
+            background: divider.has-hover || divider.pressed ? Tokens.accent-soft : Tokens.surface-2;
+            Rectangle { width: 44px; height: 3px; border-radius: 1.5px; x: (parent.width - self.width) / 2; y: 2px; background: divider.has-hover || divider.pressed ? Tokens.accent : Tokens.faint; }
+            forward-focus: resize-keys;
+            resize-keys := FocusScope {
+                accessible-role: slider; accessible-label: "播放器停靠高度";
+                accessible-value: dock.height / 1px; accessible-value-minimum: 200;
+                accessible-value-maximum: max(200, root.viewport-height / 1px - 180);
+                accessible-action-set-value(value) => { if value.is-float() { root.media-dock-height = max(200px, min(root.viewport-height - 180px, value.to-float() * 1px)); } }
+                key-pressed(event) => {
+                    if event.text == Key.UpArrow { root.media-dock-height = min(root.viewport-height - 180px, dock.height + 16px); return accept; }
+                    if event.text == Key.DownArrow { root.media-dock-height = max(200px, dock.height - 16px); return accept; }
+                    return reject;
+                }
+            }
+            divider := TouchArea {
+                mouse-cursor: ns-resize;
+                private property <length> start-height;
+                private property <length> start-y;
+                pointer-event(event) => {
+                    if event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
+                        self.start-height = dock.height; self.start-y = self.mouse-y + self.absolute-position.y; resize-keys.focus();
+                    }
+                }
+                moved => {
+                    if self.pressed { root.media-dock-height = max(200px, min(root.viewport-height - 180px, self.start-height + self.start-y - self.mouse-y - self.absolute-position.y)); }
+                }
+            }
         }
 
         drop-overlay := Rectangle {

@@ -1,4 +1,4 @@
-use crate::{native_window, MediaView, PlayerWindow, WorkbenchWindow};
+use crate::{native_window, MediaPreviewWindow, MediaView, PlayerWindow, WorkbenchWindow};
 use base64::Engine;
 use hls_client::{
     CoreCommand, CoreEvent, CoreIpcClient, CorePipeRequest, CorePipeResponse, EventEnvelope,
@@ -48,6 +48,7 @@ impl VideoHost {
 pub struct MediaController {
     main: WorkbenchWindow,
     pip: RefCell<Option<PlayerWindow>>,
+    preview_window: RefCell<Option<MediaPreviewWindow>>,
     detached: Cell<bool>,
     active: Cell<bool>,
     session: Cell<u64>,
@@ -138,6 +139,7 @@ impl MediaController {
         let this = Rc::new(Self {
             main,
             pip: RefCell::new(None),
+            preview_window: RefCell::new(None),
             detached: Cell::new(false),
             active: Cell::new(false),
             session: Cell::new(0),
@@ -272,6 +274,13 @@ impl MediaController {
     }
 
     fn action(self: &Rc<Self>, action: &str) {
+        if matches!(action, "pip" | "dock" | "fullscreen" | "escape" | "stop") {
+            self.pending_thumbnail.set(None);
+            self.hover_preview.set(None);
+            self.shown_preview.set(None);
+            self.automatic_preview.set(false);
+            self.set_thumbnail(slint::Image::default());
+        }
         match action {
             "translate" => {
                 self.subtitles.borrow_mut().toggle();
@@ -313,12 +322,22 @@ impl MediaController {
                 }
             }
             "clear_preview" => {
+                self.pending_thumbnail.set(None);
                 self.hover_preview.set(None);
                 self.shown_preview.set(None);
                 self.automatic_preview.set(false);
                 self.set_thumbnail(slint::Image::default());
             }
             "preview" => {
+                if self
+                    .preview_window
+                    .borrow()
+                    .as_ref()
+                    .is_some_and(|window| window.window().is_visible())
+                {
+                    self.action("clear_preview");
+                    return;
+                }
                 self.hover_preview.set(None);
                 self.automatic_preview.set(false);
                 self.preview(self.main.get_media_state().position as f64, false);
@@ -389,7 +408,6 @@ impl MediaController {
         self.main.set_media_detached(true);
         if let Some(pip) = self.pip.borrow().as_ref() {
             pip.set_state(self.main.get_media_state());
-            pip.set_thumbnail(self.main.get_media_thumbnail());
             native_window::inherit_appearance(pip, &self.main);
             pip.set_notice(self.main.get_media_notice());
             let _ = pip.show();
@@ -685,8 +703,8 @@ impl MediaController {
             if let CorePipeResponse::PlayerThumbnail { jpeg_base64, .. } = response {
                 match thumbnail(jpeg_base64) {
                     Ok(image) => {
-                        self.set_thumbnail(image);
                         self.shown_preview.set(Some(seconds));
+                        self.set_thumbnail(image);
                         self.automatic_preview.set(automatic);
                         if !automatic {
                             self.notice("");
@@ -741,9 +759,60 @@ impl MediaController {
     }
 
     fn set_thumbnail(&self, image: slint::Image) {
-        self.main.set_media_thumbnail(image.clone());
-        if let Some(pip) = self.pip.borrow().as_ref() {
-            pip.set_thumbnail(image);
+        if image.size().width == 0 {
+            if let Some(window) = self.preview_window.borrow().as_ref() {
+                window.set_thumbnail(image);
+                let _ = window.hide();
+            }
+            return;
+        }
+        if self.preview_window.borrow().is_none() {
+            let Ok(window) = MediaPreviewWindow::new() else {
+                return;
+            };
+            native_window::inherit_appearance(&window, &self.main);
+            *self.preview_window.borrow_mut() = Some(window);
+        }
+        if let Some(window) = self.preview_window.borrow().as_ref() {
+            window.set_thumbnail(image);
+            let seconds = self.shown_preview.get().unwrap_or_default() as u64;
+            window.set_time(
+                format!(
+                    "{:02}:{:02}:{:02}",
+                    seconds / 3600,
+                    seconds / 60 % 60,
+                    seconds % 60
+                )
+                .into(),
+            );
+            let _ = native_window::show_non_activating(window, false, true);
+        }
+        self.position_preview();
+    }
+
+    fn position_preview(&self) {
+        let preview = self.preview_window.borrow();
+        let Some(window) = preview
+            .as_ref()
+            .filter(|w| w.get_thumbnail().size().width > 0)
+        else {
+            return;
+        };
+        let pip = self.pip.borrow();
+        let (parent, x, y) = match pip.as_ref().filter(|_| self.detached.get()) {
+            Some(pip) => (pip.window(), pip.get_preview_x(), pip.get_preview_y()),
+            None => (
+                self.main.window(),
+                self.main.get_media_preview_x(),
+                self.main.get_media_preview_y(),
+            ),
+        };
+        if native_window::position_media_preview(parent, window.window(), x, y) {
+            if !window.window().is_visible() {
+                let _ = native_window::show_non_activating(window, false, true);
+            }
+        } else {
+            let _ = window.hide();
         }
     }
 
@@ -798,6 +867,7 @@ impl MediaController {
                 self.preview(seconds, true);
             }
         }
+        self.position_preview();
         let host = self.host();
         if host.parent.is_some() && Instant::now() >= self.next_status.get() {
             self.status();

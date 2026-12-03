@@ -1,11 +1,10 @@
-import { LineEdit } from "std-widgets.slint";
-import { Tokens, HotButton, HotCheckBox, HotScrollView, HotComboBox, FadePanel } from "theme.slint";
+import { Tokens, HotButton, HotSwitch, HotLineEdit, HotScrollView, HotComboBox, FadePanel } from "theme.slint";
 import { DialogFooter } from "dialog_components.slint";
 import { NavigationItem } from "workbench_components.slint";
 import { SiteRulesEditor, SiteRuleRow } from "site_rules.slint";
 export { SiteRuleRow } from "site_rules.slint";
 
-export struct SettingField { key: string, label: string, value: string, checked: bool, kind: string, choices: [string], choice-index: int }
+export struct SettingField { key: string, label: string, value: string, checked: bool, kind: string, choices: [string], choice-index: int, section: string }
 
 export component SettingsWindow inherits Window {
     icon: @image-url("../../assets/app-icon.png");
@@ -15,6 +14,7 @@ export component SettingsWindow inherits Window {
     in property <[string]> groups;
     in property <[SettingField]> fields;
     in-out property <string> selected-group: "通用";
+    private property <string> description: selected-group == "通用" ? "管理保存位置、启动行为与下载通知。" : selected-group == "下载" ? "调整连接、带宽和文件处理方式。" : selected-group == "计划" ? "安排下载时段及任务完成后的操作。" : selected-group == "网络" ? "配置代理、请求头和站点规则。" : selected-group == "媒体" ? "管理直播录制、封装和关联字幕。" : selected-group == "外观" ? "选择主题、动态效果与任务排序。" : selected-group == "字幕翻译" ? "配置播放器使用的字幕翻译服务。" : selected-group == "浏览器" ? "管理浏览器扩展与下载接管。" : selected-group == "安全" ? "配置文件扫描并检查应用更新。" : selected-group == "BT" ? "管理种子监视、连接与节点发现。" : "配置接收端和默认投屏设备。";
     changed selected-group => { content.viewport-y = 0px; }
     in property <string> status;
     // 页脚状态语气：info / success / warning / error，由 Rust 随状态文字一起设置。
@@ -35,7 +35,8 @@ export component SettingsWindow inherits Window {
             nav-scroll := HotScrollView {
                 width: parent.width; height: parent.height; horizontal-scrollbar-policy: always-off;
                 VerticalLayout {
-                    padding: 12px; padding-right: root.groups.length * 40px + 20px > nav-scroll.visible-height ? 18px : 12px; spacing: 4px;
+                    padding: 12px; padding-top: 20px; padding-right: root.groups.length * 40px + 20px > nav-scroll.visible-height ? 18px : 12px; spacing: 4px;
+                    Text { text: "偏好设置"; color: Tokens.faint; font-size: 11px; font-weight: 600; height: 28px; }
                     for group in root.groups: NavigationItem {
                         label: group; active: root.selected-group == group; show-count: false; enabled: !root.busy;
                         icon: group == "通用" ? "settings" : group == "下载" ? "running" : group == "计划" ? "queued" : group == "网络" ? "network" : group == "媒体" ? "media" : group == "字幕翻译" ? "subtitle" : group == "BT" ? "torrent" : group == "投屏与推送" ? "cast" : group == "浏览器" ? "extension" : group == "外观" ? "theme" : "security";
@@ -47,56 +48,68 @@ export component SettingsWindow inherits Window {
             Rectangle { width: 1px; background: Tokens.line; }
             VerticalLayout {
             padding: 20px; padding-left: 24px; padding-right: 24px; spacing: 14px;
-            Text { text: root.selected-group; color: Tokens.ink; font-size: 18px; font-weight: 700; }
+            VerticalLayout {
+                spacing: 6px;
+                Text { text: root.selected-group; color: Tokens.ink; font-size: 22px; font-weight: 700; }
+                Text { text: root.description; color: Tokens.muted; font-size: 12px; wrap: word-wrap; }
+            }
             FadePanel {
                 page: root.selected-group;
-                background: Tokens.surface;
-                border-radius: Tokens.panel-radius;
-                border-width: 1px; border-color: Tokens.line;
-                drop-shadow-offset-y: 1px; drop-shadow-blur: 6px; drop-shadow-color: Tokens.shadow;
+                background: transparent;
             content := HotScrollView {
                 x: 1px; y: 1px; width: parent.width - 2px; height: parent.height - 2px;
                 horizontal-scrollbar-policy: always-off;
                 viewport-width: self.width;
                 enabled: !root.busy;
                 VerticalLayout {
-                    padding: 16px; spacing: 16px; alignment: start;
-                    for field in root.fields: VerticalLayout {
-                        spacing: 8px;
-                        if field.kind != "bool": Text { text: field.label; color: Tokens.muted; font-size: 12px; wrap: word-wrap; }
-                        if field.kind == "bool": HorizontalLayout {
-                            spacing: Tokens.control-gap; alignment: start;
-                            HotCheckBox { text: field.label; checked <=> field.checked; toggled => { root.edited(field.key, self.checked ? "true" : "false"); } }
-                            if field.key == "completion_sound_enabled": HotButton {
-                                label: "试听提示音"; icon: "play";
-                                clicked => { root.action("preview_sound"); }
+                    padding: 2px; padding-right: 12px; spacing: 0px; alignment: start;
+                    for field[index] in root.fields: VerticalLayout {
+                        spacing: 0px;
+                        if index == 0 || field.section != root.fields[index - 1].section: VerticalLayout {
+                            padding-top: index == 0 ? 2px : 22px; padding-bottom: 10px;
+                            Text { text: field.section; color: Tokens.ink; font-size: 13px; font-weight: 600; }
+                        }
+                        Rectangle {
+                            background: Tokens.surface;
+                            border-radius: Tokens.card-radius;
+                            border-width: 1px; border-color: Tokens.hairline;
+                            height: field.kind == "bool" ? 60px : 88px;
+                            if field.kind == "bool": HorizontalLayout {
+                                padding: 14px; spacing: 12px;
+                                Text { text: field.label; color: Tokens.ink; font-size: 13px; wrap: word-wrap; vertical-alignment: center; horizontal-stretch: 1; }
+                                if field.key == "completion_sound_enabled": HotButton {
+                                    label: "试听"; icon: "play"; enabled: !root.busy; y: (parent.height - self.height) / 2;
+                                    clicked => { root.action("preview_sound"); }
+                                }
+                                HotSwitch { enabled: !root.busy; label: field.label; checked <=> field.checked; y: (parent.height - self.height) / 2; toggled => { root.edited(field.key, self.checked ? "true" : "false"); } }
+                            }
+                            if field.kind != "bool": VerticalLayout {
+                                padding: 14px; spacing: 8px;
+                                Text { text: field.label; color: Tokens.muted; font-size: 12px; overflow: elide; Tooltip { text: @markdown("\{field.label}"); } }
+                                if field.kind == "choice": HotComboBox {
+                                    a11y-label: field.label; enabled: !root.busy;
+                                    model: field.choices;
+                                    height: Tokens.control-height;
+                                    property <string> bound: field.key + ":" + field.choice-index;
+                                    current-index: field.choice-index;
+                                    changed bound => { self.current-index = field.choice-index; }
+                                    selected(value) => { root.edited(field.key, self.current-index >= 0 && self.current-index < field.choices.length ? field.choices[self.current-index] : value); }
+                                }
+                                if field.kind == "text" || field.kind == "number" || field.kind == "directory": HorizontalLayout {
+                                    spacing: Tokens.control-gap;
+                                    HotLineEdit { enabled: !root.busy; text <=> field.value; accessible-label: field.label; edited(value) => { root.edited(field.key, value); } }
+                                    if field.kind == "directory": HotButton { enabled: !root.busy; label: "浏览…"; icon: "folder"; clicked => { root.action("folder:" + field.key); } }
+                                }
                             }
                         }
-                        if field.kind == "choice": HotComboBox {
-                            a11y-label: field.label;
-                            model: field.choices;
-                            height: Tokens.control-height;
-                            property <string> bound: field.key + ":" + field.choice-index;
-                            current-index: field.choice-index;
-                            changed bound => {
-                                self.current-index = field.choice-index;
-                            }
-                            selected(value) => {
-                                root.edited(field.key, self.current-index >= 0 && self.current-index < field.choices.length ? field.choices[self.current-index] : value);
-                            }
-                        }
-                        if field.kind == "text" || field.kind == "number" || field.kind == "directory": HorizontalLayout {
-                            spacing: Tokens.control-gap;
-                            LineEdit { text <=> field.value; height: Tokens.control-height; accessible-label: field.label; edited(value) => { root.edited(field.key, value); } }
-                            if field.kind == "directory": HotButton { label: "浏览…"; icon: "folder"; clicked => { root.action("folder:" + field.key); } }
-                        }
+                        Rectangle { height: 6px; }
                     }
                     if root.selected-group == "网络": SiteRulesEditor {
                         rows: root.site-rules; enabled: !root.busy;
                         edited(index, key, value) => { root.site-rule-edited(index, key, value); }
                         action(index, action) => { root.site-rule-action(index, action); }
                     }
-                    // 页面级操作按钮保持自身宽度靠左，不拉伸成整行宽的长条。
+                    Rectangle { height: 12px; }
                     if root.selected-group == "字幕翻译": Text { text: "翻译服务、API Key、语言与字幕显示在单独的窗口中配置，保存后立即对播放器生效。"; color: Tokens.muted; font-size: 12px; wrap: word-wrap; }
                     if root.selected-group == "网络" || root.selected-group == "字幕翻译" || root.selected-group == "安全" || root.selected-group == "浏览器": HorizontalLayout {
                         alignment: start;
@@ -113,7 +126,7 @@ export component SettingsWindow inherits Window {
         DialogFooter {
             status: root.status; tone: root.status-tone;
             HotButton { label: "取消"; clicked => { root.action("close"); } }
-            HotButton { label: root.busy ? "保存中…" : "保存设置"; icon: "save"; primary: true; enabled: !root.busy; clicked => { root.action("save"); } }
+            HotButton { label: "保存设置"; busy-label: "保存中…"; busy: root.busy; icon: "save"; primary: true; clicked => { root.action("save"); } }
         }
     }
 }

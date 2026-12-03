@@ -1046,6 +1046,54 @@ pub fn prepare_dialog<C: slint::ComponentHandle + 'static>(
     let _ = (component, center, activate, owner);
 }
 
+/// Anchor the preview above the timeline in screen pixels, respecting the parent's DPI.
+pub fn position_media_preview(parent: &Window, preview: &Window, x: f32, y: f32) -> bool {
+    if !parent.is_visible() {
+        return false;
+    }
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::{
+            Foundation::POINT,
+            Graphics::Gdi::ClientToScreen,
+            UI::WindowsAndMessaging::{GetForegroundWindow, IsIconic, GWLP_HWNDPARENT},
+        };
+        let (Some(owner), Some(popup)) = (hwnd(parent), hwnd(preview)) else {
+            return false;
+        };
+        let mut origin = POINT { x: 0, y: 0 };
+        // SAFETY: both handles belong to live Slint windows. The preview never takes focus.
+        unsafe {
+            if IsIconic(owner as _) != 0 || GetForegroundWindow() != owner as _ {
+                return false;
+            }
+            if ClientToScreen(owner as _, &mut origin) == 0 {
+                return false;
+            }
+            set_window_long_ptr(popup as _, GWLP_HWNDPARENT, owner as isize);
+        }
+        let scale = parent.scale_factor();
+        let size = preview.size();
+        let px = origin.x + (x * scale) as i32 - size.width as i32 / 2;
+        let py = origin.y + (y * scale) as i32 - size.height as i32;
+        let (px, py) = work_area(Some(owner))
+            .map(|work| clamp_window_to_work_area(work, (px, py), (size.width, size.height)).0)
+            .unwrap_or((px, py));
+        preview.set_position(slint::PhysicalPosition::new(px, py));
+    }
+    #[cfg(not(windows))]
+    {
+        let origin = parent.position();
+        let scale = parent.scale_factor();
+        let size = preview.size();
+        preview.set_position(slint::PhysicalPosition::new(
+            origin.x + (x * scale) as i32 - size.width as i32 / 2,
+            origin.y + (y * scale) as i32 - size.height as i32,
+        ));
+    }
+    true
+}
+
 pub fn set_window_logical_size(window: &Window, logical_width: f32, logical_height: f32) {
     window.set_size(slint::LogicalSize::new(logical_width, logical_height));
     #[cfg(windows)]

@@ -309,6 +309,46 @@ impl SettingsEditor {
             "text"
         };
         Some(SettingField {
+            section: match key {
+                "download_dir"
+                | "temp_dir"
+                | "auto_category"
+                | "category_dir_media"
+                | "category_dir_program"
+                | "category_dir_archive"
+                | "category_dir_other" => "文件存储",
+                "clipboard_watch" | "resume_interrupted" | "start_on_login" => "启动与常规行为",
+                "completion_sound_enabled"
+                | "progress_window_enabled"
+                | "complete_popup_enabled" => "提示与通知",
+                "default_concurrency"
+                | "queue_max"
+                | "speed_limit_enabled"
+                | "speed_limit_kib"
+                | "hourly_quota_mib"
+                | "http_chunk_size_mb" => "传输与带宽",
+                "auto_retry_max"
+                | "existing_file_policy"
+                | "allow_duplicate"
+                | "keep_temp_files" => "重试与文件处理",
+                "schedule_enabled" | "schedule_start" | "schedule_end" | "schedule_kib" => {
+                    "定时限速"
+                }
+                "queue_auto_start_enabled"
+                | "queue_auto_start_time"
+                | "queue_auto_stop_enabled"
+                | "queue_auto_stop_time"
+                | "queue_active_days"
+                | "completion_power_action" => "队列计划",
+                "proxy_mode" | "proxy_url" | "proxy_bypass" => "代理连接",
+                "default_user_agent" | "default_referer" | "default_origin" | "allowed_hosts" => {
+                    "请求与凭据"
+                }
+                "theme_mode" | "reduce_motion" => "界面显示",
+                "task_sort" => "任务列表",
+                _ => "常规设置",
+            }
+            .into(),
             key: key.into(),
             label: label.into(),
             value: self

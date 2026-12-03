@@ -508,9 +508,175 @@ fn docked_preview_does_not_resize_the_video() {
     let height = ui.get_video_height();
     assert!(height >= 190., "video height was {height}");
     let frame = slint::SharedPixelBuffer::<slint::Rgb8Pixel>::new(120, 68);
-    ui.set_media_thumbnail(slint::Image::from_rgb8(frame));
+    let preview = crate::MediaPreviewWindow::new().unwrap();
+    preview.set_thumbnail(slint::Image::from_rgb8(frame));
+    preview.show().unwrap();
     slint::platform::update_timers_and_animations();
     assert_eq!(ui.get_video_height(), height);
+    preview.hide().unwrap();
+    ui.hide().unwrap();
+}
+
+#[test]
+fn settings_switches_are_keyboard_accessible_and_disabled_while_saving() {
+    use slint::{
+        platform::{Key, WindowEvent},
+        ComponentHandle, ModelRc, VecModel,
+    };
+    use std::{cell::RefCell, rc::Rc};
+
+    crate::offscreen::OffscreenPlatform::init_test();
+    let window = crate::SettingsWindow::new().unwrap();
+    window.global::<crate::Tokens>().set_reduce_motion(true);
+    window.set_groups(ModelRc::new(VecModel::from(vec!["通用".into()])));
+    window.set_fields(ModelRc::new(VecModel::from(vec![crate::SettingField {
+        key: "clipboard_watch".into(),
+        label: "监视剪贴板".into(),
+        kind: "bool".into(),
+        section: "常规行为".into(),
+        ..Default::default()
+    }])));
+    let edits = Rc::new(RefCell::new(Vec::new()));
+    window.on_edited({
+        let edits = edits.clone();
+        move |key, value| {
+            edits
+                .borrow_mut()
+                .push((key.to_string(), value.to_string()))
+        }
+    });
+    window.show().unwrap();
+    window
+        .window()
+        .dispatch_event(WindowEvent::WindowActiveChanged(true));
+    window.window().dispatch_event(WindowEvent::Resized {
+        size: slint::LogicalSize::new(880., 700.),
+    });
+    slint::platform::update_timers_and_animations();
+    let press = |text: slint::SharedString| {
+        window
+            .window()
+            .dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+        window
+            .window()
+            .dispatch_event(WindowEvent::KeyReleased { text });
+    };
+    for _ in 0..12 {
+        press(Key::Tab.into());
+        press(" ".into());
+        if !edits.borrow().is_empty() {
+            break;
+        }
+    }
+    assert_eq!(*edits.borrow(), [("clipboard_watch".into(), "true".into())]);
+    press(" ".into());
+    assert_eq!(edits.borrow().last().unwrap().1, "false");
+    window.set_busy(true);
+    press(" ".into());
+    assert_eq!(edits.borrow().len(), 2);
+    window.hide().unwrap();
+}
+
+#[test]
+fn player_shortcuts_route_playback_and_clamp_volume() {
+    use slint::{
+        platform::{Key, WindowEvent},
+        ComponentHandle,
+    };
+    use std::{cell::RefCell, rc::Rc};
+
+    crate::offscreen::OffscreenPlatform::init_test();
+    let player = crate::PlayerWindow::new().unwrap();
+    player.set_state(crate::MediaView {
+        volume: 98.,
+        paused: true,
+        ..Default::default()
+    });
+    let actions = Rc::new(RefCell::new(Vec::new()));
+    let volumes = Rc::new(RefCell::new(Vec::new()));
+    player.on_action({
+        let actions = actions.clone();
+        move |value| actions.borrow_mut().push(value.to_string())
+    });
+    player.on_volume({
+        let volumes = volumes.clone();
+        move |value| volumes.borrow_mut().push(value)
+    });
+    player.show().unwrap();
+    for key in [
+        "f".into(),
+        "M".into(),
+        Key::LeftArrow.into(),
+        Key::RightArrow.into(),
+        " ".into(),
+        Key::UpArrow.into(),
+        Key::Escape.into(),
+    ] {
+        player
+            .window()
+            .dispatch_event(WindowEvent::KeyPressed { text: key });
+    }
+    player.set_state(crate::MediaView {
+        volume: 2.,
+        ..Default::default()
+    });
+    player.window().dispatch_event(WindowEvent::KeyPressed {
+        text: Key::DownArrow.into(),
+    });
+    assert_eq!(
+        *actions.borrow(),
+        [
+            "fullscreen",
+            "mute",
+            "seek_back",
+            "seek_fwd",
+            "resume",
+            "escape"
+        ]
+    );
+    assert_eq!(*volumes.borrow(), [100., 0.]);
+    player.hide().unwrap();
+}
+
+#[test]
+fn dock_divider_resizes_and_keeps_both_panes_accessible() {
+    use slint::{
+        platform::{PointerEventButton, WindowEvent},
+        ComponentHandle, LogicalPosition, LogicalSize,
+    };
+
+    crate::offscreen::OffscreenPlatform::init_test();
+    let ui = crate::WorkbenchWindow::new().unwrap();
+    ui.show().unwrap();
+    ui.window().dispatch_event(WindowEvent::Resized {
+        size: LogicalSize::new(1024., 600.),
+    });
+    ui.set_viewport_height(600.);
+    ui.set_viewport_width(1024.);
+    ui.set_media_visible(true);
+    slint::platform::update_timers_and_animations();
+    let initial = ui.get_video_height();
+    let point = LogicalPosition::new(512., ui.get_video_y() - 44.);
+    ui.window().dispatch_event(WindowEvent::PointerPressed {
+        position: point,
+        button: PointerEventButton::Left,
+    });
+    let target = LogicalPosition::new(512., point.y - 60.);
+    ui.window()
+        .dispatch_event(WindowEvent::PointerMoved { position: target });
+    ui.window().dispatch_event(WindowEvent::PointerReleased {
+        position: target,
+        button: PointerEventButton::Left,
+    });
+    slint::platform::update_timers_and_animations();
+    assert!((ui.get_video_height() - initial - 60.).abs() < 1.);
+    ui.set_media_dock_height(2000.);
+    slint::platform::update_timers_and_animations();
+    assert!(ui.get_video_y() >= 220.);
+    ui.set_media_dock_height(1.);
+    slint::platform::update_timers_and_animations();
+    assert!(ui.get_video_height() >= 64.);
+    ui.hide().unwrap();
 }
 
 #[test]
