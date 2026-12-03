@@ -870,6 +870,153 @@ fn hot_combo_box_one_way_index_bindings_keep_changed_sync() {
     }
 }
 
+mod control_interaction {
+    use slint::{
+        platform::{Key, PointerEventButton, WindowEvent},
+        ComponentHandle,
+    };
+    use std::{cell::RefCell, rc::Rc};
+
+    slint::slint! {
+        import { HotCloseButton, ChoiceButton, HotCheckBox, HotComboBox } from "../ui/theme.slint";
+        import { WorkbenchButton } from "../ui/workbench_components.slint";
+        export component ControlsWindow inherits Window {
+            width: 300px; height: 280px;
+            in property <bool> controls-enabled: true;
+            in property <int> bound-index: 0;
+            out property <int> current-index: combo.current-index;
+            out property <string> current-value: combo.current-value;
+            out property <bool> checked: checkbox.checked;
+            callback fired(string);
+            callback focus-combo();
+            focus-combo => { combo.focus(); }
+            FocusScope {
+                width: parent.width; height: parent.height;
+                key-pressed(event) => {
+                    if event.text == " " || event.text == Key.Return { root.fired("parent"); return accept; }
+                    return reject;
+                }
+                HotCloseButton { x: 20px; y: 20px; enabled: root.controls-enabled; clicked => { root.fired("close"); } }
+                ChoiceButton { x: 20px; y: 70px; width: 200px; label: "选择设备"; enabled: root.controls-enabled; clicked => { root.fired("choice"); } }
+                checkbox := HotCheckBox { x: 20px; y: 120px; text: "选择任务"; enabled: root.controls-enabled; toggled => { root.fired("check"); } }
+                WorkbenchButton { x: 20px; y: 170px; width: 200px; icon: "pause"; label: "暂停"; enabled: root.controls-enabled; clicked => { root.fired("workbench"); } }
+                combo := HotComboBox {
+                    x: 20px; y: 220px; width: 200px; height: 34px;
+                    model: ["默认队列", "视频队列", "归档队列"];
+                    enabled: root.controls-enabled;
+                    property <int> bound: root.bound-index;
+                    current-index: root.bound-index;
+                    changed bound => { self.current-index = root.bound-index; }
+                    selected(value) => { root.fired(value); }
+                }
+            }
+        }
+    }
+
+    fn press(window: &ControlsWindow, text: slint::SharedString) {
+        window
+            .window()
+            .dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+        window
+            .window()
+            .dispatch_event(WindowEvent::KeyReleased { text });
+    }
+
+    #[test]
+    fn focused_controls_ignore_activation_after_becoming_disabled() {
+        crate::offscreen::OffscreenPlatform::init_test();
+        let window = ControlsWindow::new().unwrap();
+        let fired = Rc::new(RefCell::new(Vec::new()));
+        window.on_fired({
+            let fired = fired.clone();
+            move |value| fired.borrow_mut().push(value.to_string())
+        });
+        window.show().unwrap();
+        window
+            .window()
+            .dispatch_event(WindowEvent::WindowActiveChanged(true));
+        slint::platform::update_timers_and_animations();
+        for (name, y) in [
+            ("close", 30.),
+            ("choice", 80.),
+            ("check", 130.),
+            ("workbench", 180.),
+        ] {
+            window.set_controls_enabled(true);
+            let position = slint::LogicalPosition::new(30., y);
+            window.window().dispatch_event(WindowEvent::PointerPressed {
+                position,
+                button: PointerEventButton::Left,
+            });
+            window
+                .window()
+                .dispatch_event(WindowEvent::PointerReleased {
+                    position,
+                    button: PointerEventButton::Left,
+                });
+            assert_eq!(fired.borrow().last().unwrap(), name);
+            let before = fired.borrow().len();
+            press(&window, " ".into());
+            assert_eq!(fired.borrow().len(), before + 1, "{name} must accept Space");
+            if name != "check" {
+                press(&window, Key::Return.into());
+                assert_eq!(fired.borrow().len(), before + 2, "{name} must accept Enter");
+            }
+            let before = fired.borrow().len();
+            let checked = window.get_checked();
+            window.set_controls_enabled(false);
+            press(&window, " ".into());
+            if name != "check" {
+                press(&window, Key::Return.into());
+            }
+            assert_eq!(
+                fired.borrow().len(),
+                before,
+                "disabled {name} must not activate or bubble to task shortcuts"
+            );
+            assert_eq!(window.get_checked(), checked);
+        }
+        window.hide().unwrap();
+    }
+
+    #[test]
+    fn combo_selection_syncs_without_edits_and_stops_changing_when_disabled() {
+        crate::offscreen::OffscreenPlatform::init_test();
+        let window = ControlsWindow::new().unwrap();
+        let fired = Rc::new(RefCell::new(Vec::new()));
+        window.on_fired({
+            let fired = fired.clone();
+            move |value| fired.borrow_mut().push(value.to_string())
+        });
+        window.show().unwrap();
+        window
+            .window()
+            .dispatch_event(WindowEvent::WindowActiveChanged(true));
+        window.set_bound_index(1);
+        slint::platform::update_timers_and_animations();
+        assert_eq!(window.get_current_index(), 1);
+        assert_eq!(window.get_current_value().as_str(), "视频队列");
+        assert!(
+            fired.borrow().is_empty(),
+            "loading a selection must not mark it edited"
+        );
+        window.invoke_focus_combo();
+        press(&window, Key::DownArrow.into());
+        assert_eq!(window.get_current_index(), 2);
+        assert_eq!(*fired.borrow(), ["归档队列"]);
+        window.set_bound_index(0);
+        slint::platform::update_timers_and_animations();
+        assert_eq!(window.get_current_index(), 0);
+        assert_eq!(window.get_current_value().as_str(), "默认队列");
+        assert_eq!(fired.borrow().len(), 1);
+        window.set_controls_enabled(false);
+        press(&window, Key::DownArrow.into());
+        assert_eq!(window.get_current_index(), 0);
+        assert_eq!(fired.borrow().len(), 1);
+        window.hide().unwrap();
+    }
+}
+
 #[test]
 fn completion_action_choices_exclude_unsupported_exit_wire_value() {
     let allowed = ["", "none", "shutdown", "sleep", "hibernate"];

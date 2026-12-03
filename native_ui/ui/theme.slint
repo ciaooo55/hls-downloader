@@ -270,6 +270,10 @@ export component HotCloseButton inherits Rectangle {
     opacity: enabled ? 1 : 0.56;
     background: touch.pressed && enabled ? Tokens.control-pressed : touch.has-hover && enabled ? Tokens.surface-3 : transparent;
     animate background { duration: Tokens.motion-fast; easing: ease-out; }
+    accessible-role: button;
+    accessible-label: root.accessible-name;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { if root.enabled { root.clicked(); } }
     FocusRing { x: -3px; y: -3px; width: root.width + 6px; height: root.height + 6px; shown: root.focus-visible && focus.has-focus; }
     WorkbenchIcon {
         name: "close"; ink: touch.has-hover && root.enabled ? Tokens.ink : Tokens.muted;
@@ -281,13 +285,11 @@ export component HotCloseButton inherits Rectangle {
         enabled: root.enabled;
         focus-gained(reason) => { root.focus-visible = reason == FocusReason.tab-navigation; }
         focus-lost(reason) => { root.focus-visible = false; }
-        key-pressed(event) => { if event.text == Key.Return || event.text == " " { root.clicked(); return accept; } return reject; }
+        key-pressed(event) => { if event.text == Key.Return || event.text == " " { if root.enabled { root.clicked(); } return accept; } return reject; }
     }
     touch := TouchArea {
         enabled: root.enabled;
         mouse-cursor: root.enabled ? pointer : default;
-        accessible-role: button;
-        accessible-label: root.accessible-name;
         clicked => { focus.focus(); root.clicked(); }
     }
 }
@@ -300,6 +302,12 @@ export component ChoiceButton inherits Rectangle {
     in property <bool> enabled: true;
     callback clicked;
     height: Tokens.control-height;
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-enabled: root.enabled;
+    accessible-item-selectable: true;
+    accessible-item-selected: root.selected;
+    accessible-action-default => { if root.enabled { root.clicked(); } }
     border-radius: Tokens.control-radius;
     border-width: 1px;
     border-color: selected ? Tokens.accent-border : touch.has-hover && root.enabled ? Tokens.border-strong : Tokens.line;
@@ -329,10 +337,10 @@ export component ChoiceButton inherits Rectangle {
         enabled: root.enabled;
         focus-gained(reason) => { root.focus-visible = reason == FocusReason.tab-navigation; }
         focus-lost(reason) => { root.focus-visible = false; }
-        key-pressed(event) => { if event.text == Key.Return || event.text == " " { root.clicked(); return accept; } return reject; }
+        key-pressed(event) => { if event.text == Key.Return || event.text == " " { if root.enabled { root.clicked(); } return accept; } return reject; }
     }
     FocusRing { x: -3px; y: -3px; width: root.width + 6px; height: root.height + 6px; shown: root.focus-visible && focus.has-focus; }
-    touch := TouchArea { enabled: root.enabled; mouse-cursor: root.enabled ? pointer : default; accessible-role: button; accessible-label: root.label; clicked => { focus.focus(); root.clicked(); } }
+    touch := TouchArea { enabled: root.enabled; mouse-cursor: root.enabled ? pointer : default; clicked => { focus.focus(); root.clicked(); } }
 }
 
 export component FieldLabel inherits Text {
@@ -352,6 +360,7 @@ export component HotLineEdit inherits LineEdit {
 export component HotCheckBox inherits Rectangle {
     in property <string> text;
     in property <bool> enabled: true;
+    in property <bool> indeterminate: false;
     in property <length> font-size: 13px;
     in-out property <bool> checked: false;
     out property <bool> has-focus: focus.has-focus;
@@ -367,6 +376,7 @@ export component HotCheckBox inherits Rectangle {
     accessible-checked: root.checked;
     accessible-label: root.text;
     accessible-enabled: root.enabled;
+    accessible-description: root.indeterminate ? "部分选中" : "";
     accessible-action-default => { if root.enabled { root.checked = !root.checked; root.toggled(); } }
     forward-focus: focus;
     layout := HorizontalLayout {
@@ -375,11 +385,15 @@ export component HotCheckBox inherits Rectangle {
         Rectangle {
             width: 18px; height: 18px; y: (parent.height - self.height) / 2;
             border-radius: 5px;
-            background: !root.enabled ? (root.checked ? Tokens.faint : Tokens.surface-2) : root.checked ? (touch.pressed ? Tokens.accent-pressed : touch.has-hover ? Tokens.accent-hover : Tokens.accent) : (touch.pressed ? Tokens.control-pressed : touch.has-hover ? Tokens.control-hover : Tokens.surface);
-            border-width: root.checked && !root.ring ? 0px : root.ring ? 2px : 1px;
-            border-color: root.ring ? (root.checked ? Tokens.accent-hover : Tokens.accent) : touch.has-hover && root.enabled ? Tokens.muted : Tokens.control-border;
+            background: !root.enabled ? (root.checked || root.indeterminate ? Tokens.faint : Tokens.surface-2) : root.checked || root.indeterminate ? (touch.pressed ? Tokens.accent-pressed : touch.has-hover ? Tokens.accent-hover : Tokens.accent) : (touch.pressed ? Tokens.control-pressed : touch.has-hover ? Tokens.control-hover : Tokens.surface);
+            border-width: (root.checked || root.indeterminate) && !root.ring ? 0px : root.ring ? 2px : 1px;
+            border-color: root.ring ? (root.checked || root.indeterminate ? Tokens.accent-hover : Tokens.accent) : touch.has-hover && root.enabled ? Tokens.muted : Tokens.control-border;
             animate background, border-color { duration: Tokens.motion-fast; easing: ease-out; }
-            if root.checked: Path {
+            if root.indeterminate: Rectangle {
+                x: 4px; y: 8px; width: 10px; height: 2px;
+                border-radius: 1px; background: Tokens.on-accent;
+            }
+            if root.checked && !root.indeterminate: Path {
                 x: 3px; y: 3px; width: 12px; height: 12px; viewbox-width: 24; viewbox-height: 24;
                 fill: transparent; stroke: Tokens.on-accent; stroke-width: 2.2px; stroke-line-cap: round; stroke-line-join: round;
                 commands: "M4 12.5L9.5 18L20 6.5";
@@ -398,7 +412,7 @@ export component HotCheckBox inherits Rectangle {
         focus-gained(reason) => { root.focus-visible = reason == FocusReason.tab-navigation; }
         focus-lost(reason) => { root.focus-visible = false; }
         key-pressed(event) => {
-            if event.text == " " { root.checked = !root.checked; root.toggled(); return accept; }
+            if event.text == " " { if root.enabled { root.checked = !root.checked; root.toggled(); } return accept; }
             return reject;
         }
     }

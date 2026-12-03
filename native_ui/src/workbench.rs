@@ -4841,6 +4841,8 @@ mod file_selection_tests {
 
     #[test]
     fn sort_arrows_select_all_and_drop_overlay_sync_on_workbench_window() {
+        use slint::platform::{Key, PointerEventButton, WindowEvent};
+
         crate::offscreen::OffscreenPlatform::init_test();
         let a = TaskSnapshot {
             task_id: "t-a".into(),
@@ -4876,9 +4878,58 @@ mod file_selection_tests {
             .invoke_select_row("t-a".into(), true, false);
         assert!(!workbench.window.get_all_selected());
         assert_eq!(workbench.window.get_selected_count(), 1);
+        workbench.window.show().unwrap();
         workbench
             .window
-            .invoke_key_command("clear_selection".into(), false, false);
+            .window()
+            .dispatch_event(WindowEvent::WindowActiveChanged(true));
+        workbench
+            .window
+            .window()
+            .dispatch_event(WindowEvent::Resized {
+                size: slint::LogicalSize::new(1280., 900.),
+            });
+        slint::platform::update_timers_and_animations();
+        // A partial selection becomes all selected on click, then clears on Space.
+        let position = slint::LogicalPosition::new(
+            workbench.window.get_sidebar_width() + workbench.window.get_content_inset() + 24.,
+            94.,
+        );
+        for event in [
+            WindowEvent::PointerPressed {
+                position,
+                button: PointerEventButton::Left,
+            },
+            WindowEvent::PointerReleased {
+                position,
+                button: PointerEventButton::Left,
+            },
+        ] {
+            workbench.window.window().dispatch_event(event);
+        }
+        assert!(workbench.window.get_all_selected());
+        assert_eq!(workbench.window.get_selected_count(), 2);
+        for event in [
+            WindowEvent::KeyPressed { text: " ".into() },
+            WindowEvent::KeyReleased { text: " ".into() },
+        ] {
+            workbench.window.window().dispatch_event(event);
+        }
+        assert!(!workbench.window.get_all_selected());
+        assert_eq!(workbench.window.get_selected_count(), 0);
+        workbench
+            .window
+            .invoke_select_row("t-a".into(), false, false);
+        for event in [
+            WindowEvent::KeyPressed {
+                text: Key::Escape.into(),
+            },
+            WindowEvent::KeyReleased {
+                text: Key::Escape.into(),
+            },
+        ] {
+            workbench.window.window().dispatch_event(event);
+        }
         assert!(!workbench.window.get_all_selected());
         assert_eq!(workbench.window.get_selected_count(), 0);
 

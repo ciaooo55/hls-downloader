@@ -962,6 +962,7 @@ export component WorkbenchWindow inherits Window {
                                                     y: (parent.height - self.height) / 2;
                                                     width: 20px;
                                                     checked <=> root.all-selected;
+                                                    indeterminate: root.selected-count > 0 && !root.all-selected;
                                                     enabled: root.tasks.length > 0;
                                                     accessible-label: "全选当前列表";
                                                     toggled => {

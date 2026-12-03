@@ -75,7 +75,7 @@ export component WorkbenchButton inherits Rectangle {
         enabled: root.enabled;
         focus-gained(reason) => { root.focus-visible = reason == FocusReason.tab-navigation; }
         focus-lost(reason) => { root.focus-visible = false; }
-        key-pressed(event) => { if event.text == Key.Return || event.text == " " { root.clicked(); return accept; } return reject; }
+        key-pressed(event) => { if event.text == Key.Return || event.text == " " { if root.enabled { root.clicked(); } return accept; } return reject; }
     }
     touch := TouchArea {
         enabled: root.enabled; mouse-cursor: root.enabled ? pointer : default;

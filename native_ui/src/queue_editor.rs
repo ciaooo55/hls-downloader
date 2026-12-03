@@ -346,6 +346,59 @@ mod tests {
     }
 
     #[test]
+    fn focused_weekday_cannot_change_while_queue_is_saving() {
+        use slint::platform::{Key, WindowEvent};
+        use std::{cell::RefCell, rc::Rc};
+
+        crate::offscreen::OffscreenPlatform::init_test();
+        let window = QueueWindow::new().unwrap();
+        window.global::<crate::Tokens>().set_reduce_motion(true);
+        window.set_profiles(slint::ModelRc::new(slint::VecModel::from(vec![
+            "默认队列".into()
+        ])));
+        let days = Rc::new(RefCell::new(Vec::new()));
+        window.on_toggle_day({
+            let days = days.clone();
+            move |day| days.borrow_mut().push(day)
+        });
+        window.show().unwrap();
+        window
+            .window()
+            .dispatch_event(WindowEvent::WindowActiveChanged(true));
+        window.window().dispatch_event(WindowEvent::Resized {
+            size: slint::LogicalSize::new(780., 900.),
+        });
+        slint::platform::update_timers_and_animations();
+        let press = |text: slint::SharedString| {
+            window
+                .window()
+                .dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+            window
+                .window()
+                .dispatch_event(WindowEvent::KeyReleased { text });
+        };
+        for _ in 0..30 {
+            press(Key::Tab.into());
+            press(" ".into());
+            if !days.borrow().is_empty() {
+                break;
+            }
+        }
+        assert_eq!(*days.borrow(), [1], "Tab must reach Monday");
+        press(Key::Return.into());
+        assert_eq!(*days.borrow(), [1, 1]);
+        window.set_busy(true);
+        press(" ".into());
+        press(Key::Return.into());
+        assert_eq!(
+            *days.borrow(),
+            [1, 1],
+            "saving must block focused weekday toggles"
+        );
+        window.hide().unwrap();
+    }
+
+    #[test]
     fn queue_picker_helpers_order_by_priority_and_map_names_to_ids() {
         let profiles = ordered_profiles(&[
             QueueProfile {

@@ -42,6 +42,7 @@ component WeekdayPill inherits Rectangle {
         focus-gained(reason) => { root.focus-visible = reason == FocusReason.tab-navigation; }
         focus-lost(reason) => { root.focus-visible = false; }
         key-pressed(event) => {
+            if !root.enabled { return reject; }
             if event.text == " " || event.text == Key.Return { root.toggled(); return accept; }
             return reject;
         }

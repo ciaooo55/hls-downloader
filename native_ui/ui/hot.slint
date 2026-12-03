@@ -82,6 +82,7 @@ component ConfirmIconButton inherits Rectangle {
         focus-gained(reason) => { root.focus-visible = reason == FocusReason.tab-navigation; }
         focus-lost(reason) => { root.focus-visible = false; }
         key-pressed(event) => {
+            if !root.enabled { return reject; }
             if event.text == Key.Return || event.text == " " { root.clicked(); return accept; }
             return reject;
         }
@@ -142,6 +143,7 @@ component HudChipButton inherits Rectangle {
         focus-gained(reason) => { root.focus-visible = reason == FocusReason.tab-navigation; }
         focus-lost(reason) => { root.focus-visible = false; }
         key-pressed(event) => {
+            if !root.enabled { return reject; }
             if event.text == Key.Return || event.text == " " { root.clicked(); return accept; }
             return reject;
         }
