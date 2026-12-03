@@ -8,7 +8,7 @@
 | 下载与恢复 | `download_worker.rs`、`http_engine.rs`、`media/` | HTTP、HLS、DASH、FTP/FTPS、SFTP、BT；暂停/续传、重试、计划、校验和、请求刷新 |
 | 下载缓存 | `download_worker.rs` 的完成和任务删除路径 | 成品发布和字幕处理后按保留临时文件设置清理；失败/暂停保留续传数据；删除任务按操作处理缓存和成品 |
 | 主工作台 | `native_ui/src/workbench.rs`、`native_ui/ui/workbench.slint` | 新建、批量、抓取、队列、搜索筛选、详情、选择操作和错误反馈；设置通过 Core 持久化 |
-| 内置播放器 | `native_ui/src/media_controller.rs`、`native_ui/ui/media.slint`；Core player 会话与媒体服务 | 主窗口内浮层、时间轴、缓冲、音量、倍速、音轨/字幕、全屏/画中画；下载中播放，完成后原会话切换成品 |
+| 内置播放器 | `native_ui/src/media_controller.rs`、`native_ui/ui/media.slint`；Core player 会话与媒体服务 | 独立、可缩放的播放窗口，关闭只停播、下载继续；时间轴、缓冲、音量、倍速、音轨/字幕、全屏；下载中播放，完成后原会话切换成品 |
 | 浏览器插件 | `extension/entrypoints`、`extension/lib` | 媒体发现、清晰度选择、下载接管、复制、字幕会话控制及推送；字幕服务和密钥在主程序设置，实际传输交给 Core |
 | Native Messaging | `native_host.rs`、`native_host_registration.rs` | 浏览器与 Core 之间的有界消息及精确 Host 注册 |
 | 确认/进度/完成窗口 | `native_ui/src/hot_main.rs` | 独立提示窗口，通过同一 Core 获取任务和发送操作 |

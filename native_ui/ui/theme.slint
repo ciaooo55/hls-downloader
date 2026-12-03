@@ -640,12 +640,20 @@ export component HotComboBox {
     horizontal-stretch: 1;
     vertical-stretch: 0;
     forward-focus: cb;
-    cb := ComboBox {
-        x: 0px; y: 0px; width: root.width; height: root.height;
-        model: root.model;
-        enabled: root.enabled;
-        accessible-label: root.a11y-label;
-        selected(value) => { root.selected(value); }
+    FocusScope {
+        width: root.width; height: root.height;
+        focus-on-tab-navigation: false;
+        focus-on-click: false;
+        forward-focus: cb;
+        // Slint 1.17 opens the popup on Enter but lets the key bubble.
+        key-pressed(event) => { if event.text == Key.Return { return accept; } return reject; }
+        cb := ComboBox {
+            x: 0px; y: 0px; width: root.width; height: root.height;
+            model: root.model;
+            enabled: root.enabled;
+            accessible-label: root.a11y-label;
+            selected(value) => { root.selected(value); }
+        }
     }
     if !root.enabled: Rectangle {
         x: 0px; y: 0px; width: root.width; height: root.height;

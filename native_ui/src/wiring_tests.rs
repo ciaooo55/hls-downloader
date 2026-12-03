@@ -811,7 +811,7 @@ fn search_focus_blocks_task_shortcuts_and_escape_exits_search() {
 fn task_editor_advanced_panel_can_collapse_even_with_values() {
     use crate::TaskEditorWindow;
     use slint::{
-        platform::{Key, WindowEvent},
+        platform::{Key, PointerEventButton, WindowEvent},
         ComponentHandle,
     };
 
@@ -850,13 +850,23 @@ fn task_editor_advanced_panel_can_collapse_even_with_values() {
             .window()
             .dispatch_event(WindowEvent::KeyReleased { text });
     };
-    for _ in 0..16 {
-        press(Key::Tab.into());
-        press(" ".into());
-        if editor.get_advanced_expanded() {
-            break;
-        }
+    // Focus the audio field immediately before the disclosure, without activating
+    // unrelated buttons or inserting spaces while searching for a tab stop.
+    let position = slint::LogicalPosition::new(250., 237.);
+    for event in [
+        WindowEvent::PointerPressed {
+            position,
+            button: PointerEventButton::Left,
+        },
+        WindowEvent::PointerReleased {
+            position,
+            button: PointerEventButton::Left,
+        },
+    ] {
+        editor.window().dispatch_event(event);
     }
+    press(Key::Tab.into());
+    press(" ".into());
     assert!(
         editor.get_advanced_expanded(),
         "Tab and Space must open advanced options"
@@ -877,10 +887,17 @@ fn task_editor_advanced_panel_can_collapse_even_with_values() {
         "Tab must enter the expanded fields"
     );
     // Collapsing while a field owns focus must block hidden edits immediately,
-    // including the interval before the collapse animation finishes.
+    // using the default animation duration, before processing another frame.
+    editor.global::<crate::Tokens>().set_reduce_motion(false);
     editor.set_advanced_expanded(false);
     press(Key::DownArrow.into());
     assert_eq!(editor.get_method().as_str(), "POST");
+    press(Key::Tab.into());
+    press(" ".into());
+    assert!(
+        editor.get_start_paused(),
+        "collapsed fields must be skipped by Tab"
+    );
     editor.hide().unwrap();
 }
 
@@ -941,6 +958,79 @@ mod form_interaction {
     fn press(window: &slint::Window, text: slint::SharedString) {
         window.dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
         window.dispatch_event(WindowEvent::KeyReleased { text });
+    }
+
+    #[test]
+    fn confirm_queue_enter_does_not_submit_download() {
+        use std::{cell::RefCell, rc::Rc};
+        crate::offscreen::OffscreenPlatform::init_test();
+        let window = crate::ConfirmWindow::new().unwrap();
+        window.global::<crate::Tokens>().set_reduce_motion(true);
+        window.set_filename("test.mp4".into());
+        window.set_queue_names(slint::ModelRc::new(slint::VecModel::from(vec![
+            "默认队列".into(),
+            "视频队列".into(),
+        ])));
+        let commands = Rc::new(RefCell::new(Vec::new()));
+        window.on_command({
+            let commands = commands.clone();
+            move |command| commands.borrow_mut().push(command.to_string())
+        });
+        window.show().unwrap();
+        prepare(window.window(), 620., 680.);
+        for _ in 0..24 {
+            press(window.window(), Key::Tab.into());
+            press(window.window(), Key::DownArrow.into());
+            if window.get_queue_index() == 1 {
+                break;
+            }
+        }
+        assert_eq!(
+            window.get_queue_index(),
+            1,
+            "Tab must reach the queue chooser"
+        );
+        press(window.window(), Key::Return.into());
+        assert!(
+            commands.borrow().is_empty(),
+            "opening choices must not submit the offer: {:?}",
+            commands.borrow()
+        );
+        press(window.window(), Key::Escape.into());
+        assert!(
+            commands.borrow().is_empty(),
+            "closing choices must not reject the offer"
+        );
+        window.hide().unwrap();
+    }
+
+    #[test]
+    fn settings_save_disables_secondary_entries() {
+        use std::{cell::RefCell, rc::Rc};
+        crate::offscreen::OffscreenPlatform::init_test();
+        for group in ["网络", "字幕翻译", "安全", "浏览器"] {
+            let window = crate::SettingsWindow::new().unwrap();
+            window.global::<crate::Tokens>().set_reduce_motion(true);
+            window.set_selected_group(group.into());
+            window.set_busy(true);
+            let actions = Rc::new(RefCell::new(Vec::new()));
+            window.on_action({
+                let actions = actions.clone();
+                move |action| actions.borrow_mut().push(action.to_string())
+            });
+            window.show().unwrap();
+            prepare(window.window(), 880., 700.);
+            for _ in 0..16 {
+                press(window.window(), Key::Tab.into());
+                press(window.window(), " ".into());
+            }
+            assert!(
+                actions.borrow().iter().all(|action| action == "close"),
+                "{group} entries must be disabled while saving: {:?}",
+                actions.borrow()
+            );
+            window.hide().unwrap();
+        }
     }
 
     #[test]

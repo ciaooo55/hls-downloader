@@ -1017,11 +1017,23 @@ impl Workbench {
     }
 
     fn sync_editor_queues(&self, editor: &TaskEditorWindow, preferred_queue_id: Option<&str>) {
-        let profiles = self.queue_profiles();
-        let names = crate::queue_editor::queue_option_names(&profiles);
         let current = preferred_queue_id
             .map(str::to_owned)
             .unwrap_or_else(|| editor.get_queue_id().to_string());
+        let loaded = self.settings_response.borrow().is_some();
+        editor.set_queues_loaded(loaded);
+        if !loaded {
+            editor.set_queue_names(ModelRc::new(VecModel::from(vec![
+                "正在读取下载队列…".into()
+            ])));
+            editor.set_queue_index(0);
+            if !current.is_empty() {
+                editor.set_queue_id(current.into());
+            }
+            return;
+        }
+        let profiles = self.queue_profiles();
+        let names = crate::queue_editor::queue_option_names(&profiles);
         let index = crate::queue_editor::queue_index_for_id(&profiles, &current);
         let resolved_id = crate::queue_editor::queue_id_at(&profiles, index);
         *self.editor_queues.borrow_mut() = profiles;
@@ -3010,6 +3022,24 @@ impl Workbench {
 
     fn open_settings(self: &Rc<Self>, response: &CorePipeResponse) {
         self.settings_open_id.set(None);
+        if self.settings_save_id.get().is_some() {
+            let pending = self
+                .settings
+                .borrow()
+                .as_ref()
+                .map(|editor| editor.window.clone_strong());
+            if let Some(window) = pending {
+                window.set_busy(true);
+                let _ = window.show();
+                native_window::prepare_dialog(
+                    &window,
+                    true,
+                    true,
+                    native_window::hwnd(self.window.window()),
+                );
+                return;
+            }
+        }
         if let Some(previous) = self.settings.borrow().as_ref() {
             let _ = previous.window.hide();
         }
@@ -3051,6 +3081,14 @@ impl Workbench {
             let Some(this) = weak.upgrade() else {
                 return;
             };
+            if this
+                .settings
+                .borrow()
+                .as_ref()
+                .is_some_and(|editor| editor.window.get_busy())
+            {
+                return;
+            }
             if action.as_str() == "folder" {
                 let owner = {
                     let settings = this.settings.borrow();
@@ -3105,15 +3143,17 @@ impl Workbench {
             let Some(editor) = settings.as_mut() else {
                 return;
             };
+            if (editor.window.get_busy() || this.settings_save_id.get().is_some())
+                && action != "close"
+            {
+                return;
+            }
             match action.as_str() {
                 "close" => {
                     editor.discard_unsaved_secrets();
                     let _ = editor.window.hide();
                 }
                 "save" => {
-                    if editor.window.get_busy() {
-                        return;
-                    }
                     if this
                         .service_settings
                         .borrow()
@@ -3214,6 +3254,10 @@ impl Workbench {
     }
 
     fn open_service_settings(self: &Rc<Self>, mode: &str, host: &str) {
+        if self.settings_save_id.get().is_some() {
+            self.show_notice("warning", "请等待设置保存完成");
+            return;
+        }
         let request_owner = Rc::downgrade(self);
         let id_owner = Rc::downgrade(self);
         match crate::service_settings::ServiceSettings::new(
@@ -4525,6 +4569,232 @@ mod file_selection_tests {
         assert!(!connections.contains('\n'));
         assert!(connections.contains("4 个活动连接"));
         workbench.window.hide().unwrap();
+    }
+
+    #[test]
+    fn offer_keeps_custom_queue_until_settings_arrive() {
+        crate::offscreen::OffscreenPlatform::init_test();
+        let workbench = Workbench::new(Vec::new(), 1, false, true, true).unwrap();
+        let (tx, _rx) = mpsc::sync_channel(16);
+        *workbench.commands.borrow_mut() = tx;
+        let offer = hls_client::ResourceOffer {
+            url: "https://example.test/video.mp4".into(),
+            resource_kind: ResourceKind::File,
+            ..Default::default()
+        };
+        workbench.open_editor_from_offer(&offer, "video.mp4", "D:/Media", "vip");
+        let editor = workbench.editor.borrow().as_ref().unwrap().clone_strong();
+        assert_eq!(
+            editor.get_queue_id().as_str(),
+            "vip",
+            "loading queues must preserve the transferred selection"
+        );
+        let settings = serde_json::from_value(serde_json::json!({
+            "type": "settings", "request_id": 99,
+            "takeover_enabled": true, "takeover_minimum_bytes": 0,
+            "legal_accepted": true, "speed_limit_kib": 0, "download_dir": "D:/Media",
+            "queue_profiles": [
+                {"id": "default", "name": "默认队列", "priority": 0},
+                {"id": "vip", "name": "视频队列", "priority": -10}
+            ]
+        }))
+        .unwrap();
+        workbench.response(settings);
+        assert_eq!(editor.get_queue_id().as_str(), "vip");
+        assert_eq!(editor.get_queue_index(), 0);
+        assert!(editor.get_advanced_expanded());
+        assert_eq!(editor_spec(&editor, &[], None).unwrap().queue_id, "vip");
+    }
+
+    #[test]
+    fn settings_actions_cannot_open_services_during_save() {
+        crate::offscreen::OffscreenPlatform::init_test();
+        let workbench = Workbench::new(Vec::new(), 1, false, true, true).unwrap();
+        let (tx, rx) = mpsc::sync_channel(16);
+        *workbench.commands.borrow_mut() = tx;
+        let settings = serde_json::from_value(serde_json::json!({
+            "type": "settings", "request_id": 1,
+            "takeover_enabled": true, "takeover_minimum_bytes": 0,
+            "legal_accepted": true, "speed_limit_kib": 0, "download_dir": "D:/Media"
+        }))
+        .unwrap();
+        workbench.open_settings(&settings);
+        let window = workbench
+            .settings
+            .borrow()
+            .as_ref()
+            .unwrap()
+            .window
+            .clone_strong();
+        window.set_busy(true);
+        for action in ["subtitle", "default_cookie", "update", "extension"] {
+            window.invoke_action(action.into());
+        }
+        assert!(workbench.service_settings.borrow().is_none());
+        assert!(
+            rx.try_recv().is_err(),
+            "saving must not enqueue another service request"
+        );
+        workbench.settings_save_id.set(Some(77));
+        window.hide().unwrap();
+        workbench.open_settings(&settings);
+        assert!(window.window().is_visible());
+        assert!(window.get_busy());
+        workbench.open_service_settings("credentials", "");
+        assert!(workbench.service_settings.borrow().is_none());
+        workbench.settings_save_id.set(None);
+        window.set_busy(false);
+        window.invoke_action("default_cookie".into());
+        assert!(workbench.service_settings.borrow().is_some());
+    }
+
+    #[test]
+    fn sort_header_accepts_keyboard_activation() {
+        use slint::platform::{Key, PointerEventButton, WindowEvent};
+        crate::offscreen::OffscreenPlatform::init_test();
+        let workbench = Workbench::new(
+            vec![TaskSnapshot {
+                task_id: "item".into(),
+                filename: "file.bin".into(),
+                status: "paused".into(),
+                ..Default::default()
+            }],
+            1,
+            false,
+            true,
+            true,
+        )
+        .unwrap();
+        let (tx, _rx) = mpsc::sync_channel(8);
+        *workbench.commands.borrow_mut() = tx;
+        let window = &workbench.window;
+        let actions = Rc::new(RefCell::new(Vec::new()));
+        window.on_action({
+            let actions = actions.clone();
+            move |action| actions.borrow_mut().push(action.to_string())
+        });
+        window.show().unwrap();
+        window
+            .window()
+            .dispatch_event(WindowEvent::WindowActiveChanged(true));
+        window.window().dispatch_event(WindowEvent::Resized {
+            size: slint::LogicalSize::new(1280., 700.),
+        });
+        slint::platform::update_timers_and_animations();
+        let position = slint::LogicalPosition::new(
+            window.get_sidebar_width() + window.get_content_inset() + 120.,
+            94.,
+        );
+        for event in [
+            WindowEvent::PointerPressed {
+                position,
+                button: PointerEventButton::Left,
+            },
+            WindowEvent::PointerReleased {
+                position,
+                button: PointerEventButton::Left,
+            },
+        ] {
+            window.window().dispatch_event(event);
+        }
+        assert_eq!(window.get_sort_column().as_str(), "name");
+        assert!(!window.get_sort_descending());
+        window.window().dispatch_event(WindowEvent::KeyPressed {
+            text: Key::Return.into(),
+        });
+        assert!(window.get_sort_descending());
+        assert!(
+            actions.borrow().is_empty(),
+            "header Enter must not open task details"
+        );
+        window.hide().unwrap();
+    }
+
+    #[test]
+    fn inspector_overlay_consumes_pointer_input() {
+        use slint::platform::{PointerEventButton, WindowEvent};
+        crate::offscreen::OffscreenPlatform::init_test();
+        let tasks = (0..6)
+            .map(|index| TaskSnapshot {
+                task_id: format!("task-{index}"),
+                filename: format!("file-{index}.bin"),
+                status: "paused".into(),
+                ..Default::default()
+            })
+            .collect();
+        let workbench = Workbench::new(tasks, 1, false, true, true).unwrap();
+        let window = &workbench.window;
+        window.show().unwrap();
+        window.window().dispatch_event(WindowEvent::Resized {
+            size: slint::LogicalSize::new(800., 600.),
+        });
+        window.invoke_select_row("task-0".into(), false, false);
+        window.set_inspector_open(true);
+        slint::platform::update_timers_and_animations();
+        let position = slint::LogicalPosition::new(600., 220.);
+        for event in [
+            WindowEvent::PointerPressed {
+                position,
+                button: PointerEventButton::Left,
+            },
+            WindowEvent::PointerReleased {
+                position,
+                button: PointerEventButton::Left,
+            },
+        ] {
+            window.window().dispatch_event(event);
+        }
+        assert!(workbench.state.borrow().selected.contains("task-0"));
+        assert_eq!(window.get_selected_count(), 1);
+        assert!(!window.get_box_selecting());
+        window.hide().unwrap();
+    }
+
+    #[test]
+    fn menu_escape_preserves_selection_and_blocks_list_shortcuts() {
+        use slint::platform::{Key, WindowEvent};
+        crate::offscreen::OffscreenPlatform::init_test();
+        let workbench = Workbench::new(
+            vec![TaskSnapshot {
+                task_id: "selected".into(),
+                filename: "file.bin".into(),
+                status: "paused".into(),
+                ..Default::default()
+            }],
+            1,
+            false,
+            true,
+            true,
+        )
+        .unwrap();
+        let window = &workbench.window;
+        window.show().unwrap();
+        window.invoke_select_row("selected".into(), false, false);
+        let fired = Rc::new(RefCell::new(Vec::new()));
+        window.on_action({
+            let fired = fired.clone();
+            move |action| fired.borrow_mut().push(action.to_string())
+        });
+        for tools in [false, true] {
+            window.set_context_open(!tools);
+            window.set_tools_open(tools);
+            for text in [Key::Delete.into(), Key::DownArrow.into(), " ".into()] {
+                window
+                    .window()
+                    .dispatch_event(WindowEvent::KeyPressed { text });
+            }
+            assert!(fired.borrow().is_empty());
+            window.window().dispatch_event(WindowEvent::KeyPressed {
+                text: Key::Escape.into(),
+            });
+            assert!(!window.get_context_open() && !window.get_tools_open());
+            assert_eq!(
+                window.get_selected_count(),
+                1,
+                "Escape dismisses the menu before clearing selection"
+            );
+        }
+        window.hide().unwrap();
     }
 
     #[test]

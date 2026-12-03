@@ -29,7 +29,7 @@ Windows 正常 IPC 使用带 owner/SYSTEM DACL 的 `\\.\pipe\HLSDownloader.v7` �
 
 浏览器请求保留顶层页面及资源身份。Cookie、Authorization 和自定义 replay header 按 origin 隔离；跨域请求不继承上一 origin 的凭据。UI 不持有浏览器凭据。
 
-默认播放在主界面浮层内，播放控制也在该浮层。Core 启动 `--player-process` 子进程加载 libmpv，并以有界 JSON 通道控制；播放器崩溃不能终止下载。画中画使用独立宿主并复用会话，不另起一套下载或解码依赖。投屏/TVBox 控制与本地播放入口分开。
+本地播放在独立、可缩放的播放器窗口中打开，关闭窗口只停止播放，下载继续。Core 启动 `--player-process` 子进程加载 libmpv，并以有界 JSON 通道控制；播放器崩溃不能终止下载。投屏/TVBox 控制与本地播放入口分开。
 
 ## 下载与字幕
 

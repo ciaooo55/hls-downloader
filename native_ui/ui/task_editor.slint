@@ -28,6 +28,7 @@ export component TaskEditorWindow inherits Window {
     in-out property <string> stop-at;
     in-out property <string> queue-id: "default";
     in property <[string]> queue-names: ["默认队列"];
+    in property <bool> queues-loaded: true;
     in-out property <int> queue-index: 0;
     in-out property <[string]> variants;
     in-out property <int> variant-index: 0;
@@ -221,7 +222,7 @@ export component TaskEditorWindow inherits Window {
                                     HorizontalLayout {
                                         spacing: Tokens.control-gap;
                                         FieldLabel { label: "下载队列"; width: 80px; }
-                                        HotComboBox { enabled: !root.busy && root.show-advanced;
+                                        HotComboBox { enabled: !root.busy && root.show-advanced && root.queues-loaded;
                                             height: Tokens.control-height;
                                             model: root.queue-names;
                                             a11y-label: "下载队列";

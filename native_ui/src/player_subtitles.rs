@@ -268,6 +268,15 @@ impl PlayerSubtitles {
         input.pause.pending = Some(request_id);
     }
 
+    pub fn clear_pending_control(&self) {
+        // Losing a reply does not end the session or release an automatic pause.
+        self.input
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .pause
+            .pending = None;
+    }
+
     pub fn playback_response(&self, request_id: u64, success: bool) -> bool {
         let mut input = self.input.lock().unwrap_or_else(|e| e.into_inner());
         if input.pause.pending != Some(request_id) {
@@ -717,6 +726,19 @@ mod tests {
             ..Default::default()
         });
         assert!(!subtitles.playback_response(11, true));
+        assert_eq!(subtitles.playback_action(0.0), None);
+    }
+
+    #[test]
+    fn interrupted_control_preserves_only_an_owned_pause() {
+        let subtitles = synchronized_player();
+        acknowledge_pause(&subtitles);
+        subtitles.output.lock().unwrap().ready_ranges = vec![(0.0, 16.0)];
+        subtitles.playback_command_sent(11, true);
+        subtitles.clear_pending_control();
+        assert_eq!(subtitles.playback_action(0.0), Some(false));
+        subtitles.user_control("pause");
+        subtitles.clear_pending_control();
         assert_eq!(subtitles.playback_action(0.0), None);
     }
 

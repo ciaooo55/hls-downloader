@@ -75,6 +75,7 @@ component ConfirmIconButton inherits Rectangle {
     animate background { duration: Tokens.motion-fast; easing: ease-out; }
     accessible-role: button;
     accessible-label: root.label;
+    accessible-enabled: root.enabled;
     accessible-action-default => { if root.enabled { root.clicked(); } }
     WorkbenchIcon { name: root.icon; ink: root.active ? Tokens.accent : touch.has-hover && root.enabled ? Tokens.ink : Tokens.muted; x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2 + (touch.pressed && root.enabled ? 1px : 0px); }
     focus := FocusScope {

@@ -172,7 +172,7 @@ export component MediaSurface inherits Rectangle {
                 background: Tokens.cinema-bar;
                 VerticalLayout {
                     padding-left: 14px; padding-right: 14px; padding-top: 4px; padding-bottom: 8px; spacing: root.track-options ? 0px : 4px;
-                    timeline := MediaSeek { visible: !root.track-options; height: root.track-options ? 0px : 22px; maximum: max(1, root.state.duration); value: root.state.position; enabled: root.state.duration > 0; seek(value) => { root.seek(value); } preview(value) => { root.preview(value); } }
+                    timeline := MediaSeek { visible: !root.track-options; height: root.track-options ? 0px : 22px; maximum: max(1, root.state.duration); value: root.state.position; enabled: !root.track-options && root.state.duration > 0; seek(value) => { root.seek(value); } preview(value) => { root.preview(value); } }
                     if !root.track-options: HorizontalLayout {
                         spacing: 6px;
                         MediaButton { label: root.state.paused ? "播放 · 空格" : "暂停 · 空格"; icon: root.state.paused ? "play" : "pause"; primary: true; clicked => { root.action(root.state.paused ? "resume" : "pause"); } }
@@ -181,8 +181,8 @@ export component MediaSurface inherits Rectangle {
                         Text { text: root.state.time; color: #d4dfee; font-size: 11px; min-width: 0px; overflow: elide; vertical-alignment: center; horizontal-stretch: 1; }
                         MediaButton { label: root.state.muted ? "取消静音 · M" : "静音 · M"; icon: root.state.muted ? "muted" : "volume"; clicked => { root.action("mute"); } }
                         MediaSeek { label: "音量"; step: 5; maximum: 100; value: root.state.volume; width: 72px; horizontal-stretch: 0; seek(value) => { root.volume(value); } }
-                        MediaButton { label: "音轨、字幕与播放速度"; text: "" + root.state.speed + "×"; active: root.track-options; clicked => { root.track-kind = "speed"; root.track-options = !root.track-options; } }
-                        MediaButton { label: "音轨、字幕与播放速度"; icon: "settings"; active: root.track-options; clicked => { root.track-options = !root.track-options; } }
+                        MediaButton { label: "选择播放速度"; text: "" + root.state.speed + "×"; clicked => { keys.focus(); root.track-kind = "speed"; root.track-options = true; } }
+                        MediaButton { label: "音轨、字幕与播放速度"; icon: "settings"; clicked => { keys.focus(); root.track-options = true; } }
                         MediaButton { label: "查看当前帧"; icon: "media"; clicked => { root.action("preview"); } }
                     }
                     if root.track-options: VerticalLayout {

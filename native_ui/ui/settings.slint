@@ -113,10 +113,10 @@ export component SettingsWindow inherits Window {
                     if root.selected-group == "字幕翻译": Text { text: "翻译服务、API Key、语言与字幕显示在单独的窗口中配置，保存后立即对播放器生效。"; color: Tokens.muted; font-size: 12px; wrap: word-wrap; }
                     if root.selected-group == "网络" || root.selected-group == "字幕翻译" || root.selected-group == "安全" || root.selected-group == "浏览器": HorizontalLayout {
                         alignment: start;
-                        if root.selected-group == "网络": HotButton { label: "管理默认 Cookie"; icon: "security"; clicked => { root.action("default_cookie"); } }
-                        if root.selected-group == "字幕翻译": HotButton { label: "读取字幕服务配置"; icon: "subtitle"; clicked => { root.action("subtitle"); } }
-                        if root.selected-group == "安全": HotButton { label: "检查更新"; icon: "refresh"; clicked => { root.action("update"); } }
-                        if root.selected-group == "浏览器": HotButton { label: "浏览器扩展管理"; icon: "extension"; clicked => { root.action("extension"); } }
+                        if root.selected-group == "网络": HotButton { enabled: !root.busy; label: "管理默认 Cookie"; icon: "security"; clicked => { root.action("default_cookie"); } }
+                        if root.selected-group == "字幕翻译": HotButton { enabled: !root.busy; label: "读取字幕服务配置"; icon: "subtitle"; clicked => { root.action("subtitle"); } }
+                        if root.selected-group == "安全": HotButton { enabled: !root.busy; label: "检查更新"; icon: "refresh"; clicked => { root.action("update"); } }
+                        if root.selected-group == "浏览器": HotButton { enabled: !root.busy; label: "浏览器扩展管理"; icon: "extension"; clicked => { root.action("extension"); } }
                     }
                 }
             }
@@ -125,7 +125,7 @@ export component SettingsWindow inherits Window {
         }
         DialogFooter {
             status: root.status; tone: root.status-tone;
-            HotButton { label: "取消"; clicked => { root.action("close"); } }
+            HotButton { label: root.busy ? "关闭" : "取消"; clicked => { root.action("close"); } }
             HotButton { label: "保存设置"; busy-label: "保存中…"; busy: root.busy; icon: "save"; primary: true; clicked => { root.action("save"); } }
         }
     }
