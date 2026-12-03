@@ -711,11 +711,9 @@ impl MediaController {
     }
 
     pub fn resynchronize(&self) {
-        // Core restart resets event numbering. The new snapshot establishes a
-        // fresh stream; playback state is queried independently of task rows.
+        // Event-stream recovery need not mean a new playback session. Keep the
+        // close intent and its stop request until Core resolves that session.
         self.sequence.set(0);
-        self.closing.set(false);
-        self.pending_stop.set(None);
         // Keep the visible player stable until Core reports its current state.
         self.controls_supported.set(false);
         self.supported.set(false);
@@ -725,7 +723,10 @@ impl MediaController {
         self.pending_status.set(None);
         self.pending_thumbnail.set(None);
         self.pending_subtitle_reset.set(None);
-        self.pending_controls.borrow_mut().clear();
+        let pending_stop = self.pending_stop.get();
+        self.pending_controls
+            .borrow_mut()
+            .retain(|id| Some(*id) == pending_stop);
         self.seek.set(None);
         self.volume.set(None);
         self.set_thumbnail(slint::Image::default());
@@ -1091,6 +1092,10 @@ mod tests {
                 | CorePipeRequest::PlayerControl { .. }
         )));
         // An in-flight status event cannot reopen a window the user just closed.
+        let pending_stop = controller.pending_stop.get();
+        controller.resynchronize();
+        assert!(controller.closing.get());
+        assert_eq!(controller.pending_stop.get(), pending_stop);
         controller.event(&event(42, 2));
         assert!(!controller
             .player
