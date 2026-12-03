@@ -32,7 +32,7 @@ struct PauseControl {
     // Only a pause issued by this UI may be automatically released.
     owned: bool,
     user_paused: bool,
-    pending: Option<u64>,
+    pending: Option<(u64, bool)>,
     failed_revision: Option<u64>,
 }
 
@@ -173,6 +173,9 @@ impl PlayerSubtitles {
                 .clear();
             let _ = self.wake.try_send(());
         }
+        if !playback.paused && !input.pause.pending.is_some_and(|(_, paused)| paused) {
+            input.pause.owned = false;
+        }
         input.playback = playback;
     }
 
@@ -264,8 +267,10 @@ impl PlayerSubtitles {
 
     pub fn playback_command_sent(&self, request_id: u64, paused: bool) {
         let mut input = self.input.lock().unwrap_or_else(|e| e.into_inner());
-        input.pause.owned = paused;
-        input.pause.pending = Some(request_id);
+        if paused {
+            input.pause.owned = true;
+        }
+        input.pause.pending = Some((request_id, paused));
     }
 
     pub fn clear_pending_control(&self) {
@@ -279,12 +284,17 @@ impl PlayerSubtitles {
 
     pub fn playback_response(&self, request_id: u64, success: bool) -> bool {
         let mut input = self.input.lock().unwrap_or_else(|e| e.into_inner());
-        if input.pause.pending != Some(request_id) {
+        let Some((pending_id, paused)) = input.pause.pending else {
+            return false;
+        };
+        if pending_id != request_id {
             return false;
         }
         input.pause.pending = None;
-        if !success {
+        if !success || !paused {
             input.pause.owned = false;
+        }
+        if !success {
             input.pause.failed_revision = Some(input.revision);
         }
         true
@@ -734,9 +744,13 @@ mod tests {
         let subtitles = synchronized_player();
         acknowledge_pause(&subtitles);
         subtitles.output.lock().unwrap().ready_ranges = vec![(0.0, 16.0)];
-        subtitles.playback_command_sent(11, true);
+        subtitles.playback_command_sent(11, false);
         subtitles.clear_pending_control();
         assert_eq!(subtitles.playback_action(0.0), Some(false));
+        subtitles.playback_command_sent(12, false);
+        assert!(subtitles.playback_response(12, true));
+        assert_eq!(subtitles.playback_action(0.0), None);
+        subtitles.playback_command_sent(13, true);
         subtitles.user_control("pause");
         subtitles.clear_pending_control();
         assert_eq!(subtitles.playback_action(0.0), None);

@@ -431,7 +431,7 @@ export component WorkbenchWindow inherits Window {
                     root.tools-open = false;
                     keyboard.focus();
                 }
-                if event.text == Key.Tab { return reject; }
+                if event.text == Key.Tab || event.text == Key.Backtab { return reject; }
                 return accept;
             }
             if (event.text == Key.Escape && search.has-focus) {
@@ -752,7 +752,7 @@ export component WorkbenchWindow inherits Window {
                                 }
                             }
 
-                            if root.viewport-width >= 720px: Rectangle { width: 1px; height: 20px; y: (parent.height - self.height) / 2; background: Tokens.hairline; }
+                            if root.viewport-width >= 720px && (root.viewport-width >= 1024px || root.selected-count == 0): Rectangle { width: 1px; height: 20px; y: (parent.height - self.height) / 2; background: Tokens.hairline; }
 
                             // 核心动作与队列控制条（自适应切换图标/完整文字，绝不横向截断半个字符）
                             HorizontalLayout {

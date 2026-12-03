@@ -786,6 +786,11 @@ impl Workbench {
     pub fn replace(&self, tasks: Vec<TaskSnapshot>, sequence: u64) {
         self.state.borrow_mut().replace(tasks, sequence);
         self.render();
+        if self.settings_response.borrow().is_none() {
+            self.request(CorePipeRequest::LoadSettings {
+                request_id: self.id(),
+            });
+        }
         if let Some(media) = self.media.borrow().as_ref() {
             media.resynchronize();
         }
@@ -2336,6 +2341,11 @@ impl Workbench {
     }
 
     fn open_editor_with_prefill(self: &Rc<Self>, action: &str, allow_passive_clipboard: bool) {
+        if self.settings_response.borrow().is_none() {
+            self.request(CorePipeRequest::LoadSettings {
+                request_id: self.id(),
+            });
+        }
         self.reject_pending_editor_handoff();
         if let Some(previous) = self.editor.borrow().as_ref() {
             let _ = previous.hide();
@@ -4572,6 +4582,73 @@ mod file_selection_tests {
     }
 
     #[test]
+    fn editor_queue_loading_retries_after_failure_and_reconnect() {
+        crate::offscreen::OffscreenPlatform::init_test();
+        let workbench = Workbench::new(Vec::new(), 1, false, true, true).unwrap();
+        let (tx, rx) = mpsc::sync_channel(16);
+        *workbench.commands.borrow_mut() = tx;
+        for _ in 0..2 {
+            workbench.open_editor("new");
+            let id = match rx.recv().unwrap() {
+                WorkbenchJob::Request(request) => match *request {
+                    CorePipeRequest::LoadSettings { request_id } => request_id,
+                    _ => panic!("opening an editor must retry missing settings"),
+                },
+                _ => panic!("expected a settings request"),
+            };
+            let editor = workbench.editor.borrow().as_ref().unwrap().clone_strong();
+            assert!(!editor.get_queues_loaded());
+            workbench.response(CorePipeResponse::Error {
+                request_id: Some(id),
+                code: "ui_connection".into(),
+                message: "retry later".into(),
+            });
+        }
+        workbench.replace(Vec::new(), 2);
+        let mut id = None;
+        for job in std::iter::from_fn(|| rx.try_recv().ok()) {
+            match job {
+                WorkbenchJob::Request(request) => match *request {
+                    CorePipeRequest::LoadSettings { request_id } => {
+                        assert!(id.replace(request_id).is_none(), "single settings retry");
+                    }
+                    CorePipeRequest::Capabilities { .. } => {}
+                    CorePipeRequest::Command {
+                        command: CoreCommand::PlayerControl { ref action },
+                        ..
+                    } if action == "status" => {}
+                    other => panic!("unexpected reconnect request: {other:?}"),
+                },
+                _ => panic!("unexpected reconnect job"),
+            }
+        }
+        let id = id.expect("reconnect must retry missing settings");
+        let settings = serde_json::from_value(serde_json::json!({
+            "type": "settings", "request_id": id,
+            "takeover_enabled": true, "takeover_minimum_bytes": 0,
+            "legal_accepted": true, "speed_limit_kib": 0, "download_dir": "D:/Media",
+            "queue_profiles": [{"id": "default", "name": "默认队列", "priority": 0}]
+        }))
+        .unwrap();
+        workbench.response(settings);
+        let editor = workbench.editor.borrow().as_ref().unwrap().clone_strong();
+        assert!(editor.get_queues_loaded());
+        assert_eq!(
+            editor.get_queue_names().row_data(0).unwrap().as_str(),
+            "默认队列"
+        );
+        workbench.open_editor("new");
+        assert!(
+            rx.try_recv().is_err(),
+            "loaded queue settings must be reused"
+        );
+        if let Some(editor) = workbench.editor.borrow().as_ref() {
+            let _ = editor.hide();
+        }
+        workbench.window.hide().unwrap();
+    }
+
+    #[test]
     fn offer_keeps_custom_queue_until_settings_arrive() {
         crate::offscreen::OffscreenPlatform::init_test();
         let workbench = Workbench::new(Vec::new(), 1, false, true, true).unwrap();
@@ -4775,6 +4852,11 @@ mod file_selection_tests {
             let fired = fired.clone();
             move |action| fired.borrow_mut().push(action.to_string())
         });
+        let keys = Rc::new(RefCell::new(Vec::new()));
+        window.on_key_command({
+            let keys = keys.clone();
+            move |key, _, _| keys.borrow_mut().push(key.to_string())
+        });
         for tools in [false, true] {
             window.set_context_open(!tools);
             window.set_tools_open(tools);
@@ -4784,6 +4866,7 @@ mod file_selection_tests {
                     .dispatch_event(WindowEvent::KeyPressed { text });
             }
             assert!(fired.borrow().is_empty());
+            assert!(keys.borrow().is_empty());
             window.window().dispatch_event(WindowEvent::KeyPressed {
                 text: Key::Escape.into(),
             });
@@ -4793,7 +4876,16 @@ mod file_selection_tests {
                 1,
                 "Escape dismisses the menu before clearing selection"
             );
+            assert!(keys.borrow().is_empty());
         }
+        window.window().dispatch_event(WindowEvent::KeyPressed {
+            text: Key::DownArrow.into(),
+        });
+        assert_eq!(
+            keys.borrow().as_slice(),
+            ["down"],
+            "list shortcuts must resume once the menu is dismissed"
+        );
         window.hide().unwrap();
     }
 
@@ -5936,6 +6028,13 @@ mod file_selection_tests {
         };
 
         workbench.open_editor_from_offer(&offer, "course-42.mp4", "D:/Media", "default");
+        assert!(
+            matches!(
+                cmd_rx.try_recv(),
+                Ok(WorkbenchJob::Request(req)) if matches!(*req, CorePipeRequest::LoadSettings { .. })
+            ),
+            "opening handoff editor before settings arrive must retry LoadSettings"
+        );
         {
             let editor = workbench.editor.borrow();
             let editor = editor.as_ref().unwrap();
@@ -6061,6 +6160,13 @@ mod file_selection_tests {
         abandoned.handoff_id = "handoff-abandoned".into();
         abandoned.audio_url = "https://cdn.example.test/videos/audio.m4s".into();
         workbench.open_editor_from_offer(&abandoned, "dash.mp4", "D:/Media", "default");
+        assert!(
+            matches!(
+                cmd_rx.try_recv(),
+                Ok(WorkbenchJob::Request(req)) if matches!(*req, CorePipeRequest::LoadSettings { .. })
+            ),
+            "opening abandoned handoff editor before settings arrive must retry LoadSettings"
+        );
         {
             let editor = workbench.editor.borrow();
             let editor = editor.as_ref().unwrap();
@@ -6460,6 +6566,10 @@ mod file_selection_tests {
             ..Default::default()
         };
         workbench.open_editor_from_offer(&offer_ok, "lecture-1.mp4", "D:/Media", "default");
+        assert!(matches!(
+            cmd_rx.try_recv(),
+            Ok(WorkbenchJob::Request(req)) if matches!(*req, CorePipeRequest::LoadSettings { .. })
+        ));
         let req_ok = workbench.editor_id.get();
         workbench.editor_action("create");
         let _terms = editor_rx.try_recv().expect("legal_terms_accepted");
@@ -6504,6 +6614,10 @@ mod file_selection_tests {
             ..Default::default()
         };
         workbench.open_editor_from_offer(&offer_fail, "lecture-2.mp4", "D:/Media", "default");
+        assert!(matches!(
+            cmd_rx.try_recv(),
+            Ok(WorkbenchJob::Request(req)) if matches!(*req, CorePipeRequest::LoadSettings { .. })
+        ));
         let req_fail = workbench.editor_id.get();
         workbench.editor_action("create");
         let _terms2 = editor_rx.try_recv().unwrap();
@@ -6551,6 +6665,10 @@ mod file_selection_tests {
             ..Default::default()
         };
         workbench.open_editor_from_offer(&offer_probe, "stream.mp4", "D:/Media", "default");
+        assert!(matches!(
+            cmd_rx.try_recv(),
+            Ok(WorkbenchJob::Request(req)) if matches!(*req, CorePipeRequest::LoadSettings { .. })
+        ));
         workbench.editor_action("probe");
         let _probe = editor_rx.try_recv().expect("ProbeUrl job");
         workbench.editor_action("close");

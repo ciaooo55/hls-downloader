@@ -1099,6 +1099,11 @@ mod tests {
             .subtitles
             .borrow()
             .playback_command_sent(90, true);
+        assert!(controller.subtitles.borrow().playback_response(90, true));
+        controller
+            .subtitles
+            .borrow()
+            .playback_command_sent(91, false);
         controller.resynchronize();
         let capabilities_id = requests
             .borrow()
@@ -1173,6 +1178,10 @@ mod tests {
             .borrow()
             .playback_command_sent(90, true);
         assert!(controller.subtitles.borrow().playback_response(90, true));
+        controller
+            .subtitles
+            .borrow()
+            .playback_command_sent(91, false);
         controller.action("stop");
         let stop_id = controller.pending_stop.get().unwrap();
         controller.event(&session(2));

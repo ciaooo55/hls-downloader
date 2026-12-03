@@ -878,6 +878,7 @@ fn task_editor_advanced_panel_can_collapse_even_with_values() {
     );
     press(Key::Return.into());
     assert!(editor.get_advanced_expanded());
+    std::thread::sleep(std::time::Duration::from_millis(5));
     slint::platform::update_timers_and_animations();
     press(Key::Tab.into());
     press(Key::DownArrow.into());
@@ -1008,11 +1009,15 @@ mod form_interaction {
     fn settings_save_disables_secondary_entries() {
         use std::{cell::RefCell, rc::Rc};
         crate::offscreen::OffscreenPlatform::init_test();
-        for group in ["网络", "字幕翻译", "安全", "浏览器"] {
+        for (group, expected) in [
+            ("网络", "default_cookie"),
+            ("字幕翻译", "subtitle"),
+            ("安全", "update"),
+            ("浏览器", "extension"),
+        ] {
             let window = crate::SettingsWindow::new().unwrap();
             window.global::<crate::Tokens>().set_reduce_motion(true);
             window.set_selected_group(group.into());
-            window.set_busy(true);
             let actions = Rc::new(RefCell::new(Vec::new()));
             window.on_action({
                 let actions = actions.clone();
@@ -1020,6 +1025,24 @@ mod form_interaction {
             });
             window.show().unwrap();
             prepare(window.window(), 880., 700.);
+            for _ in 0..16 {
+                press(window.window(), Key::Tab.into());
+                press(window.window(), " ".into());
+                if actions.borrow().iter().any(|action| action == expected) {
+                    break;
+                }
+            }
+            assert!(
+                actions.borrow().iter().any(|action| action == expected),
+                "{group} must expose its entry before saving"
+            );
+            actions.borrow_mut().clear();
+            window.set_busy(true);
+            press(window.window(), " ".into());
+            assert!(
+                actions.borrow().is_empty(),
+                "focused {group} entry must stop activating during save"
+            );
             for _ in 0..16 {
                 press(window.window(), Key::Tab.into());
                 press(window.window(), " ".into());

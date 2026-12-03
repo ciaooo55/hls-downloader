@@ -23,6 +23,7 @@ import zipfile
 
 from smoke_v7_resource_boundaries import Core, wait
 from validation_workspace import test_tmp
+from native_workbench_accessibility import select_tab, toolbar_button, toolbar_layout
 
 
 def main():
@@ -208,7 +209,7 @@ def main():
             press(main_window, '设置')
             settings = window('设置')
             report['settings_tree'] = tree(settings)
-            control(settings, '下载', 'TabItem').invoke()
+            select_tab(control(settings, '下载', 'TabItem'))
             type_field(settings, '默认并发连接数', '3')
             press(settings, '保存设置')
             wait(lambda: core.call({'type': 'load_settings', 'request_id': 12})['default_concurrency'] == 3)
@@ -289,13 +290,15 @@ def main():
                 key=lambda t: (t['queue_index'], t['task_id']))] == expected)
             report['checks'].append({'name': 'drag_queue_order_via_ui', 'passed': True, 'order': expected})
             export = root/'任务 导出.json'
-            press(main_window, '导出')
+            export_button, _ = toolbar_button(main_window, '导出')
+            export_button.invoke()
             choose_file(export)
             wait(export.is_file)
             assert url in export.read_text(encoding='utf-8-sig')
             links = root/'导入 链接.txt'
             links.write_text(f'http://127.0.0.1:{server.server_port}/imported.bin\n', encoding='utf-8')
-            press(main_window, '导入')
+            import_button, _ = toolbar_button(main_window, '导入')
+            import_button.invoke()
             choose_file(links)
             imported = wait(lambda: next((t for t in core.snapshot()['tasks']
                 if t['url'].endswith('/imported.bin') and t['status'] == 'completed'), None), 30)
@@ -314,14 +317,12 @@ def main():
                     return outer if outer.right-outer.left == width and outer.bottom-outer.top == height else None
                 outer = wait(resized)
                 bounds = outer
-                for name in ('新建', '设置', '工具', '导入', '导出'):
-                    button = control(main_window, name, 'Button')
-                    r = button.rectangle()
-                    assert button.is_visible() and bounds.left <= r.left < r.right <= bounds.right and bounds.top <= r.top < r.bottom <= bounds.bottom, (name, bounds, r)
+                locations = toolbar_layout(main_window, bounds)
                 main_window.capture_as_image().save(args.report.with_name(f'layout-{width}x{height}.png'))
                 report['layouts'].append({'width': bounds.right-bounds.left, 'height': bounds.bottom-bounds.top,
                                           'native_outer_pixels': [outer.right-outer.left, outer.bottom-outer.top],
-                                          'toolbar_accessible_and_inside_window': True})
+                                          'toolbar_accessible_and_inside_window': True,
+                                          'toolbar_locations': locations})
             report['checks'].append({'name': 'responsive_native_window_sizes', 'passed': True,
                 'scope': 'actual window resizing on hosted Windows; not physical multi-monitor DPI validation'})
             main_window.capture_as_image().save(args.report.with_suffix('.png'))
