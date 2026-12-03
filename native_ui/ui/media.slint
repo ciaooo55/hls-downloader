@@ -106,7 +106,6 @@ export component MediaSurface inherits Rectangle {
     private property <string> track-kind: "audio";
     private property <[string]> speeds: ["0.25×", "0.5×", "0.75×", "1×", "1.25×", "1.5×", "2×", "4×"];
     private property <int> speed-index: root.state.speed == 0.25 ? 0 : root.state.speed == 0.5 ? 1 : root.state.speed == 0.75 ? 2 : root.state.speed == 1 ? 3 : root.state.speed == 1.25 ? 4 : root.state.speed == 1.5 ? 5 : root.state.speed == 2 ? 6 : root.state.speed == 4 ? 7 : -1;
-    in property <bool> detached;
     in property <bool> fullscreen;
     in property <string> notice;
     out property <length> video-x: video.absolute-position.x;
@@ -148,7 +147,6 @@ export component MediaSurface inherits Rectangle {
                     WorkbenchIcon { name: "media"; ink: #8cb6ff; width: 17px; height: 17px; y: (parent.height - self.height) / 2; }
                     Text { text: root.state.title; color: #e2eaf7; font-size: 12px; font-weight: 600; overflow: elide; min-width: 0px; horizontal-stretch: 1; vertical-alignment: center; }
                     if root.state.buffering: Text { text: "缓冲中…"; color: #8cb6ff; font-size: 11px; vertical-alignment: center; }
-                    MediaButton { label: root.detached ? "回到主窗" : "画中画"; icon: root.detached ? "dock" : "pip"; y: 4px; clicked => { root.action(root.detached ? "dock" : "pip"); } }
                     MediaButton { label: root.fullscreen ? "退出全屏 · F / Esc" : "全屏 · F"; icon: root.fullscreen ? "restore" : "fullscreen"; y: 4px; clicked => { root.action("fullscreen"); } }
                     MediaButton { label: "停止播放"; icon: "close"; y: 4px; clicked => { root.action("stop"); } }
                 }
@@ -156,8 +154,9 @@ export component MediaSurface inherits Rectangle {
             // The child HWND is confined to this rectangle; controls and menus stay outside it.
             video := Rectangle {
                 background: Tokens.cinema-bg; min-height: 40px; vertical-stretch: 1;
+                TouchArea { clicked => { keys.focus(); } }
             }
-            if root.state.translating: Rectangle {
+            if root.state.translating && !root.track-options: Rectangle {
                 background: Tokens.cinema-bg; height: 46px;
                 Text {
                     x: 18px; width: parent.width - 36px; height: parent.height;
@@ -169,12 +168,12 @@ export component MediaSurface inherits Rectangle {
                 }
             }
             controls := Rectangle {
-                height: root.track-options ? 210px : 88px;
+                height: root.track-options ? 128px : 88px;
                 background: Tokens.cinema-bar;
                 VerticalLayout {
-                    padding-left: 14px; padding-right: 14px; padding-top: 4px; padding-bottom: 8px; spacing: 4px;
-                    timeline := MediaSeek { maximum: max(1, root.state.duration); value: root.state.position; enabled: root.state.duration > 0; seek(value) => { root.seek(value); } preview(value) => { root.preview(value); } }
-                    HorizontalLayout {
+                    padding-left: 14px; padding-right: 14px; padding-top: 4px; padding-bottom: 8px; spacing: root.track-options ? 0px : 4px;
+                    timeline := MediaSeek { visible: !root.track-options; height: root.track-options ? 0px : 22px; maximum: max(1, root.state.duration); value: root.state.position; enabled: root.state.duration > 0; seek(value) => { root.seek(value); } preview(value) => { root.preview(value); } }
+                    if !root.track-options: HorizontalLayout {
                         spacing: 6px;
                         MediaButton { label: root.state.paused ? "播放 · 空格" : "暂停 · 空格"; icon: root.state.paused ? "play" : "pause"; primary: true; clicked => { root.action(root.state.paused ? "resume" : "pause"); } }
                         MediaButton { label: "后退 10 秒 · ←"; icon: "back"; clicked => { root.action("seek_back"); } }
@@ -194,10 +193,11 @@ export component MediaSurface inherits Rectangle {
                             MediaButton { label: "选择字幕"; text: "字幕"; active: root.track-kind == "subtitle"; clicked => { root.track-kind = "subtitle"; } }
                             MediaButton { label: "播放速度"; text: "倍速"; active: root.track-kind == "speed"; clicked => { root.track-kind = "speed"; } }
                             Rectangle { horizontal-stretch: 1; }
-                            MediaButton { label: root.state.translating ? "停止字幕翻译" : "开启字幕翻译"; text: root.state.translating ? "停止翻译" : "字幕翻译"; active: root.state.translating; clicked => { root.action("translate"); } }
+                            MediaButton { label: root.state.translating ? "停止字幕翻译" : "开启字幕翻译"; icon: "subtitle"; active: root.state.translating; clicked => { root.action("translate"); } }
+                            MediaButton { label: "返回播放控制"; icon: "close"; clicked => { root.track-options = false; keys.focus(); } }
                         }
                         Rectangle {
-                            height: 72px; background: Tokens.cinema-subbar; border-radius: Tokens.control-radius;
+                            min-height: 50px; vertical-stretch: 1; background: Tokens.cinema-subbar; border-radius: Tokens.control-radius;
                             track-scroll := HotScrollView {
                                 property <int> selection-index: root.track-kind == "audio" ? root.state.audio-index : root.track-kind == "subtitle" ? root.state.subtitle-index : root.speed-index;
                                 property <string> selection: root.track-kind + ":" + self.selection-index;
@@ -219,7 +219,6 @@ export component MediaSurface inherits Rectangle {
                                 }
                             }
                         }
-                        Text { text: root.notice == "" ? "空格 播放 / 暂停   ·   ← → 跳转   ·   ↑ ↓ 音量   ·   M 静音   ·   F 全屏" : root.notice; color: root.notice == "" ? #b8c4d6 : #f8c36a; font-size: 11px; overflow: elide; }
                     }
                     if !root.track-options: Text { text: root.notice; color: #f8c36a; font-size: 11px; overflow: elide; height: 14px; }
                 }
@@ -247,11 +246,10 @@ export component MediaPreviewWindow inherits Window {
 
 export component PlayerWindow inherits Window {
     icon: @image-url("../../assets/app-icon.png");
-    title: "HLS 播放器 · 画中画";
+    title: "HLS 播放器";
     background: Tokens.cinema-bar;
     default-font-family: Tokens.type-face;
     default-font-size: 12px;
-    always-on-top: true;
     preferred-width: 760px; preferred-height: 480px;
     min-width: 560px; min-height: 300px;
     in property <MediaView> state;
@@ -273,7 +271,7 @@ export component PlayerWindow inherits Window {
     forward-focus: surface;
     surface := MediaSurface {
         width: parent.width; height: parent.height;
-        state: root.state; detached: true; fullscreen: root.fullscreen; notice: root.notice;
+        state: root.state; fullscreen: root.fullscreen; notice: root.notice;
         action(value) => { root.action(value); } seek(value) => { root.seek(value); } preview(value) => { root.preview(value); }
         volume(value) => { root.volume(value); } audio(value) => { root.audio(value); } subtitle(value) => { root.subtitle(value); }
     }

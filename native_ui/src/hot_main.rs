@@ -777,6 +777,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     slint::BackendSelector::new()
         .backend_name("winit".into())
         .renderer_name("software".into())
+        .with_winit_window_attributes_hook(native_window::configure_window_attributes)
         .with_winit_custom_application_handler(native_window::FullscreenDpiHandler)
         .select()?;
     if args.iter().any(|arg| arg == "--self-test") {

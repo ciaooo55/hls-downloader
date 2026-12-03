@@ -494,27 +494,21 @@ fn scanner_rejects_unknown_actions_and_ignores_comments_and_forwarders() {
 }
 
 #[test]
-fn docked_preview_does_not_resize_the_video() {
-    use slint::{platform::WindowEvent, ComponentHandle, LogicalSize};
-
+fn independent_preview_does_not_resize_the_player() {
+    use slint::ComponentHandle;
     crate::offscreen::OffscreenPlatform::init_test();
-    let ui = crate::WorkbenchWindow::new().unwrap();
-    ui.show().unwrap();
-    ui.window().dispatch_event(WindowEvent::Resized {
-        size: LogicalSize::new(1024., 600.),
-    });
-    ui.set_media_visible(true);
-    slint::platform::update_timers_and_animations();
-    let height = ui.get_video_height();
-    assert!(height >= 190., "video height was {height}");
-    let frame = slint::SharedPixelBuffer::<slint::Rgb8Pixel>::new(120, 68);
+    let player = crate::PlayerWindow::new().unwrap();
+    player.show().unwrap();
+    let height = player.get_video_height();
     let preview = crate::MediaPreviewWindow::new().unwrap();
-    preview.set_thumbnail(slint::Image::from_rgb8(frame));
+    preview.set_thumbnail(slint::Image::from_rgb8(slint::SharedPixelBuffer::new(
+        120, 68,
+    )));
     preview.show().unwrap();
     slint::platform::update_timers_and_animations();
-    assert_eq!(ui.get_video_height(), height);
+    assert_eq!(player.get_video_height(), height);
     preview.hide().unwrap();
-    ui.hide().unwrap();
+    player.hide().unwrap();
 }
 
 #[test]
@@ -639,48 +633,7 @@ fn player_shortcuts_route_playback_and_clamp_volume() {
 }
 
 #[test]
-fn dock_divider_resizes_and_keeps_both_panes_accessible() {
-    use slint::{
-        platform::{PointerEventButton, WindowEvent},
-        ComponentHandle, LogicalPosition, LogicalSize,
-    };
-
-    crate::offscreen::OffscreenPlatform::init_test();
-    let ui = crate::WorkbenchWindow::new().unwrap();
-    ui.show().unwrap();
-    ui.window().dispatch_event(WindowEvent::Resized {
-        size: LogicalSize::new(1024., 600.),
-    });
-    ui.set_viewport_height(600.);
-    ui.set_viewport_width(1024.);
-    ui.set_media_visible(true);
-    slint::platform::update_timers_and_animations();
-    let initial = ui.get_video_height();
-    let point = LogicalPosition::new(512., ui.get_video_y() - 44.);
-    ui.window().dispatch_event(WindowEvent::PointerPressed {
-        position: point,
-        button: PointerEventButton::Left,
-    });
-    let target = LogicalPosition::new(512., point.y - 60.);
-    ui.window()
-        .dispatch_event(WindowEvent::PointerMoved { position: target });
-    ui.window().dispatch_event(WindowEvent::PointerReleased {
-        position: target,
-        button: PointerEventButton::Left,
-    });
-    slint::platform::update_timers_and_animations();
-    assert!((ui.get_video_height() - initial - 60.).abs() < 1.);
-    ui.set_media_dock_height(2000.);
-    slint::platform::update_timers_and_animations();
-    assert!(ui.get_video_y() >= 220.);
-    ui.set_media_dock_height(1.);
-    slint::platform::update_timers_and_animations();
-    assert!(ui.get_video_height() >= 64.);
-    ui.hide().unwrap();
-}
-
-#[test]
-fn fullscreen_media_blocks_task_shortcuts_and_routes_escape() {
+fn workbench_task_shortcuts_stay_available_with_an_independent_player() {
     use crate::WorkbenchWindow;
     use slint::{
         platform::{Key, WindowEvent},
@@ -692,7 +645,6 @@ fn fullscreen_media_blocks_task_shortcuts_and_routes_escape() {
     let ui = WorkbenchWindow::new().unwrap();
     let actions = Rc::new(RefCell::new(Vec::new()));
     let keys = Rc::new(RefCell::new(Vec::new()));
-    let media = Rc::new(RefCell::new(Vec::new()));
     ui.on_action({
         let actions = actions.clone();
         move |action| actions.borrow_mut().push(action.to_string())
@@ -700,10 +652,6 @@ fn fullscreen_media_blocks_task_shortcuts_and_routes_escape() {
     ui.on_key_command({
         let keys = keys.clone();
         move |key, _, _| keys.borrow_mut().push(key.to_string())
-    });
-    ui.on_media_action({
-        let media = media.clone();
-        move |action| media.borrow_mut().push(action.to_string())
     });
     ui.show().unwrap();
     let press = |text: SharedString| {
@@ -726,21 +674,9 @@ fn fullscreen_media_blocks_task_shortcuts_and_routes_escape() {
             text: Key::Control.into(),
         });
     };
-    ui.set_media_visible(true);
-    ui.set_media_fullscreen(true);
-    task_shortcuts();
-    assert!(actions.borrow().is_empty());
-    assert!(keys.borrow().is_empty());
-    ui.set_context_open(true);
-    ui.set_tools_open(true);
-    press(Key::Escape.into());
-    assert_eq!(*media.borrow(), ["escape"]);
-    assert!(keys.borrow().is_empty());
-    assert!(ui.get_context_open());
-    assert!(ui.get_tools_open());
-    ui.set_context_open(false);
-    ui.set_tools_open(false);
-    ui.set_media_fullscreen(false);
+    let player = crate::PlayerWindow::new().unwrap();
+    player.set_fullscreen(true);
+    player.show().unwrap();
     task_shortcuts();
     assert_eq!(
         *actions.borrow(),
@@ -780,6 +716,7 @@ fn fullscreen_media_blocks_task_shortcuts_and_routes_escape() {
         keys.borrow().last().map(String::as_str),
         Some("toggle_pause")
     );
+    player.hide().unwrap();
     ui.hide().unwrap();
 }
 

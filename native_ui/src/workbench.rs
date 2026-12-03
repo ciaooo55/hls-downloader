@@ -709,9 +709,6 @@ impl Workbench {
     fn close(&self) {
         let was_visible = self.window.window().is_visible();
         native_window::save_geometry(self.window.window());
-        if let Some(media) = self.media.borrow().as_ref() {
-            media.main_closed();
-        }
         let _ = self.window.hide();
         self.closing.set(true);
         if was_visible {

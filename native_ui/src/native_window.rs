@@ -4,6 +4,40 @@ use slint::Window;
 use slint::winit_030::{winit, CustomApplicationHandler, EventResult};
 
 #[cfg(windows)]
+thread_local! {
+    static CREATING_MEDIA_PREVIEW: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[cfg(windows)]
+pub(crate) fn configure_window_attributes(
+    attributes: winit::window::WindowAttributes,
+) -> winit::window::WindowAttributes {
+    use winit::platform::windows::WindowAttributesExtWindows;
+    if CREATING_MEDIA_PREVIEW.get() {
+        attributes.with_active(false).with_skip_taskbar(true)
+    } else {
+        attributes
+    }
+}
+
+pub fn create_media_preview() -> Result<crate::MediaPreviewWindow, slint::PlatformError> {
+    // Winit's first show precedes its native-window future. Set passive creation
+    // attributes before constructing the adapter, rather than after that show.
+    #[cfg(windows)]
+    CREATING_MEDIA_PREVIEW.set(true);
+    let result = crate::MediaPreviewWindow::new();
+    #[cfg(windows)]
+    {
+        use slint::{winit_030::WinitWindowAccessor, ComponentHandle};
+        if let Ok(window) = &result {
+            let _ = window.window().has_winit_window();
+        }
+        CREATING_MEDIA_PREVIEW.set(false);
+    }
+    result
+}
+
+#[cfg(windows)]
 pub(crate) struct FullscreenDpiHandler;
 
 #[cfg(windows)]
