@@ -44,7 +44,9 @@ impl PersistentCore {
         self.runtime = runtime;
         self.reserved_sequence = sequence;
         self.persisted_progress.clear();
-        self.store.settings_version().fetch_add(1, Ordering::Release);
+        self.store
+            .settings_version()
+            .fetch_add(1, Ordering::Release);
         // Keep the existing channels: subscribers and pending UI requests still
         // own these Arcs. The reserved sequence makes stale event cursors resync.
         let mut notified = self

@@ -137,8 +137,11 @@ impl Workbench {
             // task:* 来自任务行（只对选中任务）；tool:* 来自工具菜单（没选中媒体任务时也打开窗口）。
             "task:cast" | "tool:cast" | "task:push_tvbox" | "tool:tvbox" => {
                 let tvbox = matches!(action, "task:push_tvbox" | "tool:tvbox");
-                let task = selected_media_task(&self.state.borrow(), if tvbox { "push_tvbox" } else { "cast" })
-                    .map(|task| (task.task_id.clone(), task.filename.clone()));
+                let task = selected_media_task(
+                    &self.state.borrow(),
+                    if tvbox { "push_tvbox" } else { "cast" },
+                )
+                .map(|task| (task.task_id.clone(), task.filename.clone()));
                 if task.is_none() && action.starts_with("task:") {
                     return;
                 }

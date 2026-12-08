@@ -457,7 +457,9 @@ impl Workbench {
                         this.render_status();
                     }
                     this.render_details();
-                    if let Some(tools) = this.tools.borrow().as_ref() { tools.poll(); }
+                    if let Some(tools) = this.tools.borrow().as_ref() {
+                        tools.poll();
+                    }
                 }
             },
         );
@@ -1430,8 +1432,7 @@ fn task_action_allowed(task: &TaskSnapshot, action: &str) -> bool {
             let extension = crate::file_extension(&task.filename).unwrap_or_default();
             let media_file =
                 hls_client::media_ext::MEDIA_PLAYABLE_EXTENSIONS.contains(&extension.as_str());
-            (task.playback_ready && (media_kind || media_file))
-                || available(action)
+            (task.playback_ready && (media_kind || media_file)) || available(action)
         }
         "delete_files" => available("delete"),
         "copy_file" | "drag_file" => available("open"),

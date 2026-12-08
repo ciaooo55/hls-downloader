@@ -2506,8 +2506,8 @@ fn cold_quick_download_hud_wakeup_recovers_recent_instant_completions_and_ignore
 #[test]
 fn failed_task_hud_retains_reason_handles_early_failure_and_dismisses_cleanly() {
     use super::{
-        apply_hud_task_action_result, render_progress_hud, ActiveTaskHud,
-        PresenterRuntimeSettings, ProgressWindow,
+        apply_hud_task_action_result, render_progress_hud, ActiveTaskHud, PresenterRuntimeSettings,
+        ProgressWindow,
     };
 
     crate::offscreen::OffscreenPlatform::init_test();
@@ -2540,7 +2540,15 @@ fn failed_task_hud_retains_reason_handles_early_failure_and_dismisses_cleanly() 
         ..Default::default()
     };
     assert!(settings.open_folder_on_complete);
-    render_progress_hud(&progress.as_weak(), settings, &shown, (1, 1), "", None, None);
+    render_progress_hud(
+        &progress.as_weak(),
+        settings,
+        &shown,
+        (1, 1),
+        "",
+        None,
+        None,
+    );
     assert!(progress.get_failed());
     assert_eq!(progress.get_headline().as_str(), "下载失败");
     assert_eq!(progress.get_status_line().as_str(), "HTTP 403 拒绝访问");

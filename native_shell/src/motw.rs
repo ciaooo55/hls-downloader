@@ -183,7 +183,9 @@ mod tests {
         assert!(!is_public_download_url("http://[fe80::1]/a.bin"));
         assert!(!is_public_download_url("http://[fd00::1]/a.bin"));
         assert!(is_public_download_url("ftp://files.example.test/a.bin"));
-        assert!(is_public_download_url("ftps://user:pw@files.example.test/a.bin"));
+        assert!(is_public_download_url(
+            "ftps://user:pw@files.example.test/a.bin"
+        ));
         assert!(is_public_download_url("sftp://files.example.test/a.bin"));
         assert!(!is_public_download_url("sftp://192.168.1.8/a.bin"));
         assert!(!is_public_download_url("file:///C:/a.bin"));

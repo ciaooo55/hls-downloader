@@ -616,7 +616,10 @@ pub(crate) fn update_task_windows(
             let task_id = snapshot.task_id.clone();
             thread::spawn(move || {
                 let _ = CoreIpcClient::connect().and_then(|mut client| {
-                    client.command(CoreCommand::OpenCompleted { task_id, folder: true })
+                    client.command(CoreCommand::OpenCompleted {
+                        task_id,
+                        folder: true,
+                    })
                 });
             });
         }
@@ -691,7 +694,9 @@ pub(crate) fn render_progress_hud(
     ));
     let failure_changed = item.get_failed() != failed;
     item.set_failed(failed);
-    if failure_changed { resize_progress_window(&item, item.get_expanded()); }
+    if failure_changed {
+        resize_progress_window(&item, item.get_expanded());
+    }
     let processing = is_processing_status(&snapshot.status);
     let progress_known = progress_is_known(snapshot);
     item.set_headline(format_progress_headline(snapshot, progress_known).into());
@@ -713,9 +718,15 @@ pub(crate) fn render_progress_hud(
         item.set_action_text("".into());
     }
     item.set_status_line(if failed {
-        snapshot.error_message.as_deref().filter(|message| !message.trim().is_empty())
-            .unwrap_or("下载未能完成，请重试或查看任务详情").into()
-    } else { format_progress_status_line(snapshot, processing_elapsed).into() });
+        snapshot
+            .error_message
+            .as_deref()
+            .filter(|message| !message.trim().is_empty())
+            .unwrap_or("下载未能完成，请重试或查看任务详情")
+            .into()
+    } else {
+        format_progress_status_line(snapshot, processing_elapsed).into()
+    });
     item.set_progress(task_progress(snapshot));
     item.set_segments(slint::ModelRc::new(slint::VecModel::from(
         build_segment_blocks(snapshot),

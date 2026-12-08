@@ -101,3 +101,5 @@ python -c "from PIL import Image; import sys; Image.open(sys.argv[1]).save(sys.a
 ## GitHub 同步交付
 
 上述“未提交”描述记录验证结束时的状态。随后按用户要求将本轮源码、配置与文档统一提交到 `wip/download-first-r4-integration`，通过 PR 同步 GitHub。工作区缓存、解包的 R4 输入和扩展构建产物仍按现有忽略规则保留在本地。报告引用的 7 张界面截图已归入本目录 `images/`，随文档一起交付；旧 `artifacts/` 路径只用于说明历史生成位置。
+
+PR #197 的远端检查补充：按 CI 规定完成 workspace Rust 格式统一；`serde_json` 锁定版本由 1.0.151 更新至 1.0.157，修复 RustSec RUSTSEC-2026-0659、RUSTSEC-2026-0649、RUSTSEC-2026-0650。没有放宽依赖审计策略，其他锁定依赖不变。远端 CI 结果与本地验证分别记录，不能以已推送代替检查通过。

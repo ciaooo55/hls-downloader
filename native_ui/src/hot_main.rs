@@ -16,10 +16,10 @@ mod cast_tools;
 mod core_feedback;
 mod file_dialogs;
 mod media_controller;
-mod player_subtitles;
 mod native_window;
 #[cfg(any(test, feature = "visual-fixtures"))]
 mod offscreen;
+mod player_subtitles;
 mod queue_editor;
 mod resource_tools;
 mod service_settings;

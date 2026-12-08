@@ -6,8 +6,8 @@
 mod checkpoints;
 pub(crate) use checkpoints::canonical_url_key;
 pub(crate) use checkpoints::checkpoint_progress;
-pub(crate) use checkpoints::{compare_validators, ValidatorMatch, Validators};
 use checkpoints::*;
+pub(crate) use checkpoints::{compare_validators, ValidatorMatch, Validators};
 mod range_scheduler;
 use range_scheduler::*;
 mod ranges;
