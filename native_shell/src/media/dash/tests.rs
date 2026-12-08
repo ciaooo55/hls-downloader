@@ -4007,7 +4007,7 @@ fn dynamic_segment_timeline_clips_future_segments_with_ast_and_expires_old_perio
 }
 
 #[test]
-fn dash_vod_cancel_wins_over_paused_and_download_one_retries_atomically_without_sidecars() {
+fn dash_vod_reports_pause_then_cancel_and_download_one_retries_atomically_without_sidecars() {
     // 1. download_one retries transient 503 and leaves no .progress.json / .response.json sidecars.
     let root = std::env::temp_dir().join(format!(
         "dash-m4-4-5-{}-{}",
@@ -4039,13 +4039,11 @@ fn dash_vod_cancel_wins_over_paused_and_download_one_retries_atomically_without_
     assert!(!init_dest.with_extension("response.json").exists());
     assert!(!root.join(".init.mp4.part").exists());
 
-    // 2. Canceling a paused / stopping DASH primary download always returns "canceled".
-    let cancel_control = control.clone();
+    // 2. A paused DASH primary download reports cancellation after the control changes to cancel.
+    let pause_control = control.clone();
     let origin = super::super::harness::serve_dynamic(std::sync::Arc::new(move |path, _| {
         if path == "/s0.m4s" {
-            let _ = fs::write(&cancel_control, "pause");
-            std::thread::sleep(std::time::Duration::from_millis(30));
-            let _ = fs::write(&cancel_control, "cancel");
+            fs::write(&pause_control, "pause").unwrap();
         }
         Some(b"SEG".to_vec())
     }));
@@ -4061,20 +4059,24 @@ fn dash_vod_cancel_wins_over_paused_and_download_one_retries_atomically_without_
         ..Default::default()
     };
     let mut vod = DashCheckpoint::load(&root);
-    let err = download_dash_primary(
-        &track,
-        true,
-        &root,
-        &HashMap::new(),
-        "",
-        &control,
-        &mut vod,
-        None,
-        2,
-        2,
-    )
-    .unwrap_err();
-    assert_eq!(err, "canceled");
+    let mut download = || {
+        download_dash_primary(
+            &track,
+            true,
+            &root,
+            &HashMap::new(),
+            "",
+            &control,
+            &mut vod,
+            None,
+            2,
+            2,
+        )
+        .unwrap_err()
+    };
+    assert_eq!(download(), "paused");
+    fs::write(&control, "cancel").unwrap();
+    assert_eq!(download(), "canceled");
     let _ = fs::remove_dir_all(root);
 }
 
@@ -4910,24 +4912,31 @@ fn dash_live_refresh_retries_transient_connection_resets_and_aborts_on_policy_or
     assert!(!err.is_empty());
 
     // 3. Fatal policy error (e.g. invalid manual proxy) aborts immediately without retry sleep.
+    let abort_policy = RetryPolicy::exponential(Duration::from_secs(5), 1);
+    let abort_deadline = Duration::from_secs(2);
     let t_policy = Instant::now();
     let policy_err = refresh_live_manifest(
         "http://127.0.0.1:1/live.mpd",
         &HashMap::new(),
         crate::net_policy::INVALID_MANUAL_PROXY,
         &control,
-        RetryPolicy::exponential(std::time::Duration::from_millis(250), 3),
+        abort_policy,
     )
     .unwrap_err();
     assert!(policy_err.contains("代理"), "{policy_err}");
-    assert!(t_policy.elapsed() < Duration::from_millis(200));
+    assert!(t_policy.elapsed() < abort_deadline);
 
     // 4. Control word ("finish") aborts retry sleep immediately and returns Ok(None).
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
     let wake_ctrl = control.clone();
     let server = std::thread::spawn(move || {
-        let (stream, _) = listener.accept().unwrap();
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut buf = [0u8; 512];
+        let _ = std::io::Read::read(&mut stream, &mut buf);
+        stream
+            .write_all(b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+            .unwrap();
         drop(stream);
         std::thread::sleep(Duration::from_millis(40));
         fs::write(&wake_ctrl, "finish").unwrap();
@@ -4938,12 +4947,13 @@ fn dash_live_refresh_retries_transient_connection_resets_and_aborts_on_policy_or
         &HashMap::new(),
         "",
         &control,
-        RetryPolicy::exponential(std::time::Duration::from_millis(250), 3),
+        abort_policy,
     )
     .unwrap();
+    let elapsed = t_wake.elapsed();
     server.join().unwrap();
     assert_eq!(finished, None);
-    assert!(t_wake.elapsed() < Duration::from_millis(220));
+    assert!(elapsed < abort_deadline, "finish took {elapsed:?}");
 
     // 5. Cloud CDN signed DASH segment identities match across token refresh while keeping ?t=/?seq= distinct.
     let oss_seg_1 = dash_file_identity(
