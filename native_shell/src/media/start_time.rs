@@ -50,7 +50,7 @@ fn read_prefix(path: &Path) -> Option<Vec<u8>> {
 fn ts_start(data: &[u8]) -> Option<u64> {
     let mut first: Option<u64> = None;
     let mut earliest: i64 = 0;
-    for packet in data.chunks_exact(TS_PACKET) {
+    for packet in data.as_chunks::<TS_PACKET>().0 {
         if packet[0] != 0x47 || packet[1] & 0x40 == 0 {
             continue;
         }

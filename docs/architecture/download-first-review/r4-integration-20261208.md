@@ -113,3 +113,7 @@ CI 后续静态检查要求也已本地复核：Core 的 `cargo clippy --all-tar
 修复后本地执行 `cargo clippy --offline --locked --jobs 1 -p hls-native-ui --bin hls-downloader-presenter -- -D warnings -A clippy::while_let_loop` 通过，沿用 CI 的原有例外，没有新增 lint 忽略。workspace 格式检查和差异检查通过；没有重复运行已通过的桌面全套测试。
 
 `529abc29` 的 Rust Core 任务继续执行到协议边界测试后发现一条旧断言：`legal_accepted` 已声明为可省略字段，测试仍要求缺失时报错。现让最小设置响应省略该字段，验证解码后为 `false`，并保留其余必填字段的拒绝检查；生产协议不变。`cargo test --offline --locked --jobs 1 -p hls-protocol --test wire_contract_boundaries` 的 18 项测试全部通过，workspace 格式检查和差异检查通过。
+
+`e808c5c6` 的远端测试、客户端构建与依赖边界检查通过，后续 Rust 1.98.1 Clippy 要求定长分包使用 `as_chunks`。TS 时间戳扫描已改用 `as_chunks::<TS_PACKET>().0`，仍只处理完整的 188 字节包并忽略尾部不足一包的数据。此前本地 Clippy 为 1.97.1，本轮验证改用 CI 同版的 1.98.1。
+
+本地 `cargo +1.98.1 fmt --all -- --check`、Core 的全部目标 Clippy（保留 CI 原有三项结构性例外），以及协议、客户端、Native Clients 的全部目标 Clippy 均通过。未新增 lint 忽略，未重复运行远端已经通过的测试套件。
