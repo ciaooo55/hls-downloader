@@ -607,12 +607,12 @@ fn minimal_settings_response_fills_documented_defaults() {
         "request_id": 1,
         "takeover_enabled": true,
         "takeover_minimum_bytes": 0,
-        "legal_accepted": false,
         "speed_limit_kib": 0
     }))
     .unwrap();
     let wire = to_json(&settings);
     for (key, expected) in [
+        ("legal_accepted", json!(false)),
         ("schedule_start", json!("22:00")),
         ("schedule_end", json!("08:00")),
         ("queue_max", json!(3)),
@@ -640,7 +640,6 @@ fn minimal_settings_response_fills_documented_defaults() {
     for required in [
         "takeover_enabled",
         "takeover_minimum_bytes",
-        "legal_accepted",
         "speed_limit_kib",
     ] {
         let mut partial = wire.clone();

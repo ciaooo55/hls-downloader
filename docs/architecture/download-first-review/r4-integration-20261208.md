@@ -111,3 +111,5 @@ CI 后续静态检查要求也已本地复核：Core 的 `cargo clippy --all-tar
 `18183b5` 的 Native presenter 远端任务中，219 项测试和程序构建均已通过，最后由三条 Clippy 诊断导致任务失败；`test` 是上游任务的汇总门禁，没有独立测试失败。本轮将窗口恢复返回的嵌套元组改为具名结构，移除电源提示的多余借用，并以 `is_multiple_of(4)` 表达原有刷新周期，未改变窗口几何和计时行为。
 
 修复后本地执行 `cargo clippy --offline --locked --jobs 1 -p hls-native-ui --bin hls-downloader-presenter -- -D warnings -A clippy::while_let_loop` 通过，沿用 CI 的原有例外，没有新增 lint 忽略。workspace 格式检查和差异检查通过；没有重复运行已通过的桌面全套测试。
+
+`529abc29` 的 Rust Core 任务继续执行到协议边界测试后发现一条旧断言：`legal_accepted` 已声明为可省略字段，测试仍要求缺失时报错。现让最小设置响应省略该字段，验证解码后为 `false`，并保留其余必填字段的拒绝检查；生产协议不变。`cargo test --offline --locked --jobs 1 -p hls-protocol --test wire_contract_boundaries` 的 18 项测试全部通过，workspace 格式检查和差异检查通过。
