@@ -107,3 +107,7 @@ PR #197 的远端检查补充：按 CI 规定完成 workspace Rust 格式统一�
 完整 Core 回归暴露的缓存发布竞态已修复：播放线程提交字节优先级时持有成品发布状态锁，`complete_download` 等待在途写入后才允许调用方清理缓存，避免 Windows 删除目录时出现残留文件。其余失败用例已对齐明确的手动代理模式、curl 配置统一从 stdin 读取、无验证器断点仅同进程复用、直播过期分片跳过且不记为下载成功的当前合同。6 项失败用例定向复核全部通过；没有恢复旧代理推断或放宽断点身份校验。
 
 CI 后续静态检查要求也已本地复核：Core 的 `cargo clippy --all-targets -- -D warnings`（沿用 CI 原有结构性例外）和协议/客户端/Native Clients 的全部目标 Clippy 均通过。直接简化手工后缀截取、多余泛型借用、`map_or` 和 BT 裁剪后的单元素测试循环，没有新增 lint 忽略。
+
+`18183b5` 的 Native presenter 远端任务中，219 项测试和程序构建均已通过，最后由三条 Clippy 诊断导致任务失败；`test` 是上游任务的汇总门禁，没有独立测试失败。本轮将窗口恢复返回的嵌套元组改为具名结构，移除电源提示的多余借用，并以 `is_multiple_of(4)` 表达原有刷新周期，未改变窗口几何和计时行为。
+
+修复后本地执行 `cargo clippy --offline --locked --jobs 1 -p hls-native-ui --bin hls-downloader-presenter -- -D warnings -A clippy::while_let_loop` 通过，沿用 CI 的原有例外，没有新增 lint 忽略。workspace 格式检查和差异检查通过；没有重复运行已通过的桌面全套测试。

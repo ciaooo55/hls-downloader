@@ -1519,14 +1519,19 @@ fn fit_restored_window_to_work_area(hwnd: windows_sys::Win32::Foundation::HWND) 
     }
 }
 
+#[cfg(windows)]
+struct MonitorRestore {
+    work_area: (i32, i32, i32, i32),
+    scale: f32,
+    saved_position_visible: bool,
+}
+
 /// Monitor a saved window should come back on: the monitor its saved rectangle
 /// intersects, or the primary monitor when it is no longer visible (monitor
 /// unplugged, layout changed). Returns the physical work area, that monitor's
 /// scale factor, and whether the saved position is still visible.
 #[cfg(windows)]
-fn restore_monitor(
-    saved_rect: Option<(i32, i32, i32, i32)>,
-) -> Option<((i32, i32, i32, i32), f32, bool)> {
+fn restore_monitor(saved_rect: Option<(i32, i32, i32, i32)>) -> Option<MonitorRestore> {
     use windows_sys::Win32::{
         Foundation::RECT,
         Graphics::Gdi::{
@@ -1571,16 +1576,16 @@ fn restore_monitor(
         } else {
             1.0
         };
-        Some((
-            (
+        Some(MonitorRestore {
+            work_area: (
                 info.rcWork.left,
                 info.rcWork.top,
                 info.rcWork.right,
                 info.rcWork.bottom,
             ),
             scale,
-            visible,
-        ))
+            saved_position_visible: visible,
+        })
     }
 }
 
@@ -1607,7 +1612,12 @@ pub fn restore_geometry(window: &Window) {
                 y.saturating_add(saved.height.max(1) as i32),
             )
         });
-        if let Some(((left, top, right, bottom), scale, visible)) = restore_monitor(saved_rect) {
+        if let Some(MonitorRestore {
+            work_area: (left, top, right, bottom),
+            scale,
+            saved_position_visible: visible,
+        }) = restore_monitor(saved_rect)
+        {
             let current_scale = window.scale_factor();
             let current_scale = if current_scale.is_finite() && current_scale > 0.0 {
                 current_scale

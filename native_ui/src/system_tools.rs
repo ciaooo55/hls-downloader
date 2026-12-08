@@ -876,7 +876,7 @@ impl SystemTools {
             } => {
                 // Power countdown is owned exclusively by CompleteWindow in hot_main.rs;
                 // record a passive entry in Notification Center without popping a second dialog.
-                let label = crate::presenter::power_label(&action);
+                let label = crate::presenter::power_label(action);
                 self.notify(format!("{title} · 将在 {delay_seconds} 秒后执行{label}"));
             }
             CoreEvent::HandoffResolved { task_id, .. } => self.notify(

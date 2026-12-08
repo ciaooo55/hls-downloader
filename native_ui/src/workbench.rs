@@ -448,7 +448,7 @@ impl Workbench {
                     this.window.invoke_request_close();
                     return;
                 }
-                if n % 4 == 0 {
+                if n.is_multiple_of(4) {
                     let view_revision = this.state.borrow().view_revision;
                     let resorted = this.state.borrow_mut().flush_resort();
                     if resorted && this.state.borrow().view_revision != view_revision {
