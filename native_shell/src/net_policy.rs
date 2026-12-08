@@ -1300,7 +1300,7 @@ fn task_schedule_state(start: &str, stop: &str, now_minutes: u32, now_unix: i64)
     } else if let Some(at) = daily.1 {
         now_minutes == at
     } else {
-        parse_rfc3339_epoch(stop).map_or(true, |at| now_unix >= at)
+        parse_rfc3339_epoch(stop).is_none_or(|at| now_unix >= at)
     };
     (start_ok && !stop_hit, stop_hit)
 }

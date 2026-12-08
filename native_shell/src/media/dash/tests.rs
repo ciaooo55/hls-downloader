@@ -3778,8 +3778,8 @@ fn live_dash_dedups_rotating_signed_urls_across_init_segments_and_subtitles() {
 }
 
 #[test]
-fn live_dash_records_seen_post_push_saves_pause_state_and_drains_independent_audio_period() {
-    // 1. Failed push must NOT mark segment as seen.
+fn live_dash_skips_expired_segments_saves_pause_state_and_drains_independent_audio_period() {
+    // An expired live segment is skipped without being marked as downloaded.
     let (bad_url, bad_server) = dash_status_server(vec![404]);
     let root = std::env::temp_dir().join(format!(
         "dash-post-push-audio-period-{}-{}",
@@ -3802,7 +3802,7 @@ fn live_dash_records_seen_post_push_saves_pause_state_and_drains_independent_aud
     };
     let mut track = LiveDashTrack::default();
     let mut vod = DashCheckpoint::load(&root);
-    assert!(track
+    track
         .append(
             &rep,
             false,
@@ -3816,12 +3816,16 @@ fn live_dash_records_seen_post_push_saves_pause_state_and_drains_independent_aud
             None,
             &LiveDashTrack::default(),
         )
-        .is_err());
+        .unwrap();
     bad_server.join().unwrap();
     assert!(
         track.seen.is_empty(),
         "failed segment push must not poison seen set"
     );
+    assert!(track.files.is_empty());
+    assert!(track
+        .skipped
+        .contains(&(live_dash_url_key(&rep.media[0]), None)));
 
     // 2. Multi-period independent audio_active_period drains Period 0 audio after video advances to Period 1, then pauses cleanly saving state.
     let rec_dir = root.join("multi");

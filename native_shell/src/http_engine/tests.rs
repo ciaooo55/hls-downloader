@@ -4837,7 +4837,7 @@ fn apply_curl_proxy_args_formats_direct_arg_and_escaped_config() {
             r#"http://u"name:p\w@127.0.0.1:8080"#.into()
         )),
         (
-            vec!["--noproxy".into(), "".into(), "--config".into(), "-".into(),],
+            vec!["--noproxy".into(), "".into()],
             Some("proxy = \"http://u\\\"name:p\\\\w@127.0.0.1:8080\"\n".into())
         )
     );
@@ -5356,7 +5356,7 @@ fn canonical_url_key_strips_signatures_and_keeps_resource_identity() {
 }
 
 #[test]
-fn checkpoint_matches_allows_missing_validators_but_rejects_validator_mismatch() {
+fn checkpoint_matches_requires_same_session_without_validators_and_rejects_mismatch() {
     let (mut job, dir) = temp_job(
         "https://cdn.example.test/video.mp4?token=new_sig&expires=999999",
         false,
@@ -5372,10 +5372,16 @@ fn checkpoint_matches_allows_missing_validators_but_rejects_validator_mismatch()
         "resource_key": "https://cdn.example.test/video.mp4",
         "etag": "",
         "last_modified": "",
+        "session": process_session(),
         "total": 1024,
         "ranges": [[0, 511]]
     });
     assert!(checkpoint_matches(&job, &saved_without_validators));
+    let mut unverifiable = saved_without_validators.clone();
+    unverifiable.as_object_mut().unwrap().remove("session");
+    assert!(!checkpoint_matches(&job, &unverifiable));
+    unverifiable["session"] = serde_json::json!("another-process");
+    assert!(!checkpoint_matches(&job, &unverifiable));
 
     // Both checkpoint and probed response have matching strong ETag -> allowed.
     job.etag = "\"same-v1\"".into();

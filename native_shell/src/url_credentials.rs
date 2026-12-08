@@ -462,7 +462,8 @@ mod tests {
         store
             .set_setting(
                 "site_rules",
-                serde_json::json!([{"host":"files.example","proxy": clean}]).to_string(),
+                serde_json::json!([{"host":"files.example","proxy_mode":"manual","proxy": clean}])
+                    .to_string(),
             )
             .unwrap();
         store.set_setting("proxy_url", "").unwrap();

@@ -265,7 +265,7 @@ fn proxy_settings_responses_and_events_are_passwordless() {
             "socks5://bob@127.0.0.1:1080",
         ),
     ] {
-        let rules = serde_json::json!([{"host":"media.example","proxy":"https://rule:rule-password@rules.example:443"}]);
+        let rules = serde_json::json!([{"host":"media.example","proxy_mode":"manual","proxy":"https://rule:rule-password@rules.example:443"}]);
         let written = handler(CorePipeRequest::StoreSettings {
             request_id: 1,
             values: BTreeMap::from([

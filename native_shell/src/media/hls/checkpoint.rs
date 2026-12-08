@@ -103,7 +103,7 @@ pub(crate) fn vod_segment_identity(
         "init": stable_media_url(map_uri.unwrap_or("")),
         "key": stable_media_url(key.map(|item| item.uri.as_str()).unwrap_or("")),
         "key_method": key.map(|item| item.method.as_str()),
-        "iv": key.map(|item| hex::encode(&item.iv.unwrap_or_else(|| sequence_iv(sequence)))),
+        "iv": key.map(|item| hex::encode(item.iv.unwrap_or_else(|| sequence_iv(sequence)))),
         "part_index": segment.part_index,
         "range": range,
         "sequence": sequence,

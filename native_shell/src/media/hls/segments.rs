@@ -538,7 +538,7 @@ pub(super) fn init_map_identity(init_map: &InitMap) -> String {
             .key
             .as_ref()
             .and_then(|key| key.iv)
-            .map(|iv| hex::encode(&iv)),
+            .map(hex::encode),
     });
     crate::crypto_lite::sha256_hex(payload.to_string().as_bytes())
 }

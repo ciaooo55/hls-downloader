@@ -772,11 +772,13 @@ fn serve_growing_file(
                 }
                 return Err("thumbnail reached undownloaded bytes".into());
             }
-            if let Err(error) = crate::media::preview::request_byte_priority(root, cursor) {
-                if published.lock().map_err(|_| "media source lock")?.is_some() {
+            {
+                // Publication waits for an in-flight priority write before cache cleanup.
+                let completed = published.lock().map_err(|_| "media source lock")?;
+                if completed.is_some() {
                     continue;
                 }
-                return Err(error);
+                crate::media::preview::request_byte_priority(root, cursor)?;
             }
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(45);
             while !path.is_file() || downloaded_range_end(root, cursor, total).is_none() {

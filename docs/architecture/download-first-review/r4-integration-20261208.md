@@ -103,3 +103,7 @@ python -c "from PIL import Image; import sys; Image.open(sys.argv[1]).save(sys.a
 上述“未提交”描述记录验证结束时的状态。随后按用户要求将本轮源码、配置与文档统一提交到 `wip/download-first-r4-integration`，通过 PR 同步 GitHub。工作区缓存、解包的 R4 输入和扩展构建产物仍按现有忽略规则保留在本地。报告引用的 7 张界面截图已归入本目录 `images/`，随文档一起交付；旧 `artifacts/` 路径只用于说明历史生成位置。
 
 PR #197 的远端检查补充：按 CI 规定完成 workspace Rust 格式统一；`serde_json` 锁定版本由 1.0.151 更新至 1.0.157，修复 RustSec RUSTSEC-2026-0659、RUSTSEC-2026-0649、RUSTSEC-2026-0650。没有放宽依赖审计策略，其他锁定依赖不变。远端 CI 结果与本地验证分别记录，不能以已推送代替检查通过。
+
+完整 Core 回归暴露的缓存发布竞态已修复：播放线程提交字节优先级时持有成品发布状态锁，`complete_download` 等待在途写入后才允许调用方清理缓存，避免 Windows 删除目录时出现残留文件。其余失败用例已对齐明确的手动代理模式、curl 配置统一从 stdin 读取、无验证器断点仅同进程复用、直播过期分片跳过且不记为下载成功的当前合同。6 项失败用例定向复核全部通过；没有恢复旧代理推断或放宽断点身份校验。
+
+CI 后续静态检查要求也已本地复核：Core 的 `cargo clippy --all-targets -- -D warnings`（沿用 CI 原有结构性例外）和协议/客户端/Native Clients 的全部目标 Clippy 均通过。直接简化手工后缀截取、多余泛型借用、`map_or` 和 BT 裁剪后的单元素测试循环，没有新增 lint 忽略。

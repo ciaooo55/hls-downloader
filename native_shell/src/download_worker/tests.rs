@@ -685,32 +685,31 @@ fn duplicate_identity_requires_same_safe_request_shape() {
 
 #[test]
 fn same_url_with_different_media_selections_creates_separate_tasks() {
-    for mut original in [TaskSpec {
+    let original = TaskSpec {
         url: "https://cdn.test/video.mp4".into(),
         audio_url: "https://cdn.test/english.m4a".into(),
+        start_paused: true,
         ..Default::default()
-    }] {
-        original.start_paused = true;
-        let mut changed = original.clone();
-        changed.audio_url = "https://cdn.test/chinese.m4a".into();
-        let coordinator = CoreCoordinator::new(PersistentCore::in_memory().unwrap());
-        coordinator.dispatch_created(original).unwrap();
-        let events = coordinator.dispatch_created(changed.clone()).unwrap();
-        assert!(
-            events
-                .iter()
-                .any(|event| matches!(event.event, CoreEvent::TaskCreated { .. })),
-            "{events:?}"
-        );
-        let repeated = coordinator.dispatch_created(changed.clone()).unwrap();
-        assert!(repeated.iter().any(|event| matches!(&event.event,
-            CoreEvent::DuplicateOffered { action, .. } if action == "none"
-        )));
-        let core = coordinator.lock().unwrap();
-        assert_eq!(core.tasks().len(), 2);
-        let stored = core.task_spec("task-2").unwrap();
-        assert_eq!(stored.audio_url, changed.audio_url);
-    }
+    };
+    let mut changed = original.clone();
+    changed.audio_url = "https://cdn.test/chinese.m4a".into();
+    let coordinator = CoreCoordinator::new(PersistentCore::in_memory().unwrap());
+    coordinator.dispatch_created(original).unwrap();
+    let events = coordinator.dispatch_created(changed.clone()).unwrap();
+    assert!(
+        events
+            .iter()
+            .any(|event| matches!(event.event, CoreEvent::TaskCreated { .. })),
+        "{events:?}"
+    );
+    let repeated = coordinator.dispatch_created(changed.clone()).unwrap();
+    assert!(repeated.iter().any(|event| matches!(&event.event,
+        CoreEvent::DuplicateOffered { action, .. } if action == "none"
+    )));
+    let core = coordinator.lock().unwrap();
+    assert_eq!(core.tasks().len(), 2);
+    let stored = core.task_spec("task-2").unwrap();
+    assert_eq!(stored.audio_url, changed.audio_url);
 }
 
 #[test]

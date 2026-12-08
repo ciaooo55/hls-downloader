@@ -186,7 +186,7 @@ pub(super) fn merge_ttml_documents(texts: &[String]) -> Result<String, String> {
     let body = body_of(&document).ok_or("DASH TTML 字幕缺少 body")?;
     let range = body.range();
     let source = &first[range.clone()];
-    let merged = if source.ends_with("/>") {
+    let merged = if let Some(open) = source.strip_suffix("/>") {
         // `<body .../>`: reopen it to hold the appended children.
         let name_end = source[1..]
             .find(|ch: char| ch.is_whitespace() || ch == '/' || ch == '>')
@@ -195,7 +195,7 @@ pub(super) fn merge_ttml_documents(texts: &[String]) -> Result<String, String> {
         format!(
             "{}{}>{appended}</{name}>{}",
             &first[..range.start],
-            source[..source.len() - 2].trim_end(),
+            open.trim_end(),
             &first[range.end..]
         )
     } else {
