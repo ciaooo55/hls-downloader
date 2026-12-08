@@ -119,11 +119,12 @@ fn forward_workbench_on_pipe(
             break;
         }
         let connect_deadline = Instant::now() + remaining.min(Duration::from_millis(200));
+        let request_id = crate::core_feedback::next_request_id();
         match hls_client::NamedPipeClient::connect_with_deadline(pipe, connect_deadline).and_then(
             |mut client| {
                 client.request_with_deadline(
                     &CorePipeRequest::Command {
-                        request_id: 1,
+                        request_id,
                         command: CoreCommand::OpenMain {
                             launch_id: launch_id.clone(),
                         },
@@ -132,7 +133,10 @@ fn forward_workbench_on_pipe(
                 )
             },
         ) {
-            Ok(CorePipeResponse::Events { request_id: 1, .. }) => return Ok(()),
+            Ok(CorePipeResponse::Events {
+                request_id: response_id,
+                ..
+            }) if response_id == request_id => return Ok(()),
             Ok(CorePipeResponse::Error { code, message, .. })
                 if code != "ui_busy" && code != "ui_stopping" =>
             {

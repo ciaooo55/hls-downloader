@@ -18,11 +18,6 @@ export function extensionVersionLabel(version: string): string {
   return `版本 ${version}`
 }
 
-export function engineConnectionLabel(online: boolean, reconnecting: boolean): string {
-  if (online) return '下载引擎已连接'
-  return reconnecting ? '下载引擎正在重连' : '下载引擎未连接'
-}
-
 export function classifyEngineConnectionState(response: unknown): EngineConnectionState {
   if (response && typeof response === 'object' && (response as { ok?: unknown }).ok === true) {
     return 'online'

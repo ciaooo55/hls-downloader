@@ -1,8 +1,9 @@
+import { errorText } from './productCopy'
+
 // 「主程序」按钮的启动阶段。每个阶段都对应一层真实回执：
 //   connecting  浏览器 → Native Host 端口（宿主是否注册、能否连上 Core）
 //   launching   已请求桌面打开窗口，等待相同启动编号的回执
 //   ready       工作台窗口已显示
-//   requested   旧版 Core 不支持就绪回执，只能说“已请求打开”
 // 失败按可恢复操作分类，而不是只给一句“无法打开主程序”。
 
 export type LaunchFailure =
@@ -16,7 +17,7 @@ export type LaunchFailure =
   | 'timeout'
   | 'unknown'
 
-export type LaunchStage = 'connecting' | 'launching' | 'ready' | 'requested' | 'failed'
+export type LaunchStage = 'connecting' | 'launching' | 'ready' | 'failed'
 export type LaunchAction = 'retry' | 'keep_waiting' | 'install' | 'repair'
 
 export interface LaunchState {
@@ -59,13 +60,6 @@ export function launchView(state: LaunchState): LaunchView {
       return { tone: 'progress', title: '正在打开工作台…', detail: '窗口出现并可操作后，这里会显示「已打开」。', actions: [] }
     case 'ready':
       return { tone: 'success', title: '工作台已打开', detail: '', actions: [] }
-    case 'requested':
-      return {
-        tone: 'info',
-        title: '已请求打开工作台',
-        detail: '当前桌面端版本不会回报窗口是否就绪；若未看到窗口，请更新桌面端。',
-        actions: ['retry'],
-      }
     case 'failed':
       return failureView(state.failure || 'unknown', state.detail || '')
   }
@@ -168,11 +162,10 @@ export async function launchDesktop(deps: LaunchDeps): Promise<LaunchState> {
       return emit(failed(launchFailureCode((error as { code?: unknown })?.code), errorText(error)))
     }
     if (!response?.ok) return emit(failed(launchFailureCode(response?.code), String(response?.error || '')))
-    if (response.stage === 'requested' || response.verifiable === false) return emit({ stage: 'requested' })
     const sinceSequence = response.since_sequence
     const launchId = response.launch_id
     if (!Number.isSafeInteger(sinceSequence) || typeof launchId !== 'string' || !launchId) {
-      return emit({ stage: 'requested' })
+      return emit(failed('unknown', '主程序未返回有效的启动回执，请重启全部组件后重试'))
     }
     pending = { sinceSequence, launchId }
   }
@@ -195,8 +188,4 @@ export async function launchDesktop(deps: LaunchDeps): Promise<LaunchState> {
     await sleep(300)
   }
   return emit(failed('timeout', '', pending))
-}
-
-function errorText(error: unknown): string {
-  return error instanceof Error ? error.message : String(error || '')
 }

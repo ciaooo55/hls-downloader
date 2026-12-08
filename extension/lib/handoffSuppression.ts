@@ -7,7 +7,7 @@ export interface HandoffSuppression {
   kind: ResourceKind
 }
 
-const RESOURCE_KINDS = new Set<ResourceKind>(['hls', 'dash', 'media', 'file', 'magnet'])
+const RESOURCE_KINDS = new Set<ResourceKind>(['hls', 'dash', 'media', 'file'])
 
 export function hostForPage(value: string): string {
   try {

@@ -1,4 +1,4 @@
-use hls_client::{CoreEvent, EventEnvelope, TaskSnapshot};
+use hls_client::{CoreEvent, EventEnvelope, TaskSnapshot, TaskStatus};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 #[derive(Default)]
@@ -15,6 +15,9 @@ pub struct TaskList {
     pub query: String,
     pub sort: String,
     pub view_revision: u64,
+    /// A progress event changed a sort key under a progress-driven sort; the
+    /// re-sort waits for the next `flush_resort` (1 Hz) instead of every event.
+    resort_pending: bool,
 }
 
 pub struct TaskChange {
@@ -23,30 +26,53 @@ pub struct TaskChange {
 }
 
 fn terminal_notice(status: &str) -> Option<&'static str> {
-    match status {
-        "completed" | "done" => Some("下载完成"),
-        "failed" => Some("下载失败"),
+    match TaskStatus::parse(status)? {
+        TaskStatus::Completed => Some("下载完成"),
+        TaskStatus::Failed => Some("下载失败"),
         _ => None,
     }
 }
 
-impl TaskList {
-    pub fn toolbar_targets(&self) -> Vec<&TaskSnapshot> {
-        if self.selected.is_empty() {
-            let mut tasks: Vec<_> = self.tasks.values().collect();
-            tasks.sort_by(|a, b| {
-                a.queue_index
-                    .cmp(&b.queue_index)
-                    .then_with(|| a.task_id.cmp(&b.task_id))
-            });
-            tasks
-        } else {
-            self.visible
-                .iter()
-                .filter(|id| self.selected.contains(*id))
-                .filter_map(|id| self.tasks.get(id))
-                .collect()
+/// Lifecycle order for the "按状态" sort; unknown statuses sort last.
+fn status_rank(status: &str) -> u8 {
+    TaskStatus::parse(status).map_or(u8::MAX, |status| status as u8)
+}
+
+/// The sidebar bucket ("running", "queued", …) a status is counted and filtered under.
+fn nav_bucket(status: &str) -> Option<&'static str> {
+    let status = TaskStatus::parse(status)?;
+    Some(if status.is_running() {
+        "running"
+    } else {
+        match status {
+            TaskStatus::Queued => "queued",
+            TaskStatus::Paused => "paused",
+            TaskStatus::Completed => "completed",
+            TaskStatus::Failed | TaskStatus::Canceled => "failed",
+            _ => return None,
         }
+    })
+}
+
+impl TaskList {
+    /// Selected tasks in visible order (selection bar, context menu, Space).
+    pub fn selected_tasks(&self) -> Vec<&TaskSnapshot> {
+        self.visible
+            .iter()
+            .filter(|id| self.selected.contains(*id))
+            .filter_map(|id| self.tasks.get(id))
+            .collect()
+    }
+
+    /// Every task in queue order, including ones hidden by the filter ("start all" / "pause all").
+    pub fn all_tasks(&self) -> Vec<&TaskSnapshot> {
+        let mut tasks: Vec<_> = self.tasks.values().collect();
+        tasks.sort_by(|a, b| {
+            a.queue_index
+                .cmp(&b.queue_index)
+                .then_with(|| a.task_id.cmp(&b.task_id))
+        });
+        tasks
     }
 
     pub fn replace(&mut self, tasks: Vec<TaskSnapshot>, sequence: u64) {
@@ -126,18 +152,29 @@ impl TaskList {
         // changes require a model reorder.
         let was_visible = self.visible_set.contains(&id);
         let is_visible = self.tasks.get(&id).is_some_and(|task| self.matches(task));
-        let order_changed = match self.sort.split(':').next().unwrap_or("queue") {
-            "size" | "speed" | "eta" | "status" | "progress" => true,
-            "name" => !matches!(envelope.event, CoreEvent::TaskProgress { .. }),
-            _ => !matches!(envelope.event, CoreEvent::TaskProgress { .. }),
-        };
-        if was_visible != is_visible || order_changed {
+        let progress = matches!(envelope.event, CoreEvent::TaskProgress { .. });
+        if was_visible != is_visible || !progress {
             self.rebuild();
+        } else if matches!(
+            self.sort.split(':').next().unwrap_or("queue"),
+            "size" | "speed" | "eta" | "status" | "progress"
+        ) {
+            self.resort_pending = true;
         }
         Some(TaskChange { id, notice })
     }
 
+    /// Applies a re-sort deferred by progress events. Returns whether it ran.
+    pub fn flush_resort(&mut self) -> bool {
+        if !self.resort_pending {
+            return false;
+        }
+        self.rebuild();
+        true
+    }
+
     pub fn rebuild(&mut self) {
+        self.resort_pending = false;
         let mut rows: Vec<_> = self
             .tasks
             .values()
@@ -163,7 +200,7 @@ impl TaskList {
                     (done_a * total_b).cmp(&(done_b * total_a))
                 }
                 "eta" => a.eta_seconds.cmp(&b.eta_seconds),
-                "status" => a.status.cmp(&b.status),
+                "status" => status_rank(&a.status).cmp(&status_rank(&b.status)),
                 _ => a.queue_index.cmp(&b.queue_index),
             }
             .then_with(|| a.task_id.cmp(&b.task_id));
@@ -188,11 +225,9 @@ impl TaskList {
 
     fn matches(&self, task: &TaskSnapshot) -> bool {
         let filter = match self.filter.as_str() {
-            "running" => Self::is_running_status(&task.status),
-            "queued" => task.status == "queued",
-            "paused" => task.status == "paused",
-            "completed" => matches!(task.status.as_str(), "completed" | "done"),
-            "failed" => matches!(task.status.as_str(), "failed" | "canceled"),
+            bucket @ ("running" | "queued" | "paused" | "completed" | "failed") => {
+                nav_bucket(&task.status) == Some(bucket)
+            }
             value if value.starts_with("queue:") => {
                 (if task.queue_id.is_empty() {
                     "default"
@@ -217,35 +252,13 @@ impl TaskList {
         self.visible_set.contains(id)
     }
 
-    pub fn is_running_status(status: &str) -> bool {
-        matches!(
-            status,
-            "downloading"
-                | "recording"
-                | "processing"
-                | "merging"
-                | "remuxing"
-                | "finalizing"
-                | "checking"
-                | "parsing"
-                | "probing"
-        )
-    }
-
     pub fn nav_counts(&self) -> HashMap<String, i32> {
         let mut counts = HashMap::<String, i32>::new();
         for task in self.tasks.values() {
             *counts.entry("all".into()).or_default() += 1;
-            let status = if Self::is_running_status(&task.status) {
-                "running"
-            } else {
-                match task.status.as_str() {
-                    "completed" | "done" => "completed",
-                    "canceled" | "failed" => "failed",
-                    status => status,
-                }
-            };
-            *counts.entry(status.into()).or_default() += 1;
+            if let Some(bucket) = nav_bucket(&task.status) {
+                *counts.entry(bucket.into()).or_default() += 1;
+            }
             *counts
                 .entry(format!(
                     "category:{}",
@@ -448,7 +461,7 @@ mod tests {
         assert!(list.selected.is_empty());
     }
     #[test]
-    fn toolbar_targets_include_hidden_tasks_only_without_selection() {
+    fn all_tasks_ignore_filter_and_selection_while_selected_tasks_follow_both() {
         let mut pending = task("pending", 0);
         pending.status = "paused".into();
         let mut completed = task("completed", 1);
@@ -459,21 +472,17 @@ mod tests {
         };
         list.replace(vec![completed, pending], 5);
         assert_eq!(list.visible, vec!["completed"]);
-        assert_eq!(
-            list.toolbar_targets()
+        let ids = |tasks: Vec<&TaskSnapshot>| {
+            tasks
                 .iter()
-                .map(|task| task.task_id.as_str())
-                .collect::<Vec<_>>(),
-            vec!["pending", "completed"]
-        );
+                .map(|task| task.task_id.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(ids(list.all_tasks()), vec!["pending", "completed"]);
+        assert!(list.selected_tasks().is_empty());
         list.select("completed", false, false);
-        assert_eq!(
-            list.toolbar_targets()
-                .iter()
-                .map(|task| task.task_id.as_str())
-                .collect::<Vec<_>>(),
-            vec!["completed"]
-        );
+        assert_eq!(ids(list.all_tasks()), vec!["pending", "completed"]);
+        assert_eq!(ids(list.selected_tasks()), vec!["completed"]);
     }
     #[test]
     fn default_queue_includes_legacy_empty_ids_without_matching_named_queues() {
@@ -538,7 +547,7 @@ mod tests {
         };
         assert_eq!(update(5, "completed"), None);
         assert_eq!(update(6, "completed").as_deref(), Some("下载完成：a.mp4"));
-        assert_eq!(update(7, "done"), None);
+        assert_eq!(update(7, "completed"), None);
         assert_eq!(update(6, "failed"), None);
         assert_eq!(update(8, "downloading"), None);
         assert_eq!(update(9, "failed").as_deref(), Some("下载失败：a.mp4"));
@@ -567,6 +576,10 @@ mod tests {
             sequence: 6,
             event: CoreEvent::TaskProgress { snapshot: b },
         });
+        // Progress re-sorts are deferred to the 1 Hz flush.
+        assert_eq!(list.visible, vec!["b", "a"]);
+        assert!(list.flush_resort());
+        assert!(!list.flush_resort());
         assert_eq!(list.visible, vec!["a", "b"]);
         list.sort = "speed:asc".into();
         list.rebuild();
@@ -575,6 +588,7 @@ mod tests {
             sequence: 7,
             event: CoreEvent::TaskProgress { snapshot: a },
         });
+        assert!(list.flush_resort());
         assert_eq!(list.visible, vec!["b", "a"]);
     }
 

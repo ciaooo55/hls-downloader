@@ -1,9 +1,16 @@
-import { afterEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { pageBridgeEvents } from './pageBridge'
 
+// A zero-filled getRandomValues makes the hook's bridge nonce predictable here.
+const bridge = pageBridgeEvents('0'.repeat(32))
 const responseDescriptors = Object.getOwnPropertyDescriptors(Response.prototype)
+beforeEach(() => {
+  vi.spyOn(crypto, 'getRandomValues').mockImplementation((array: any) => array)
+})
 afterEach(() => {
   Object.defineProperties(Response.prototype, responseDescriptors)
   vi.unstubAllGlobals()
+  vi.restoreAllMocks()
 })
 
 it('bridges fetch/XHR metadata without consuming responses or carrying observations across pages', async () => {
@@ -40,12 +47,12 @@ it('bridges fetch/XHR metadata without consuming responses or carrying observati
   vi.stubGlobal('Element', class { attachShadow() {} })
   vi.stubGlobal('CustomEvent', class extends Event {
     detail: unknown
-    constructor(type: string, init: { detail: unknown }) { super(type); this.detail = init.detail }
+    constructor(type: string, init?: { detail?: unknown }) { super(type); this.detail = init?.detail }
   })
   const events: any[] = []
   let firstReport: () => void = () => {}
   const reported = new Promise<void>(resolve => { firstReport = resolve })
-  windowStub.addEventListener('__hls_downloader_resource__', event => {
+  windowStub.addEventListener(bridge.resource, event => {
     events.push(JSON.parse((event as CustomEvent).detail))
     firstReport()
   })
@@ -76,11 +83,11 @@ it('bridges fetch/XHR metadata without consuming responses or carrying observati
   const count = events.length
   // A hash change keeps the same logical page and can replay its observation.
   locationStub.href += '#comments'
-  windowStub.dispatchEvent(new Event('__hls_downloader_replay__'))
+  windowStub.dispatchEvent(new Event(bridge.replay))
   expect(events).toHaveLength(count + 1)
   expect(events.at(-1).url).toBe(direct.url)
   locationStub.href = 'https://www.youtube.com/watch?v=next_video'
-  windowStub.dispatchEvent(new Event('__hls_downloader_replay__'))
+  windowStub.dispatchEvent(new Event(bridge.replay))
   expect(events).toHaveLength(count + 1)
 
   // An ordinary media request started on the previous page is stale too.
@@ -160,9 +167,9 @@ it.each(['arrayBuffer', 'blob', 'xhr-arraybuffer', 'xhr-blob'])('recognizes an o
   vi.stubGlobal('Element', class { attachShadow() {} })
   vi.stubGlobal('CustomEvent', class extends Event {
     detail: unknown
-    constructor(type: string, init: { detail: unknown }) { super(type); this.detail = init.detail }
+    constructor(type: string, init?: { detail?: unknown }) { super(type); this.detail = init?.detail }
   })
-  const reported = new Promise<any>(resolve => windowStub.addEventListener('__hls_downloader_resource__', event => {
+  const reported = new Promise<any>(resolve => windowStub.addEventListener(bridge.resource, event => {
     const detail = JSON.parse((event as CustomEvent).detail)
     if (detail.inspection?.inspected) resolve(detail)
   }))
@@ -203,10 +210,10 @@ it.each(['json', 'text'] as const)('recognizes site metadata read through %s whe
   vi.stubGlobal('Element', class { attachShadow() {} })
   vi.stubGlobal('CustomEvent', class extends Event {
     detail: unknown
-    constructor(type: string, init: { detail: unknown }) { super(type); this.detail = init.detail }
+    constructor(type: string, init?: { detail?: unknown }) { super(type); this.detail = init?.detail }
   })
   const events: any[] = []
-  windowStub.addEventListener('__hls_downloader_resource__', event => {
+  windowStub.addEventListener(bridge.resource, event => {
     events.push(JSON.parse((event as CustomEvent).detail))
   })
   const hook = await import('../entrypoints/hooks.content')
@@ -283,10 +290,10 @@ it.each(['fetch', 'xhr'])('keeps rejected media responses out of the %s bridge',
   vi.stubGlobal('Element', class { attachShadow() {} })
   vi.stubGlobal('CustomEvent', class extends Event {
     detail: unknown
-    constructor(type: string, init: { detail: unknown }) { super(type); this.detail = init.detail }
+    constructor(type: string, init?: { detail?: unknown }) { super(type); this.detail = init?.detail }
   })
   const events: any[] = []
-  windowStub.addEventListener('__hls_downloader_resource__', event => events.push((event as CustomEvent).detail))
+  windowStub.addEventListener(bridge.resource, event => events.push((event as CustomEvent).detail))
   const hook = await import('../entrypoints/hooks.content')
   ;(hook.default as any).main()
   for (const status of [204, 205, 302, 403, 503]) {
@@ -350,12 +357,12 @@ it.each(['pushState', 'replaceState', 'popstate', 'pagehide', 'fragment'] as con
     vi.stubGlobal('Element', class { attachShadow() {} })
     vi.stubGlobal('CustomEvent', class extends Event {
       detail: unknown
-      constructor(type: string, init: { detail: unknown }) { super(type); this.detail = init.detail }
+      constructor(type: string, init?: { detail?: unknown }) { super(type); this.detail = init?.detail }
     })
     const events: any[] = []
     let inspected!: () => void
     const inspection = new Promise<void>(resolve => { inspected = resolve })
-    windowStub.addEventListener('__hls_downloader_resource__', event => {
+    windowStub.addEventListener(bridge.resource, event => {
       const detail = JSON.parse((event as CustomEvent).detail)
       events.push(detail)
       if (detail.inspection?.inspected) inspected()
@@ -435,17 +442,17 @@ it('extracts Bilibili __playinfo__ and playurl JSON on /en/video/ pages without 
   vi.stubGlobal('Element', class { attachShadow() {} })
   vi.stubGlobal('CustomEvent', class extends Event {
     detail: unknown
-    constructor(type: string, init: { detail: unknown }) { super(type); this.detail = init.detail }
+    constructor(type: string, init?: { detail?: unknown }) { super(type); this.detail = init?.detail }
   })
   const events: any[] = []
-  windowStub.addEventListener('__hls_downloader_resource__', event => {
+  windowStub.addEventListener(bridge.resource, event => {
     events.push(JSON.parse((event as CustomEvent).detail))
   })
   const hook = await import('../entrypoints/hooks.content')
   ;(hook.default as any).main()
 
   // Replay emits SSR window.__playinfo__ immediately with audioUrl.
-  windowStub.dispatchEvent(new Event('__hls_downloader_replay__'))
+  windowStub.dispatchEvent(new Event(bridge.replay))
   expect(events.some(event => event.url === video1080 && event.audioUrl === audio192 && event.siteVideoId === 'BV1xx411c7mD' && event.inspection?.inspected === true)).toBe(true)
 
   // Fetch of Bilibili playurl API also reports without consuming the original response.
@@ -474,7 +481,7 @@ it('extracts Bilibili __playinfo__ and playurl JSON on /en/video/ pages without 
   historyStub.replaceState(null, '', redirectedUrl)
   await new Promise<void>(resolve => queueMicrotask(resolve))
   events.length = 0
-  windowStub.dispatchEvent(new Event('__hls_downloader_replay__'))
+  windowStub.dispatchEvent(new Event(bridge.replay))
   expect(events.some(event => event.url === video1080 && event.audioUrl === audio192 && event.sourcePageUrl === redirectedUrl)).toBe(true)
 
   // SPA pushState to a new BV video ignores stale SSR window.__playinfo__ from Video A while capturing Video B's playurl fetch.
@@ -486,7 +493,7 @@ it('extracts Bilibili __playinfo__ and playurl JSON on /en/video/ pages without 
   events.length = 0
   historyStub.pushState(null, '', nextVideoPage)
   await new Promise<void>(resolve => queueMicrotask(resolve))
-  windowStub.dispatchEvent(new Event('__hls_downloader_replay__'))
+  windowStub.dispatchEvent(new Event(bridge.replay))
   expect(events).toEqual([])
 
   const nextPayload = {

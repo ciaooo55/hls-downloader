@@ -2,6 +2,7 @@ import { browser } from 'wxt/browser'
 import { localDownloadIntentUrl } from '../lib/resources'
 import { isDirectDownloadLink } from '../lib/directLink'
 import { desktopAcceptedHandoff } from '../lib/takeover'
+import { startIsolatedBridge } from '../lib/pageBridge'
 import {
   isForceTakeoverKey,
   isLikelyDownloadControl,
@@ -32,6 +33,8 @@ export default defineContentScript({
   matchOriginAsFallback: true,
   runAt: 'document_start',
   main(ctx) {
+    // Before any page script: adopt the MAIN hook's window-event nonce for content.ts.
+    startIsolatedBridge()
     let interceptLinks = false
     let linkSettings = { enabled: true, minimumBytes: 0 }
     if (import.meta.env.CHROME) {

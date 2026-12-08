@@ -30,7 +30,6 @@ pub enum ResourceKind {
     Live,
     Ftp,
     Sftp,
-    Torrent,
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
@@ -151,14 +150,6 @@ pub struct TaskSnapshot {
     pub downloaded_bytes: u64,
     pub total_bytes: Option<u64>,
     pub speed_bytes_per_sec: u64,
-    #[serde(default)]
-    pub peer_count: u32,
-    #[serde(default)]
-    pub seed_count: u32,
-    #[serde(default)]
-    pub uploaded_bytes: u64,
-    #[serde(default)]
-    pub upload_speed_bytes_per_sec: u64,
     pub eta_seconds: Option<u64>,
     pub active_workers: u32,
     pub completed_ranges: u64,
@@ -226,6 +217,8 @@ pub struct TaskSnapshot {
     pub scheduled_stop_at: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub source_page_url: String,
+    #[serde(default)]
+    pub paused_by_schedule: bool,
 }
 
 impl Default for TaskSnapshot {
@@ -240,10 +233,6 @@ impl Default for TaskSnapshot {
             downloaded_bytes: 0,
             total_bytes: None,
             speed_bytes_per_sec: 0,
-            peer_count: 0,
-            seed_count: 0,
-            uploaded_bytes: 0,
-            upload_speed_bytes_per_sec: 0,
             eta_seconds: None,
             active_workers: 0,
             completed_ranges: 0,
@@ -281,6 +270,7 @@ impl Default for TaskSnapshot {
             scheduled_start_at: String::new(),
             scheduled_stop_at: String::new(),
             source_page_url: String::new(),
+            paused_by_schedule: false,
         }
     }
 }
@@ -411,10 +401,6 @@ pub struct TaskSpec {
     pub completion_action: String,
     #[serde(default = "default_queue_id")]
     pub queue_id: String,
-    #[serde(default)]
-    pub torrent_selection: Vec<TorrentFileSelection>,
-    #[serde(default)]
-    pub torrent_piece_count: u64,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub source_page_url: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -471,8 +457,6 @@ impl Default for TaskSpec {
             scheduled_stop_at: String::new(),
             completion_action: String::new(),
             queue_id: default_queue_id(),
-            torrent_selection: Vec::new(),
-            torrent_piece_count: 0,
             source_page_url: String::new(),
             audio_url: String::new(),
             resource_key: String::new(),
@@ -520,22 +504,6 @@ impl Default for QueueProfile {
             completion_action: String::new(),
         }
     }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct TorrentFileEntry {
-    pub index: u32,
-    pub path: String,
-    pub size: u64,
-    #[serde(default)]
-    pub offset: u64,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct TorrentFileSelection {
-    pub index: u32,
-    pub path: String,
-    pub selected: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -689,20 +657,6 @@ pub enum CoreCommand {
     ArmTaskRefresh {
         task_id: String,
     },
-    ProbeTorrent {
-        source: String,
-    },
-    SelectTorrentFiles {
-        source: String,
-        selections: Vec<TorrentFileSelection>,
-    },
-    GetTaskTorrentFiles {
-        task_id: String,
-    },
-    SetTaskTorrentFiles {
-        task_id: String,
-        selections: Vec<TorrentFileSelection>,
-    },
     DiscoverCastDevices {
         mode: String,
     },
@@ -801,10 +755,6 @@ impl std::fmt::Debug for CoreCommand {
             Self::ProbeUrl { .. } => "ProbeUrl",
             Self::RefreshTaskRequest { .. } => "RefreshTaskRequest",
             Self::ArmTaskRefresh { .. } => "ArmTaskRefresh",
-            Self::ProbeTorrent { .. } => "ProbeTorrent",
-            Self::SelectTorrentFiles { .. } => "SelectTorrentFiles",
-            Self::GetTaskTorrentFiles { .. } => "GetTaskTorrentFiles",
-            Self::SetTaskTorrentFiles { .. } => "SetTaskTorrentFiles",
             Self::DiscoverCastDevices { .. } => "DiscoverCastDevices",
             Self::CastToDevice { .. } => "CastToDevice",
             Self::ShareMedia { .. } => "ShareMedia",
@@ -834,6 +784,27 @@ pub struct PlayerTrack {
     pub title: String,
     pub language: String,
     pub selected: bool,
+}
+
+/// Severity used to present a notice in native clients.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ToastLevel {
+    Info,
+    Success,
+    Warning,
+    Error,
+}
+
+impl ToastLevel {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Info => "info",
+            Self::Success => "success",
+            Self::Warning => "warning",
+            Self::Error => "error",
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -884,25 +855,6 @@ pub enum CoreEvent {
         label: String,
         variants: Vec<StreamVariant>,
     },
-    TorrentProbeResult {
-        source: String,
-        name: String,
-        total_size: u64,
-        files: Vec<TorrentFileEntry>,
-        magnet: bool,
-    },
-    TorrentSelectionResult {
-        source: String,
-        selections: Vec<TorrentFileSelection>,
-        total_size: u64,
-    },
-    TaskTorrentFiles {
-        task_id: String,
-        source: String,
-        files: Vec<TorrentFileEntry>,
-        selections: Vec<TorrentFileSelection>,
-        total_size: u64,
-    },
     CastDevices {
         devices: Vec<CastDeviceInfo>,
     },
@@ -949,7 +901,10 @@ pub enum CoreEvent {
         message: String,
     },
     Toast {
-        level: String,
+        level: ToastLevel,
+        message: String,
+    },
+    PowerActionCleared {
         message: String,
     },
     HarvestResult {
@@ -1167,10 +1122,6 @@ mod tests {
                 downloaded_bytes: 4,
                 total_bytes: Some(8),
                 speed_bytes_per_sec: 4,
-                peer_count: 0,
-                seed_count: 0,
-                uploaded_bytes: 0,
-                upload_speed_bytes_per_sec: 0,
                 eta_seconds: Some(1),
                 active_workers: 1,
                 completed_ranges: 1,
@@ -1208,6 +1159,7 @@ mod tests {
                 scheduled_start_at: String::new(),
                 scheduled_stop_at: String::new(),
                 source_page_url: String::new(),
+                paused_by_schedule: false,
             },
         };
         // 与下面那些测试保持同一种序列化方式：直接 to_value，不给 CoreEvent 另造一个
@@ -1367,48 +1319,6 @@ mod tests {
         let encoded = serde_json::to_value(&command).unwrap();
         let restored: CoreCommand = serde_json::from_value(encoded).unwrap();
         assert_eq!(restored, command);
-    }
-
-    #[test]
-    fn torrent_probe_and_selection_contract_roundtrip() {
-        let selection = TorrentFileSelection {
-            index: 2,
-            path: "media/clip.mp4".into(),
-            selected: true,
-        };
-        let command = CoreCommand::SelectTorrentFiles {
-            source: "C:/Downloads/demo.torrent".into(),
-            selections: vec![selection.clone()],
-        };
-        let encoded = serde_json::to_value(&command).unwrap();
-        assert_eq!(encoded["kind"], "select_torrent_files");
-        let restored: CoreCommand = serde_json::from_value(encoded).unwrap();
-        assert_eq!(restored, command);
-        let event = CoreEvent::TorrentProbeResult {
-            source: "demo.torrent".into(),
-            name: "demo".into(),
-            total_size: 42,
-            files: vec![TorrentFileEntry {
-                index: 2,
-                path: "media/clip.mp4".into(),
-                size: 42,
-                offset: 0,
-            }],
-            magnet: false,
-        };
-        let value = serde_json::to_value(event).unwrap();
-        assert_eq!(value["kind"], "torrent_probe_result");
-        assert_eq!(value["files"][0]["index"], 2);
-        let task_command = CoreCommand::SetTaskTorrentFiles {
-            task_id: "task-7".into(),
-            selections: vec![selection.clone()],
-        };
-        let task_value = serde_json::to_value(&task_command).unwrap();
-        assert_eq!(task_value["kind"], "set_task_torrent_files");
-        assert_eq!(
-            serde_json::from_value::<CoreCommand>(task_value).unwrap(),
-            task_command
-        );
     }
 
     #[test]

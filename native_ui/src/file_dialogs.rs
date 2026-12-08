@@ -12,10 +12,10 @@ pub fn files(owner: Option<i64>, purpose: FileDialog) -> Result<Vec<String>, Str
     let mut path = vec![0u16; 65_536];
     let save = purpose == FileDialog::ExportTasks;
     let filter: Vec<u16> = match purpose {
-        FileDialog::ImportTasks => "可导入的文件\0*.torrent;*.magnet;*.url;*.urls;*.txt;*.json;*.metalink;*.meta4;*.m3u;*.m3u8;*.mpd;*.htm;*.html\0所有文件\0*.*\0\0",
+        FileDialog::ImportTasks => "可导入的文件\0*.url;*.urls;*.txt;*.json;*.metalink;*.meta4;*.m3u;*.m3u8;*.mpd;*.htm;*.html\0所有文件\0*.*\0\0",
         FileDialog::ExportTasks => "任务列表 (*.json)\0*.json\0CSV 表格 (*.csv)\0*.csv\0文本链接 (*.txt;*.urls)\0*.txt;*.urls\0\0",
         FileDialog::RequestBody => "所有文件\0*.*\0\0",
-        FileDialog::OpenFile => "支持的文件\0*.torrent;*.magnet;*.url;*.txt;*.json;*.metalink;*.meta4;*.mp4;*.mkv;*.m3u8;*.zip\0所有文件\0*.*\0\0",
+        FileDialog::OpenFile => "支持的文件\0*.url;*.txt;*.json;*.metalink;*.meta4;*.mp4;*.mkv;*.m3u8;*.zip\0所有文件\0*.*\0\0",
     }.encode_utf16().collect();
     let extension: Vec<u16> = "json\0".encode_utf16().collect();
     // SAFETY: `OPENFILENAMEW` is a `#[repr(C)]` struct of plain integers and pointers;
@@ -411,33 +411,6 @@ pub fn folder(owner: Option<i64>) -> Result<Option<String>, String> {
 #[cfg(not(windows))]
 pub fn folder(_owner: Option<i64>) -> Result<Option<String>, String> {
     Err("文件夹选择器需要 Windows".into())
-}
-
-#[allow(dead_code)]
-pub fn confirm(owner: Option<i64>, title: &str, message: &str) -> bool {
-    #[cfg(windows)]
-    {
-        use windows_sys::Win32::UI::WindowsAndMessaging::{
-            MessageBoxW, IDYES, MB_DEFBUTTON2, MB_ICONWARNING, MB_YESNO,
-        };
-        let title: Vec<u16> = title.encode_utf16().chain(Some(0)).collect();
-        let message: Vec<u16> = message.encode_utf16().chain(Some(0)).collect();
-        // SAFETY: `title` and `message` are valid NUL-terminated UTF-16 buffers outliving `MessageBoxW`;
-        // `owner` is either null or the caller's window handle.
-        unsafe {
-            MessageBoxW(
-                owner.map_or(std::ptr::null_mut(), |h| h as _),
-                message.as_ptr(),
-                title.as_ptr(),
-                MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2,
-            ) == IDYES
-        }
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = (owner, title, message);
-        false
-    }
 }
 
 pub fn open(target: &str) -> Result<(), String> {

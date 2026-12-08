@@ -28,7 +28,7 @@ describe('resource handoff and playback', () => {
 
   it('passes only valid bounded replay headers and retains later credentials', () => {
     const headers = replayableRequestHeaders({ 'Bad:Name': 'x', control: 'x\x01y', folded: 'yes\r\n', Connection: 'Keep-Alive, X-Local', 'x-local': 'private',
-      ['__proto__']: 'x', constructor: 'x', prototype: 'x', oversized: 'z'.repeat(32769), authorization: ' Bearer demo ' })
+      ['__proto__']: 'x', constructor: 'x', prototype: 'x', oversized: 'z'.repeat(32769), authorization: ' Bearer demo ' }, true)
     expect(Object.entries(headers)).toEqual([['authorization', 'Bearer demo']])
   })
 

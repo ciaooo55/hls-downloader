@@ -129,7 +129,6 @@ function patchIcon(container: HTMLElement, name: string, label = '') {
 function resourceKindLabel(item: MediaResource) {
   if (item.kind === 'hls') return 'HLS'
   if (item.kind === 'dash') return 'DASH'
-  if (item.kind === 'magnet') return '\u78c1\u529b'
   if (item.kind === 'file') return '\u6587\u4ef6'
   const suffix = resourceSuffix(item)
   if (item.mimeType?.toLowerCase().startsWith('audio/') || /^\.(?:aac|flac|m4a|mp3|oga|ogg|opus|wav)$/i.test(suffix)) return '\u97f3\u9891'

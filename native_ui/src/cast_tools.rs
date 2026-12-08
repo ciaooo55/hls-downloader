@@ -20,7 +20,6 @@ enum Pending {
     RestoreCurrent(String),
     Control,
     Preference,
-    Capabilities,
 }
 
 #[derive(Clone)]
@@ -42,6 +41,7 @@ struct CastUiState {
     session_label: String,
     session_status: String,
     session_url: String,
+    playing: bool,
     can_pause: bool,
     can_play: bool,
     can_seek: bool,
@@ -72,6 +72,7 @@ impl Default for CastUiState {
             session_label: String::new(),
             session_status: String::new(),
             session_url: String::new(),
+            playing: false,
             can_pause: false,
             can_play: false,
             can_seek: false,
@@ -99,7 +100,6 @@ pub struct CastTools {
     preferred: RefCell<String>,
     sequence: Cell<u64>,
     session: Cell<u64>,
-    controls_supported: Cell<bool>,
     rescan_after_discover: Cell<bool>,
     next_poll: Cell<Instant>,
     refresh_when_idle: Cell<bool>,
@@ -195,7 +195,6 @@ impl CastTools {
             preferred: RefCell::new(String::new()),
             sequence: Cell::new(0),
             session: Cell::new(0),
-            controls_supported: Cell::new(false),
             rescan_after_discover: Cell::new(false),
             next_poll: Cell::new(Instant::now()),
             refresh_when_idle: Cell::new(false),
@@ -226,12 +225,6 @@ impl CastTools {
         );
         if bootstrap {
             this.restore(None);
-            this.send(
-                CorePipeRequest::Capabilities {
-                    request_id: (this.id)(),
-                },
-                Pending::Capabilities,
-            );
             this.control("status");
         }
         Ok(this)
@@ -309,6 +302,7 @@ impl CastTools {
         window.set_session_label(st.session_label.clone().into());
         window.set_session_status(st.session_status.clone().into());
         window.set_session_url(st.session_url.clone().into());
+        window.set_playing(st.playing);
         window.set_can_pause(st.can_pause);
         window.set_can_play(st.can_play);
         window.set_can_seek(st.can_seek);
@@ -562,13 +556,6 @@ impl CastTools {
         if !self.state.borrow().active && action != "status" {
             return;
         }
-        if action != "status" && !self.controls_supported.get() {
-            self.set_notice(
-                "warning",
-                "下载引擎版本不匹配，暂不支持投屏控制，请重启或更新全部组件",
-            );
-            return;
-        }
         let request = if action == "status" {
             CorePipeRequest::Command {
                 request_id: (self.id)(),
@@ -724,6 +711,8 @@ impl CastTools {
                 status,
                 media_url,
                 supported_actions,
+                playing,
+                paused,
                 position_seconds,
                 duration_seconds,
                 position_available,
@@ -748,6 +737,7 @@ impl CastTools {
                     if !media_url.is_empty() || !active {
                         st.session_url = media_url.clone();
                     }
+                    st.playing = *playing && !*paused;
                     st.can_play = supported_actions.iter().any(|s| s == "play");
                     st.can_pause = supported_actions.iter().any(|s| s == "pause");
                     st.can_seek =
@@ -780,8 +770,7 @@ impl CastTools {
         }
         let id = match response {
             CorePipeResponse::Events { request_id, .. }
-            | CorePipeResponse::Handoffs { request_id, .. }
-            | CorePipeResponse::Capabilities { request_id, .. } => Some(*request_id),
+            | CorePipeResponse::Handoffs { request_id, .. } => Some(*request_id),
             CorePipeResponse::Error { request_id, .. } => *request_id,
             _ => None,
         };
@@ -984,12 +973,6 @@ impl CastTools {
             }
             Pending::Control => self.update_state(|st| st.busy = false),
             Pending::Preference => {}
-            Pending::Capabilities => {
-                if let CorePipeResponse::Capabilities { commands, .. } = response {
-                    self.controls_supported
-                        .set(commands.iter().any(|s| s == "cast_control_generation"));
-                }
-            }
         }
     }
 
@@ -997,7 +980,6 @@ impl CastTools {
         // Let in-flight replies drain before queuing the refresh. Clearing the
         // map does not drain the bounded worker queue and can lose these reads.
         self.sequence.set(0);
-        self.controls_supported.set(false);
         self.rescan_after_discover.set(false);
         self.update_state(|st| st.active = false);
         self.refresh_when_idle.set(true);
@@ -1015,12 +997,6 @@ impl CastTools {
         });
         self.restore_current();
         self.restore(None);
-        self.send(
-            CorePipeRequest::Capabilities {
-                request_id: (self.id)(),
-            },
-            Pending::Capabilities,
-        );
         self.control("status");
     }
 }

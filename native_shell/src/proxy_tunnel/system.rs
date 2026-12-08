@@ -130,7 +130,7 @@ fn lookup_url(url: &str, allow_https: bool) -> Result<Option<String>, String> {
     if url.contains('\0') {
         return Err("目标地址无效".into());
     }
-    let url: Vec<_> = url.encode_utf16().chain(Some(0)).collect();
+    let url = crate::win_reg::wide(url);
     let mut list = ProxyList {
         count: 0,
         entries: ptr::null_mut(),

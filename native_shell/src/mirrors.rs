@@ -1,5 +1,7 @@
 //! Identity-safe HTTP mirrors. An empty list is a no-op.
 
+use crate::http_engine::{compare_validators, ValidatorMatch, Validators};
+
 const MAX_MIRRORS: usize = 16;
 const MAX_MIRROR_URL_LENGTH: usize = 8192;
 
@@ -58,34 +60,42 @@ pub fn normalize_mirror_urls(primary: &str, mirrors: &[String]) -> Vec<String> {
     result
 }
 
-pub fn mirror_identity_compatible(
+/// How far a mirror's probe proves it serves the primary's entity.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MirrorIdentity {
+    Mismatch,
+    /// Only equal known lengths: usable for a new download, not for old bytes.
+    LengthOnly,
+    /// A shared strong validator is equal.
+    Validated,
+}
+
+pub fn mirror_identity(
     primary_len: Option<u64>,
     primary_etag: &str,
     candidate_len: Option<u64>,
     candidate_etag: &str,
-) -> bool {
+) -> MirrorIdentity {
     let lengths_match = match (primary_len, candidate_len) {
-        (Some(left), Some(right)) if left != right => return false,
+        (Some(left), Some(right)) if left != right => return MirrorIdentity::Mismatch,
         (Some(_), Some(_)) => true,
         _ => false,
     };
-    let left = strong_etag(primary_etag);
-    let right = strong_etag(candidate_etag);
-    if !left.is_empty() && !right.is_empty() {
-        return left == right;
-    }
-    // Equal known lengths are sufficient when a CDN omits strong ETags. If
-    // either length is unknown, require matching strong ETags instead of
-    // admitting a mirror whose resource identity cannot be verified.
-    lengths_match
-}
-
-fn strong_etag(value: &str) -> String {
-    let etag = value.trim();
-    if etag.to_ascii_lowercase().starts_with("w/") {
-        String::new()
-    } else {
-        etag.to_string()
+    // Last-Modified is origin-local, so only strong ETags are compared across hosts.
+    let primary = Validators {
+        etag: primary_etag,
+        last_modified: "",
+    };
+    let candidate = Validators {
+        etag: candidate_etag,
+        last_modified: "",
+    };
+    match compare_validators(primary, candidate) {
+        ValidatorMatch::Conflict => MirrorIdentity::Mismatch,
+        ValidatorMatch::Confirmed => MirrorIdentity::Validated,
+        // If either length is unknown, nothing identifies the mirror's entity.
+        ValidatorMatch::Unverified if lengths_match => MirrorIdentity::LengthOnly,
+        ValidatorMatch::Unverified => MirrorIdentity::Mismatch,
     }
 }
 
@@ -148,38 +158,41 @@ mod tests {
 
     #[test]
     fn weak_etag_does_not_block_length_match() {
-        assert!(mirror_identity_compatible(
-            Some(10),
-            "W/\"1\"",
-            Some(10),
-            "W/\"2\""
-        ));
-        assert!(!mirror_identity_compatible(
-            Some(10),
-            "\"abc\"",
-            Some(10),
-            "\"xyz\""
-        ));
-        assert!(mirror_identity_compatible(
-            Some(10),
-            "\"abc\"",
-            Some(10),
-            ""
-        ));
+        assert_eq!(
+            mirror_identity(Some(10), "W/\"1\"", Some(10), "W/\"2\""),
+            MirrorIdentity::LengthOnly
+        );
+        assert_eq!(
+            mirror_identity(Some(10), "\"abc\"", Some(10), "\"xyz\""),
+            MirrorIdentity::Mismatch
+        );
+        assert_eq!(
+            mirror_identity(Some(10), "\"abc\"", Some(10), ""),
+            MirrorIdentity::LengthOnly
+        );
+        assert_eq!(
+            mirror_identity(Some(10), "\"abc\"", Some(10), "\"abc\""),
+            MirrorIdentity::Validated
+        );
     }
 
     #[test]
     fn unknown_length_requires_matching_strong_etag() {
-        assert!(!mirror_identity_compatible(Some(10), "", None, ""));
-        assert!(!mirror_identity_compatible(None, "", None, ""));
-        assert!(mirror_identity_compatible(
-            None, "\"same\"", None, "\"same\""
-        ));
-        assert!(!mirror_identity_compatible(
-            None,
-            "W/\"same\"",
-            None,
-            "W/\"same\""
-        ));
+        assert_eq!(
+            mirror_identity(Some(10), "", None, ""),
+            MirrorIdentity::Mismatch
+        );
+        assert_eq!(
+            mirror_identity(None, "", None, ""),
+            MirrorIdentity::Mismatch
+        );
+        assert_eq!(
+            mirror_identity(None, "\"same\"", None, "\"same\""),
+            MirrorIdentity::Validated
+        );
+        assert_eq!(
+            mirror_identity(None, "W/\"same\"", None, "W/\"same\""),
+            MirrorIdentity::Mismatch
+        );
     }
 }

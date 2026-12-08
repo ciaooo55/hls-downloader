@@ -51,8 +51,8 @@ const READY_MAX_ENTRIES: usize = 256;
 
 struct ReadyTaskState {
     /// Authoritative in-memory segment readiness (`relative_posix -> byte_len`).
-    /// Cold-initialized once from `dash_vod_segments.json`, legacy per-segment marker files,
-    /// and `playback-ready/index.tsv`; kept up to date by `mark_ready` and `reset_ready`.
+    /// Cold-initialized once from `dash_vod_segments.json` and `playback-ready/index.tsv`;
+    /// kept up to date by `mark_ready` and `reset_ready`.
     segments: HashMap<String, u64>,
     /// Cold-loaded crash-recovery slots from `vod_segments.json` (which indexes by slot number
     /// without storing file extensions). Never re-read from disk on hot `is_ready` misses, and
@@ -155,63 +155,6 @@ fn load_ready_index_from_disk(marker_dir: &Path, segments: &mut HashMap<String, 
     }
 }
 
-fn read_legacy_marker_file(path: &Path) -> Option<u64> {
-    use std::io::Read;
-    fs::File::open(path).ok().and_then(|file| {
-        let mut size = String::new();
-        file.take(21).read_to_string(&mut size).ok()?;
-        let trimmed = size.trim();
-        (trimmed.len() <= 20)
-            .then(|| trimmed.parse::<u64>().ok())
-            .flatten()
-            .filter(|&parsed| parsed > 0)
-    })
-}
-
-fn load_legacy_markers_from_dir(
-    marker_root: &Path,
-    dir: &Path,
-    depth: usize,
-    segments: &mut HashMap<String, u64>,
-) {
-    if depth > 4 {
-        return;
-    }
-    let Ok(entries) = fs::read_dir(dir) else {
-        return;
-    };
-    let tmp_prefix = format!(".{READY_INDEX_FILE}");
-    for entry in entries.flatten() {
-        let Ok(file_type) = entry.file_type() else {
-            continue;
-        };
-        if file_type.is_symlink() {
-            continue;
-        }
-        let path = entry.path();
-        if file_type.is_dir() {
-            load_legacy_markers_from_dir(marker_root, &path, depth + 1, segments);
-            continue;
-        }
-        if !file_type.is_file() {
-            continue;
-        }
-        if depth == 0 {
-            let name = entry.file_name();
-            let name = name.to_string_lossy();
-            if name == READY_INDEX_FILE || name.starts_with(&tmp_prefix) {
-                continue;
-            }
-        }
-        let Some(rel) = relative_file(marker_root, &path) else {
-            continue;
-        };
-        if let Some(size) = read_legacy_marker_file(&path) {
-            segments.insert(rel, size);
-        }
-    }
-}
-
 /// Crash-recovery cold loader for `dash_vod_segments.json`: reconstructs verified DASH segment
 /// sizes if `index.tsv` missed a dirty tail batch before an abrupt exit.
 fn load_dash_checkpoint_into(root: &Path, segments: &mut HashMap<String, u64>) {
@@ -290,7 +233,6 @@ fn load_ready_state_from_disk(root: &Path) -> ReadyTaskState {
     let mut segments = HashMap::new();
     load_dash_checkpoint_into(root, &mut segments);
     if marker_dir_created {
-        load_legacy_markers_from_dir(&marker_dir, &marker_dir, 0, &mut segments);
         load_ready_index_from_disk(&marker_dir, &mut segments);
     }
     let hls_checkpoint_slots = load_hls_checkpoint_slots(&root.join("vod_segments.json"));
@@ -440,7 +382,7 @@ fn flush_ready_index(marker_dir: &Path, segments: &HashMap<String, u64>) -> std:
     // Preview markers are ephemeral UI playback hints, never durability checkpoints:
     // coalesce into one un-fsynced index file to avoid per-segment NTFS/AV write storms.
     fs::write(&temporary, payload.as_bytes())?;
-    super::hls::replace_file_atomic(&temporary, &marker_dir.join(READY_INDEX_FILE))
+    crate::atomic_replace::replace_file(&temporary, &marker_dir.join(READY_INDEX_FILE))
 }
 
 fn insert_ready_state<'a>(
@@ -724,7 +666,8 @@ fn write_priority(root: &Path, name: &str, value: &str) -> Result<(), String> {
     // 请求可能晚于任务删除到达；不能让播放器重新创建刚清理掉的缓存目录。
     let temporary = root.join(format!(".{name}.tmp"));
     fs::write(&temporary, value).map_err(|error| error.to_string())?;
-    super::hls::replace_file_atomic(&temporary, &root.join(name)).map_err(|error| error.to_string())
+    crate::atomic_replace::replace_file(&temporary, &root.join(name))
+        .map_err(|error| error.to_string())
 }
 
 #[cfg(test)]
@@ -828,15 +771,10 @@ mod tests {
         assert!(!is_ready(&root, "segments/000010.ts"));
         flush_ready(&root).unwrap();
 
-        // Simulated process restart reloads flushed index entries and legacy per-segment files.
-        fs::create_dir_all(root.join("playback-ready/legacy")).unwrap();
-        fs::create_dir_all(root.join("legacy")).unwrap();
-        fs::write(root.join("legacy/old.ts"), b"ABCD").unwrap();
-        fs::write(root.join("playback-ready/legacy/old.ts"), b"4").unwrap();
+        // Simulated process restart reloads the current index.
         forget_byte_priority(&root);
         assert!(is_ready(&root, "segments/000000.ts"));
         assert!(!is_ready(&root, "segments/000010.ts"));
-        assert!(is_ready(&root, "legacy/old.ts"));
 
         forget_byte_priority(&root);
         fs::remove_dir_all(root).unwrap();
@@ -980,7 +918,7 @@ mod tests {
         assert_eq!(ready_disk_loads(&root), 1);
 
         // 3. Hot-polling missing segments (like `playback.rs` 50ms waits) must never re-read
-        // checkpoints or legacy markers from disk.
+        // checkpoints from disk.
         for _ in 0..100 {
             assert!(!is_ready(&root, "segments/000005.ts"));
             assert!(!is_ready(&root, "audio/segments/000009.aac"));

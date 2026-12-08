@@ -1,4 +1,4 @@
-use crate::{ResourceKind, TaskSnapshot, TaskSpec, TorrentFileSelection, DEFAULT_QUEUE_ID};
+use crate::{ResourceKind, TaskSnapshot, TaskSpec, DEFAULT_QUEUE_ID};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -57,8 +57,6 @@ struct ExportTask {
     audio_url: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     source_page_url: String,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    torrent_selection: Vec<TorrentFileSelection>,
     #[serde(default, deserialize_with = "deserialize_resource_kind")]
     resource_kind: Option<ResourceKind>,
     #[serde(default)]
@@ -106,7 +104,6 @@ impl From<&TaskSnapshot> for ExportTask {
             url: redact_export_url(&task.url),
             audio_url: String::new(),
             source_page_url: String::new(),
-            torrent_selection: Vec::new(),
             resource_kind: Some(task.resource_kind),
             status: task.status.clone(),
             downloaded_bytes: task.downloaded_bytes,
@@ -206,7 +203,6 @@ pub fn import_tasks(text: &str) -> Result<Vec<TaskSpec>, String> {
                 url: url.to_string(),
                 audio_url,
                 source_page_url: crate::motw::redact_url(&task.source_page_url),
-                torrent_selection: task.torrent_selection,
                 resource_kind,
                 title: task.title,
                 filename: task.filename,
@@ -243,7 +239,7 @@ pub(crate) fn export_tasks_with_media(
     tasks: &[TaskSnapshot],
     task_ids: &[String],
     requested_format: &str,
-    mut media: HashMap<String, (String, Vec<TorrentFileSelection>)>,
+    mut media: HashMap<String, String>,
 ) -> Result<(String, String, usize), String> {
     let selected: HashSet<&str> = task_ids.iter().map(String::as_str).collect();
     let mut tasks: Vec<&TaskSnapshot> = tasks
@@ -301,12 +297,11 @@ pub(crate) fn export_tasks_with_media(
                 .into_iter()
                 .map(|task| {
                     let mut entry = ExportTask::from(task);
-                    if let Some((audio_url, torrent_selection)) = media.remove(&task.task_id) {
+                    if let Some(audio_url) = media.remove(&task.task_id) {
                         entry.audio_url = redact_export_url(&audio_url);
                         if !audio_url.is_empty() {
                             entry.source_page_url = crate::motw::redact_url(&task.source_page_url);
                         }
-                        entry.torrent_selection = torrent_selection;
                     }
                     entry
                 })

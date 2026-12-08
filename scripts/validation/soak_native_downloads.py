@@ -37,7 +37,7 @@ def resource_growth(samples):
 
 
 def main():
-    from smoke_v7_resource_boundaries import Core, seeded_progress
+    from smoke_v7_resource_boundaries import Core, seeded_tasks
 
     parser = argparse.ArgumentParser()
     parser.add_argument('--engine', type=Path, required=True)
@@ -112,7 +112,7 @@ def main():
                 'handles': core.ps.num_handles(), 'cpu_seconds': sum(core.ps.cpu_times()[:2])}
 
     try:
-        report['seeded_progress'] = seeded_progress(args.engine, root)
+        report['seeded_tasks'] = seeded_tasks(args.engine, root)
         save()
         with Core(args.engine, root) as core:
             began = time.monotonic()

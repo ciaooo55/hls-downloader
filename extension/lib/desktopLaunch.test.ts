@@ -73,9 +73,10 @@ describe('launchDesktop', () => {
     expect(resumed.result.stage).toBe('ready')
   })
 
-  it('never claims 已打开 when an old Core cannot report readiness', async () => {
+  it('rejects a malformed launch receipt', async () => {
     const { result } = await run([{ ok: true, activated: true }])
-    expect(result.stage).toBe('requested')
+    expect(result.stage).toBe('failed')
+    expect(result.failure).toBe('unknown')
     expect(launchView(result).title).not.toContain('已打开')
   })
 

@@ -88,11 +88,6 @@ def main():
                             parent = 'av_scan::tests::timeout_terminates_scanner_process'
                             output, elapsed = execute([str(binary), parent, '--exact'], f'{package}-{index}')
                             check['classification'] = 'helper exercised by real scanner-timeout regression'
-                        elif name == 'download_worker::tests::torrent_publication_scanner_fixture':
-                            # The parent supplies staged files and scanner exit codes to this subprocess.
-                            parent = 'download_worker::tests::multifile_torrent_scan_precedes_publication_and_preserves_selected_file_results'
-                            output, elapsed = execute([str(binary), parent, '--exact'], f'{package}-{index}')
-                            check['classification'] = 'helper exercised by BT scan/publication regression'
                         elif name == 'subtitle_audio_source::tests::decode_disguised_hls_audio':
                             # The existing fixture owns its HTTP server and real media generation.
                             started = time.monotonic()

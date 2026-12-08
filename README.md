@@ -3,8 +3,8 @@
 
   <h1>HLS Downloader</h1>
 
-  <p><strong>不只是 m3u8 下载器，而是一套面向 Windows 的现代下载工作台。</strong></p>
-  <p>多线程文件加速 · HLS · DASH · 双轨音视频合流 · FTP/SFTP · BitTorrent · 浏览器接管 · 本地播放 · 局域网投屏</p>
+  <p><strong>面向 Windows 的原生下载器，支持边下边看与投屏。</strong></p>
+  <p>多线程文件加速 · HLS · DASH · 双轨音视频合流 · FTP/SFTP · 浏览器接管 · 本地播放 · 局域网投屏</p>
 
   <p>
     <strong>简体中文</strong> · <a href="README_EN.md">English</a>
@@ -21,7 +21,9 @@
 
 ---
 
-HLS Downloader 是一款面向 Windows 的原生桌面下载管理器，将普通 HTTP/HTTPS 多线程加速下载、HLS/DASH 流媒体与双轨音视频合流、FTP/FTPS、SFTP、BitTorrent，以及浏览器下载接管统一纳入一个可恢复、可追踪的持久化任务队列。
+HLS Downloader 是一款面向 Windows 的原生桌面下载管理器，将普通 HTTP/HTTPS 多线程加速下载、HLS/DASH 流媒体与双轨音视频合流、FTP/FTPS、SFTP，以及浏览器下载接管统一纳入一个可恢复、可追踪的持久化任务队列。
+
+下载是主要流程；看到网页视频后，可以开始下载，再从同一任务选择边下边看或投屏。播放和投屏作为按需使用的辅助功能，关闭播放器或停止投屏后，下载继续进行。
 
 与传统“关闭窗口即中断下载”的工具不同，HLS Downloader 的所有活动传输与任务状态都由独立的后台 **Rust Core** 持有，原生桌面工作台、浏览器扩展与轻量进度/确认弹窗均通过本地 IPC 与其协作。即使关闭主界面、播放器或浏览器，正在执行的下载任务依然稳健运行。
 
@@ -35,8 +37,7 @@ Windows x64 用户请前往 [GitHub Releases](https://github.com/ciaooo55/hls-do
 
 ### 安装与数据
 
-- **10.x 原地升级**：10.x 系列沿用统一配置与 `%LOCALAPPDATA%\HLS Downloader\v7` 数据目录，覆盖安装自动保留已有任务、站点规则与本地加密凭据（Portable 便携版数据独立保存在程序目录下的 `data/`）。
-- **早期版本（5.x）**：旧版 Tauri/Python 架构的数据格式与当前原生 Core 不兼容，请先备份已下载文件后全新安装。
+项目尚未正式发布，只维护当前接口与数据格式。安装版的数据位于 `%LOCALAPPDATA%\HLS Downloader\v7`；Portable 便携版数据独立保存在程序目录下的 `data/`。开发中的结构调整不提供旧数据迁移。
 
 ### 系统要求
 
@@ -47,7 +48,7 @@ Windows x64 用户请前往 [GitHub Releases](https://github.com/ciaooo55/hls-do
 | 运行环境 | 纯原生 Rust + Slint 构建，无需安装 Java / JRE 或额外运行库 |
 | 安装权限 | EXE / MSI 默认安装到当前用户的 `%LOCALAPPDATA%\HLSDownloader`。首次安装时 Windows 可能提示提升权限。覆盖升级需要 Windows Installer 的提升权限。Portable ZIP 可解压到用户可写目录直接运行。 |
 | 浏览器扩展 | Chrome、Edge 等 Chromium 系浏览器或 Firefox（Manifest V3） |
-| 显示与缩放 | 最低分辨率 1024×600，支持系统高 DPI 缩放与浅色 / 深色 / 跟随系统主题 |
+| 显示与缩放 | 最小窗口 560×360，推荐 1024×600 或更大，支持系统高 DPI 缩放与浅色 / 深色 / 跟随系统主题 |
 
 ## ✨ 为什么用它
 
@@ -55,7 +56,7 @@ Windows x64 用户请前往 [GitHub Releases](https://github.com/ciaooo55/hls-do
 | --- | --- |
 | ⚡ **多线程加速与断点续传**<br>支持 HTTP Range 动态尾块拆分、断点恢复、全局与单任务限速，以及签名链接过期后的刷新续传（保留已下载进度）。 | 🎬 **流媒体与双轨无损合流**<br>支持点播/直播 HLS（`.m3u8`）、DASH（`.mpd`）及音视频分离双轨流（如 Bilibili `.m4s`），支持精确画质选择与 FFmpeg 无损 `.mp4` 封装。 |
 | 🌐 **顺滑的浏览器接管**<br>提供网页视频悬停一键画质胶囊、弹窗搜索筛选与批量下载，支持标准确认弹窗与一键静默快速下载。 | 🧠 **独立 Rust Core 守护**<br>Core 独立持有 SQLite 状态与 DPAPI 加密凭据，并通过 Win32 Job Object 托管子进程，界面退出或异常不留孤儿进程。 |
-| 📦 **全协议统一队列**<br>HTTP/HTTPS、HLS/DASH、FTP/FTPS、SFTP（含 HTTP/SOCKS 代理隧道）与 BitTorrent/Magnet 共享同一套命名队列与计划调度。 | 🧩 **高效桌面工作台**<br>配备可折叠右侧任务检视抽屉（实时速度曲线与分片状态图）、通配符批量建任务、抓站同步、远程 ZIP 预览与 CLI 工具。 |
+| 📦 **全协议统一队列**<br>HTTP/HTTPS、HLS/DASH、FTP/FTPS、SFTP（含 HTTP/SOCKS 代理隧道）共享同一套命名队列与计划调度。 | 🧩 **高效桌面工作台**<br>配备可折叠右侧任务检视抽屉（实时速度曲线与分片状态图）、通配符批量建任务、抓站同步、远程 ZIP 预览与 CLI 工具。 |
 | 📺 **边播边下与局域网投屏**<br>独立窗口的 `libmpv` 播放器，支持兼容流媒体与 Range 文件边下边播，并可推送至局域网 DLNA / Chromecast / TVBox 设备。 | 🛟 **稳健安装与升级回滚**<br>安装与升级流程自动协调运行中进程、注册 Native Messaging Host，并在异常时支持安全回滚以保护已有数据。 |
 
 ## 🔌 支持范围
@@ -67,7 +68,6 @@ Windows x64 用户请前往 [GitHub Releases](https://github.com/ciaooo55/hls-do
 | DASH（`.mpd` / 双轨 `.m4s`） | ✅ | 多轨道流媒体与分离音视频并发下载、FFmpeg 自动无损混流 `.mp4` |
 | FTP / FTPS | ✅ | 多连接传输、断点续传、HTTP CONNECT / SOCKS 代理隧道 |
 | SFTP | ✅ | 原生 SSH 文件传输、主机密钥校验与代理隧道 |
-| BitTorrent / Magnet | ✅ | 种子探测、多文件勾选与磁力链接下载 |
 | 浏览器扩展 | ✅ | Chromium（Chrome / Edge）与 Firefox Manifest V3 + Native Messaging |
 | 高级资源工具与 CLI | ✅ | 命令行控制、静态站点抓取同步、远程 ZIP 目录预览（见 [工具指南](docs/free-edition.md)） |
 | 本地播放与边播边下 | ✅ | 独立窗口的 `libmpv` 播放，支持已就绪分片/区间边下边播 |
@@ -97,7 +97,7 @@ flowchart LR
     UI["Rust + Slint 工作台 / Presenter"] <-->|Named Pipe IPC| C
     CLI["HLSDownloaderCli"] <-->|Named Pipe IPC| C
     C --> DB[(SQLite + DPAPI)]
-    C --> E["HTTP · HLS · DASH · FTP · SFTP · BT"]
+    C --> E["HTTP · HLS · DASH · FTP · SFTP"]
     C --> M["FFmpeg Muxer · libmpv Player · LAN Cast"]
 ```
 
@@ -145,6 +145,7 @@ pnpm run build
 更多文档与开发参考：
 
 - [完整文档索引](docs/README.md) · [命令行、抓站同步与远程 ZIP 预览](docs/free-edition.md)
+- [下载器架构梳理与改造记录](docs/architecture/download-first-review/README.md) · [连续五轮实施记录](docs/architecture/download-first-review/iterations.md)
 - [运行架构](docs/architecture/v7-architecture.md) · [模块职责映射](docs/architecture/v7-module-map.md) · [源码布局说明](docs/architecture/source-layout-and-history.md)
 - [安装、升级与数据目录](docs/guides/v7-local-upgrade.md) · [下载缓存与边播边下](docs/guides/download-cache-and-playback.md)
 - [维护脚本入口](scripts/README.md) · [验证状态说明](docs/validation/v7-verification.md)

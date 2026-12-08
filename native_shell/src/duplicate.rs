@@ -11,12 +11,12 @@ pub fn canonicalize_url(url: &str) -> String {
 
 pub fn suggest_duplicate_action(status: &str, output_missing: bool) -> &'static str {
     match status {
-        "paused" | "pausing" => "resume",
-        "failed" | "canceled" | "unsupported" => "retry",
-        "queued" | "awaiting_selection" | "awaiting_confirmation" => "start",
+        "paused" => "resume",
+        "failed" | "canceled" => "retry",
+        "queued" => "start",
         "completed" | "done" if output_missing => "retry",
         "completed" | "done" => "open",
-        "downloading" | "recording" | "merging" | "checking" | "parsing" => "focus",
+        status if hls_protocol::status_is(status, hls_protocol::TaskStatus::is_running) => "focus",
         _ => "none",
     }
 }

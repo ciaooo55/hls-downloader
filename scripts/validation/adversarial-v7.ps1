@@ -56,7 +56,7 @@ function Invoke-Gate {
 function Assert-ArchitectureBoundary {
     & (Join-Path $PSScriptRoot 'verify-native-boundaries.ps1')
     if ($LASTEXITCODE -ne 0) { throw 'Native client architecture boundary failed.' }
-    $nativeHostSource = Join-Path $repo 'native_clients\src\native_host.rs'
+    $nativeHostSource = Join-Path $repo 'native_clients\src\native_host\transport.rs'
     if (-not (Select-String -LiteralPath $nativeHostSource -Pattern 'connect_or_start_core' -Quiet)) {
         throw 'Native Host cold-start boundary is missing.'
     }

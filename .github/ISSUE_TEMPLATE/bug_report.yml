@@ -34,7 +34,7 @@ body:
       label: 问题所属范围 / Affected Component
       options:
         - Desktop UI (Slint 主工作台 / 检视抽屉 / 确认与进度弹窗 / 设置)
-        - Rust Core (HTTP / HLS / DASH / FTP / SFTP / BT 下载引擎与混流)
+        - Rust Core (HTTP / HLS / DASH / FTP / SFTP 下载引擎与混流)
         - Browser Extension - Chromium (Chrome / Edge 扩展接管与嗅探)
         - Browser Extension - Firefox (Firefox 扩展接管与嗅探)
         - Media & Cast (内置 libmpv 播放 / 在线字幕 / DLNA / Chromecast / TVBox)

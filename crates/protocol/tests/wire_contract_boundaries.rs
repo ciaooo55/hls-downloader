@@ -357,7 +357,7 @@ fn request_debug_output_is_the_variant_name_only() {
 }
 
 #[test]
-fn request_defaults_keep_older_clients_compatible() {
+fn requests_apply_current_optional_field_defaults() {
     let list: CorePipeRequest =
         serde_json::from_value(json!({"type": "list_tasks", "request_id": 3})).unwrap();
     assert_eq!(
@@ -623,15 +623,12 @@ fn minimal_settings_response_fills_documented_defaults() {
         ("queue_active_days", json!("1,2,3,4,5,6,7")),
         ("proxy_mode", json!("system")),
         ("task_sort", json!("queue:asc")),
-        ("bt_upload_limit_kib", json!(1024)),
-        ("bt_max_connections", json!(200)),
         ("progress_window_enabled", json!(true)),
         ("complete_popup_enabled", json!(true)),
         ("download_subtitles", json!(true)),
         ("skip_ad_segments", json!(true)),
         ("hls_remux_ts_to_mp4", json!(true)),
         ("av_scan_fail_on_threat", json!(true)),
-        ("bt_enable_dht", json!(true)),
         ("speed_limit_enabled", json!(false)),
         ("default_cookie_configured", json!(false)),
         ("proxy_url", json!("")),
@@ -745,7 +742,6 @@ fn resource_kinds_use_snake_case_and_default_to_file() {
         (ResourceKind::Live, "live"),
         (ResourceKind::Ftp, "ftp"),
         (ResourceKind::Sftp, "sftp"),
-        (ResourceKind::Torrent, "torrent"),
     ] {
         assert_eq!(to_json(&kind), json!(wire));
         assert_eq!(

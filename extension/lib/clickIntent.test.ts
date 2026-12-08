@@ -128,7 +128,7 @@ describe('download click intent', () => {
     expect(isLikelyDownloadUrl('https://cdn.test/legacy.f4v')).toBe(true)
     expect(isLikelyDownloadUrl('https://mirror.test/pkg.metalink')).toBe(true)
     expect(isLikelyDownloadUrl('https://mirror.test/pkg.meta4')).toBe(true)
-    expect(isLikelyDownloadUrl('magnet:?xt=urn:btih:abc')).toBe(true)
+    expect(isLikelyDownloadUrl('magnet:?xt=urn:btih:abc')).toBe(false)
     expect(isLikelyDownloadUrl('https://site.test/get?download=1')).toBe(true)
     expect(isLikelyDownloadUrl('https://site.test/get?download=true')).toBe(true)
     expect(isLikelyDownloadUrl('https://site.test/export?export=1')).toBe(true)
@@ -173,7 +173,7 @@ describe('download click intent', () => {
 
   it('accepts only downloader-owned schemes from data download targets', () => {
     expect(resolveDownloadTarget('../file.zip', 'https://site.test/watch/page')).toBe('https://site.test/file.zip')
-    expect(resolveDownloadTarget('magnet:?xt=urn:btih:abc', 'https://site.test/watch')).toBe('magnet:?xt=urn:btih:abc')
+    expect(resolveDownloadTarget('magnet:?xt=urn:btih:abc', 'https://site.test/watch')).toBe('')
     expect(resolveDownloadTarget('javascript:download()', 'https://site.test/watch')).toBe('')
     expect(resolveDownloadTarget('\uFEFFjavascript:alert(1)', 'https://site.test/watch')).toBe('')
     expect(resolveDownloadTarget('ms-msdt:foo', 'https://site.test/watch')).toBe('')

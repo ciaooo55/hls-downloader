@@ -4,7 +4,7 @@ import { downloadSelectionKey, localDownloadIntentUrl } from '../lib/resources'
 import { mediaPushRequestId, resolveMediaPushResource, SPLIT_AUDIO_PUSH_ERROR } from '../lib/mediaPush'
 import { isSniffCurrentPageCommand, openMediaPanelCommandDispatch, shouldAggregateTabMedia } from '../lib/sniffCommand'
 import { NativeBridge, NativeBridgeError, NativeHostError, isDefiniteUnsentNativeError, type NativePortLike } from '../lib/nativeBridge'
-import { boundedConfidence, canonicalMediaUrl, capturedRequestIdentity, classifyDownload, classifyPlaybackSource, classifyResource, compactResources, isConcreteDownloadMime, isShortLivedMediaSignatureUsable, mergeResources, normalizeHost, pageIdentity, pageResourceKey, pruneExpiredResources, replayableRequestHeaders, resourceBelongsToFrame, resourceFingerprint, resourceId, resourceRequestIdentity, shouldTakeover, suggestedResourceFilename, usesShortLivedMediaSignature, type DownloadClickIntent, type MediaResource } from '../lib/resources'
+import { boundedConfidence, canonicalMediaUrl, capturedRequestIdentity, classifyDownload, classifyPlaybackSource, classifyResource, compactResources, isConcreteDownloadMime, isShortLivedMediaSignatureUsable, isSiteHostExcluded, mergeResources, normalizeHost, pageIdentity, pageResourceKey, pruneExpiredResources, replayableRequestHeaders, resourceBelongsToFrame, resourceFingerprint, resourceId, resourceRequestIdentity, shouldTakeover, suggestedResourceFilename, usesShortLivedMediaSignature, type DownloadClickIntent, type MediaResource } from '../lib/resources'
 import { RequestChainStore, replayablePostRequest, requestHeader, responseHeader, responseIdentity, type RequestChain, type DownloadLike } from '../lib/requestChain'
 import { browserCleanupAction, canContinueTakeover, canResumeBrowserDownload, desktopAcceptedHandoff, localFileTaskReadiness, handoffTerminalStatus, type BrowserHandoffPayload } from '../lib/takeover'
 import {
@@ -25,7 +25,8 @@ import { inspectDashResource } from '../lib/dashInspection'
 import { isMediaResponseStatus } from '../lib/manifestSniff'
 import { contentDispositionFilename } from '../lib/contentDisposition'
 import { adaptiveInspectionKey, InspectionCache } from '../lib/inspectionCache'
-import { cookieHeaderForUrl, cookieLookupUrl, cookieMatchesUrl, cookiePartitionKeyForSrcdoc, cookiePartitionSite, cookiePermissionAllows, isCookieHostPermissionError, isSrcdocCookieHostPermissionError, normalizeCookiePermissionHosts, replayCookieIdentity, type ReplayCookie, type SrcdocFrameContext } from '../lib/browserCookies'
+import { cookieHeaderForUrl, cookiePermissionAllows, normalizeCookiePermissionHosts, type ReplayCookie } from '../lib/browserCookies'
+import { cookieRecordsFor, cookiesFor, tabHasCookiesForUrl } from '../lib/browserCookieAccess'
 import { detectBrowserFamily, stableBrowserClientId } from '../lib/browserClient'
 import { isEarlyDirectDownloadResponse, type ObservedDownloadResource } from '../lib/directResponse'
 import { canAccelerateBrowserDownload, clickIntentPollsForKind, earlyTakeoverRequiresClick } from '../lib/fileTakeover'
@@ -243,7 +244,7 @@ async function checkAcceleratedDownloadCookies(
     return { ok: false }
   }
   try {
-    const cookies = await cookieRecordsFor(targetUrl, pageUrl, tabId, frameId, true)
+    const cookies = await cookieRecordsFor((await settings()).authorizedCookieHosts, targetUrl, pageUrl, tabId, frameId, true)
     if (cookieHeaderForUrl(cookies, targetUrl).trim() !== requestCookie) return { ok: false }
     return { ok: true, resourceCookies: cookies }
   } catch {
@@ -779,6 +780,26 @@ function replayMetadata(value: Record<string, string> | undefined): Record<strin
       .filter(([key, value]) => Boolean(key && value) && !SENSITIVE_REPLAY_KEY.test(key))
       .slice(0, 12),
   )
+}
+
+// Request headers and POST bodies are captured only while takeover is on and the
+// site is not excluded. webRequest listeners are synchronous, so they read this
+// mirror of storage; defaults match settings() until storage answers.
+const requestCapture = { enabled: true, excludedHosts: [] as string[] }
+
+function applyRequestCaptureSettings(values: Record<string, unknown>): void {
+  if ('enabled' in values) requestCapture.enabled = values.enabled !== false
+  if ('excludedHosts' in values) {
+    requestCapture.excludedHosts = Array.isArray(values.excludedHosts)
+      ? values.excludedHosts.map(value => normalizeHost(String(value || ''))).filter(Boolean)
+      : []
+  }
+  requestChains.forgetCaptured(chain => requestCaptureAllowed([...chain.urls, chain.pageUrl]))
+}
+
+function requestCaptureAllowed(urls: Array<string | undefined>): boolean {
+  if (!requestCapture.enabled) return false
+  return !urls.some(value => isSiteHostExcluded(normalizeHost(value || ''), requestCapture.excludedHosts))
 }
 
 async function settings() {
@@ -1357,175 +1378,14 @@ async function sendCapturedResource(tabId: number, resource: Omit<MediaResource,
   await browser.tabs.sendMessage(tabId, message).catch(() => undefined)
 }
 
-async function srcdocPartitionKeyForFrame(
-  tabId: number,
-  frameId: number,
-  getPartitionKey: (details: { tabId: number, frameId: number }) => Promise<{ partitionKey: { topLevelSite?: string } }>,
-): Promise<{ topLevelSite: string, hasCrossSiteAncestor: boolean } | undefined> {
-  const context = await browser.tabs.sendMessage(
-    tabId,
-    { type: 'srcdoc-partition-context' },
-    { frameId },
-  ).catch(() => undefined) as SrcdocFrameContext | undefined
-  if (!context || typeof context.href !== 'string' || typeof context.origin !== 'string'
-    || context.href.split(/[?#]/, 1)[0] !== 'about:srcdoc'
-    || !Array.isArray(context.ancestorOrigins) || context.ancestorOrigins.some(origin => typeof origin !== 'string')) return undefined
-
-  let topLevel: { partitionKey: { topLevelSite?: string } }
-  try {
-    topLevel = await getPartitionKey({ tabId, frameId: 0 })
-  } catch (error) {
-    if (isCookieHostPermissionError(error)) return undefined
-    throw error
-  }
-  return cookiePartitionKeyForSrcdoc(topLevel.partitionKey?.topLevelSite || '', context)
-}
-
-async function cookieRecordsFor(url: string, pageUrl = '', tabId = -1, frameId = 0, allPaths = false): Promise<ReplayCookie[]> {
-  const cookieUrl = cookieLookupUrl(url)
-  if (!cookieUrl) return []
-  const config = await settings()
-  if (!cookiePermissionAllows(cookieUrl, pageUrl, config.authorizedCookieHosts)) return []
-  // 容器和隐私窗口必须使用发起媒体请求的标签页 Cookie store。
-  const stores = tabId >= 0 ? await browser.cookies.getAllCookieStores() : []
-  const storeId = stores.find(store => store.tabIds.includes(tabId))?.id
-  if (tabId >= 0 && !storeId) throw new Error('无法读取当前标签页的 Cookie 存储；请重新打开网页后重试')
-  type PartitionKey = { topLevelSite?: string, hasCrossSiteAncestor?: boolean }
-  const cookieApi = browser.cookies as typeof browser.cookies & {
-    getPartitionKey?: (details: { tabId: number, frameId: number }) => Promise<{ partitionKey: PartitionKey }>
-  }
-  const fallbackSite = cookiePartitionSite(pageUrl)
-  const effectiveFrameId = Number.isInteger(frameId) && frameId >= 0 ? frameId : 0
-  let partitionKey: PartitionKey | undefined
-  if (tabId >= 0 && cookieApi.getPartitionKey) {
-    try {
-      partitionKey = (await cookieApi.getPartitionKey({ tabId, frameId: effectiveFrameId })).partitionKey
-    } catch (error) {
-      if (effectiveFrameId > 0 && isSrcdocCookieHostPermissionError(error)) {
-        partitionKey = await srcdocPartitionKeyForFrame(
-          tabId,
-          effectiveFrameId,
-          details => cookieApi.getPartitionKey!(details),
-        )
-      } else if (isCookieHostPermissionError(error) || /No frame with id/i.test(errorText(error))) {
-        partitionKey = fallbackSite ? { topLevelSite: fallbackSite } : undefined
-      } else {
-        throw error
-      }
-    }
-  } else if (fallbackSite) {
-    partitionKey = { topLevelSite: fallbackSite }
-  }
-  const target = new URL(cookieUrl)
-  const queries: Array<{ url?: string, domain?: string }> = [{ url: cookieUrl }]
-  const isIpLiteral = /^(?:\d{1,3}\.){3}\d{1,3}$/.test(target.hostname) || target.hostname.includes(':')
-  if (allPaths) {
-    // 清单未播放到的分片/密钥也需要自己的 Path Cookie；只导出目标主机适用的记录。
-    queries.push({ domain: target.hostname })
-    if (!isIpLiteral) {
-      const labels = target.hostname.split('.')
-      for (let i = 1; i < labels.length - 1; i += 1) {
-        queries.push({ domain: labels.slice(i).join('.') })
-      }
-    }
-  }
-  const collected = new Map<string, ReplayCookie>()
-  for (const query of queries) {
-    const base = { ...query, ...(storeId ? { storeId } : {}) }
-    const values = await browser.cookies.getAll(base)
-    const partitioned = partitionKey?.topLevelSite
-      ? await browser.cookies.getAll({ ...base, partitionKey }) : []
-    for (const cookie of [...values.filter(cookie => !cookie.partitionKey?.topLevelSite), ...partitioned]) {
-      const record: ReplayCookie = {
-        name: cookie.name, value: cookie.value, domain: cookie.domain, path: cookie.path,
-        hostOnly: cookie.hostOnly, secure: cookie.secure,
-        ...(cookie.expirationDate === undefined ? {} : { expirationDate: cookie.expirationDate }),
-        ...(cookie.partitionKey ? { partitionKey: cookie.partitionKey } : {}),
-      }
-      // 按每条 Cookie 的 Path 构造 URL，仅检查 Domain/Secure/有效期；发送时再匹配实际 Path。
-      if (!cookieMatchesUrl(record, allPaths ? target.origin + record.path : cookieUrl)) continue
-      collected.set(replayCookieIdentity(record), record)
-    }
-  }
-  const result = [...collected.values()]
-  if (result.length > 256 || JSON.stringify(result).length > 128 * 1024) {
-    throw new Error('当前站点 Cookie 超出下载上下文限制；请清理本站过期登录数据后重试')
-  }
-  return result
-}
-
-async function cookiesFor(url: string, pageUrl = '', tabId = -1, frameId = 0): Promise<string> {
-  return cookieHeaderForUrl(await cookieRecordsFor(url, pageUrl, tabId, frameId), url)
-}
-
-async function tabHasCookiesForUrl(url: string, pageUrl = '', tabId = -1, frameId = 0): Promise<boolean> {
-  const cookieUrl = cookieLookupUrl(url)
-  if (!cookieUrl) return false
-  try {
-    const stores = tabId >= 0 ? await browser.cookies.getAllCookieStores() : []
-    const storeId = stores.find(store => store.tabIds.includes(tabId))?.id
-    if (tabId >= 0 && !storeId) return true
-    const base = { url: cookieUrl, ...(storeId ? { storeId } : {}) }
-    const unpartitioned = await browser.cookies.getAll(base)
-    if (unpartitioned.some(cookie => !cookie.partitionKey?.topLevelSite && cookieMatchesUrl({
-      name: cookie.name, value: cookie.value, domain: cookie.domain, path: cookie.path,
-      hostOnly: cookie.hostOnly, secure: cookie.secure,
-      ...(cookie.expirationDate === undefined ? {} : { expirationDate: cookie.expirationDate }),
-    }, cookieUrl))) {
-      return true
-    }
-    type PartitionKey = { topLevelSite?: string, hasCrossSiteAncestor?: boolean }
-    const cookieApi = browser.cookies as typeof browser.cookies & {
-      getPartitionKey?: (details: { tabId: number, frameId: number }) => Promise<{ partitionKey: PartitionKey }>
-    }
-    const fallbackSite = cookiePartitionSite(pageUrl)
-    const effectiveFrameId = Number.isInteger(frameId) && frameId >= 0 ? frameId : 0
-    let partitionKey: PartitionKey | undefined
-    if (tabId >= 0 && cookieApi.getPartitionKey) {
-      try {
-        partitionKey = (await cookieApi.getPartitionKey({ tabId, frameId: effectiveFrameId })).partitionKey
-      } catch {
-        partitionKey = fallbackSite ? { topLevelSite: fallbackSite } : undefined
-      }
-    } else if (fallbackSite) {
-      partitionKey = { topLevelSite: fallbackSite }
-    }
-    if (!partitionKey?.topLevelSite) return false
-    const partitioned = await browser.cookies.getAll({ ...base, partitionKey })
-    return partitioned.some(cookie => cookieMatchesUrl({
-      name: cookie.name, value: cookie.value, domain: cookie.domain, path: cookie.path,
-      hostOnly: cookie.hostOnly, secure: cookie.secure,
-      ...(cookie.expirationDate === undefined ? {} : { expirationDate: cookie.expirationDate }),
-      partitionKey: cookie.partitionKey,
-    }, cookieUrl))
-  } catch {
-    return true
-  }
-}
-
-function isDefiniteUnsentError(error: unknown): boolean {
-  if (typeof isDefiniteUnsentNativeError === 'function') {
-    return isDefiniteUnsentNativeError(error)
-  }
-  return Boolean(
-    error
-    && typeof error === 'object'
-    && (error as { name?: unknown }).name === 'NativeBridgeError'
-    && (error as { definiteUnsent?: unknown }).definiteUnsent === true,
-  )
-}
-
 function nativeErrorCode(error: unknown): string {
   // 端口仍在但请求超时：宿主或 Core 卡住，归为下载引擎无响应。
-  return typeof NativeHostError === 'function' && error instanceof NativeHostError ? error.code : 'core_unreachable'
+  return error instanceof NativeHostError ? error.code : 'core_unreachable'
 }
 
 async function native(message: Record<string, unknown>, timeoutMs?: number): Promise<any> {
   if (!nativeBridge) {
-    const error = typeof NativeBridgeError === 'function'
-      ? new NativeBridgeError('插件连接尚未初始化', 'bridge_closed', true)
-      : Object.assign(new Error('插件连接尚未初始化'), { name: 'NativeBridgeError', code: 'bridge_closed', definiteUnsent: true })
-    return Promise.reject(error)
+    throw new NativeBridgeError('插件连接尚未初始化', 'bridge_closed', true)
   }
   const identity = extensionIdentity()
   const operation = String(message.op || '')
@@ -1625,7 +1485,7 @@ async function inspectAdaptive(resource: Omit<MediaResource, 'id' | 'seenAt'>, t
         if (identity.referer) inspectionHeaders.referer = identity.referer
         if (identity.origin) inspectionHeaders.origin = identity.origin
         if (chain || sameOrigin || url === normalized.url) {
-          const cookie = await cookiesFor(url, sourcePageUrl, tabId, resource.frameId ?? 0)
+          const cookie = await cookiesFor((await settings()).authorizedCookieHosts, url, sourcePageUrl, tabId, resource.frameId ?? 0)
           if (cookie) inspectionHeaders.cookie = cookie
         }
         if (!isCurrentPage()) throw new Error('媒体来源页面已变化')
@@ -1776,16 +1636,15 @@ async function resourceRequest(
     ...(resolvedFrameId !== undefined ? { frameId: resolvedFrameId } : {}),
   }
   const pageUrl = await topLevelPageUrl(resource.tabId ?? -1, resource.pageUrl || '')
-  const requireSuccessfulRequest = resource.kind !== 'magnet'
   const findChain = () => {
     if (options.browserDownload) {
-      return findBrowserDownloadChain(options.browserDownload, Date.now(), resource.tabId, requireSuccessfulRequest)
+      return findBrowserDownloadChain(options.browserDownload, Date.now(), resource.tabId, true)
     }
     const found = resource.tabId !== undefined && resource.tabId >= 0
       ? requestChains.find({ url: resource.url, referrer: pageUrl, frameId: resource.frameId,
-        requestId: resource.replayContext?.request_id, responseIdentity: resource.responseIdentity }, Date.now(), resource.tabId, requireSuccessfulRequest)
+        requestId: resource.replayContext?.request_id, responseIdentity: resource.responseIdentity }, Date.now(), resource.tabId, true)
       : requestChains.find({ url: resource.url, referrer: pageUrl, frameId: resource.frameId,
-        requestId: resource.replayContext?.request_id, responseIdentity: resource.responseIdentity }, Date.now(), undefined, requireSuccessfulRequest)
+        requestId: resource.replayContext?.request_id, responseIdentity: resource.responseIdentity }, Date.now(), undefined, true)
     return !resource.method || found?.method.toUpperCase() === resource.method.toUpperCase() ? found : undefined
   }
   let chain = !options.browserDownload && usesShortLivedMediaSignature(resource)
@@ -1804,14 +1663,14 @@ async function resourceRequest(
     || requestChains.resolve({
       url: resource.url, referrer: pageUrl, frameId: resource.frameId,
       requestId: resource.replayContext?.request_id, responseIdentity: resource.responseIdentity,
-    }, Date.now(), resource.tabId !== undefined && resource.tabId >= 0 ? resource.tabId : undefined, requireSuccessfulRequest).kind === 'ambiguous'
+    }, Date.now(), resource.tabId !== undefined && resource.tabId >= 0 ? resource.tabId : undefined, true).kind === 'ambiguous'
   )
   const mustVerifyIdentity = hasResponseIdentity && (!alreadyObserved || isAmbiguousIdentity())
   const skipChainPollForFreshSignedFile = !mustVerifyIdentity
     && resource.kind === 'file'
     && usesShortLivedMediaSignature(resource)
     && isShortLivedMediaSignatureUsable(resource)
-  if (!chain && (!options.allowUnverified || mustVerifyIdentity) && !skipChainPollForFreshSignedFile && resource.kind !== 'magnet') {
+  if (!chain && (!options.allowUnverified || mustVerifyIdentity) && !skipChainPollForFreshSignedFile) {
     // A visible URL is not by itself a browser request. Replaying a page
     // controller or stale signed gateway without a successful response chain
     // is how HTML pages became download tasks. Close the short observation
@@ -1904,13 +1763,16 @@ async function resourcePayload(
       if (!snapshot) {
         snapshot = origin === new URL(resource.url).origin && options.resourceCookies !== undefined
           ? Promise.resolve(options.resourceCookies)
-          : cookieRecordsFor(requestUrl, pageUrl, effectiveTabId, effectiveFrameId, true)
+          : cookieRecordsFor((await settings()).authorizedCookieHosts, requestUrl, pageUrl, effectiveTabId, effectiveFrameId, true)
         cookieSnapshots.set(origin, snapshot)
       }
       const cookies = await snapshot
       if (origin === new URL(resource.url).origin) resourceCookie = cookieHeaderForUrl(cookies, resource.url)
       const context = {
-        request_headers: replayableRequestHeaders(requestHeaders),
+        request_headers: replayableRequestHeaders(
+          requestHeaders,
+          cookiePermissionAllows(requestUrl, pageUrl, (await settings()).authorizedCookieHosts),
+        ),
         referer: scopedIdentity.referer,
         origin: scopedIdentity.origin,
         user_agent: scopedIdentity.userAgent,
@@ -2011,9 +1873,12 @@ async function resourcePayload(
     preferred_variant_id: resource.preferredVariantId || '',
     referer: sourceIdentity.referer || identity.referer,
     origin: sourceIdentity.origin || identity.origin,
-    cookie: resourceCookie ?? explicitResourceCookie ?? await cookiesFor(resource.url, pageUrl, effectiveTabId, effectiveFrameId),
+    cookie: resourceCookie ?? explicitResourceCookie ?? await cookiesFor((await settings()).authorizedCookieHosts, resource.url, pageUrl, effectiveTabId, effectiveFrameId),
     user_agent: sourceIdentity.userAgent || identity.userAgent,
-    request_headers: replayableRequestHeaders(chain?.requestHeaders || resource.requestHeaders),
+    request_headers: replayableRequestHeaders(
+      chain?.requestHeaders || resource.requestHeaders,
+      cookiePermissionAllows(resource.url, pageUrl, (await settings()).authorizedCookieHosts),
+    ),
     request_contexts: requestContexts,
     evidence: [...new Set((resource.evidence || []).map(value => String(value).trim()).filter(Boolean))].slice(0, 16),
     owner: String(resource.owner || '').slice(0, 160),
@@ -2257,7 +2122,7 @@ async function offer(resource: MediaResource, chain?: RequestChain, options: Res
     // browser transfer resume instead of parking forever as `uncertainOffer`.
     // Recovering an existing journal remains conservative because the original
     // offer may already have reached Core.
-    if (!recovering && isDefiniteUnsentError(error)) {
+    if (!recovering && isDefiniteUnsentNativeError(error)) {
       throw error
     }
     response = { ok: false, transport_error: true, error: errorText(error) }
@@ -2901,7 +2766,7 @@ async function prepareFirefoxFileRequest(details: any, chain: RequestChain) {
     // Cookie export remains permission-gated and uses the tab's cookie store.
     // If that snapshot cannot reproduce this request, preserve the browser's
     // response instead of starting a desktop request with different credentials.
-    resourceCookies = await cookieRecordsFor(details.url, pageUrl, chain.tabId, chain.frameId, true)
+    resourceCookies = await cookieRecordsFor((await settings()).authorizedCookieHosts, details.url, pageUrl, chain.tabId, chain.frameId, true)
     if (requestHeader(chain, 'cookie') !== cookieHeaderForUrl(resourceCookies, details.url)) {
       await clickIntentStore.remember(intent)
       return browserFallback()
@@ -3106,11 +2971,21 @@ export default defineBackground(() => {
     })
   })
 
+  void browser.storage.local.get(['enabled', 'excludedHosts']).then(applyRequestCaptureSettings).catch(() => undefined)
+  browser.storage.onChanged?.addListener((changes, area) => {
+    if (area !== 'local' || !('enabled' in changes || 'excludedHosts' in changes)) return
+    const values: Record<string, unknown> = {}
+    if ('enabled' in changes) values.enabled = changes.enabled?.newValue
+    if ('excludedHosts' in changes) values.excludedHosts = changes.excludedHosts?.newValue
+    applyRequestCaptureSettings(values)
+  })
+  const captureAllowed = (details: any) => requestCaptureAllowed([details.url, details.documentUrl, details.initiator])
   ;(browser.webRequest.onSendHeaders.addListener as any)((details: any) => {
-    requestChains.observeRequest(details)
+    // An explicit empty capture is authoritative and clears earlier headers.
+    requestChains.observeRequest(captureAllowed(details) ? details : { ...details, requestHeaders: [] })
   }, TRACKED_REQUEST_FILTER, requestHeaderExtraInfo(import.meta.env.CHROME))
   ;(browser.webRequest.onBeforeRequest.addListener as any)((details: any) => {
-    requestChains.observeRequest(details)
+    requestChains.observeRequest(captureAllowed(details) ? details : { ...details, requestBody: {} })
   }, TRACKED_REQUEST_FILTER, ['requestBody'])
   if (import.meta.env.FIREFOX) {
     // Firefox can await a verdict with this request's headers before sending
@@ -3493,7 +3368,7 @@ export default defineBackground(() => {
     if (mediaAction && !capabilities.media) return
     const kind = classifyResource(url)
       || ((info.mediaType === 'video' || info.mediaType === 'audio') ? classifyPlaybackSource(url) : null)
-      || (info.menuItemId === 'hls-download-link' && /^(?:https?|magnet):/i.test(url) ? 'file' : null)
+      || (info.menuItemId === 'hls-download-link' && /^(?:https?):/i.test(url) ? 'file' : null)
     if (!kind || /^blob:/i.test(url)) {
       // MSE players expose only a blob: URL in the browser context menu. It is
       // not a downloadable origin; open the correlated player panel instead
@@ -3574,7 +3449,7 @@ export default defineBackground(() => {
         // Only check cookies that would actually be sent to `href` (not unrelated
         // `topPageUrl` cookies when `href` points to a cookie-free CDN host).
         if (!cookiePermissionAllows(href, topPageUrl, config.authorizedCookieHosts)
-          && await tabHasCookiesForUrl(href, '', tabId, sender.frameId ?? 0)) {
+          && await tabHasCookiesForUrl(href, topPageUrl, tabId, sender.frameId ?? 0)) {
           void recordCookieDowngradedHost(href, topPageUrl)
           const cookieReadiness = await desktopHandoffReadiness()
           if (cookieReadiness === 'host_missing' || (!ctrlForce && cookieReadiness === 'user_shutdown')) {

@@ -28,3 +28,17 @@ describe('form-data POST replay capture', () => {
     })).toBe('')
   })
 })
+
+describe('POST capture never keeps secrets', () => {
+  it('drops form bodies that carry a password-like field', () => {
+    expect(captureReplayableRequestBody({ formData: { user: ['a'], password: ['hunter2'] } })).toBe('')
+    expect(captureReplayableRequestBody({ formData: { login_pwd: ['x'] } })).toBe('')
+  })
+
+  it('drops raw JSON and urlencoded bodies that carry a password-like field', () => {
+    const encode = (text: string) => ({ raw: [{ bytes: new TextEncoder().encode(text) }] })
+    expect(captureReplayableRequestBody(encode('{"auth":{"user":"a","passWord":"x"}}'))).toBe('')
+    expect(captureReplayableRequestBody(encode('user=a&otp=123456'))).toBe('')
+    expect(captureReplayableRequestBody(encode('{"asset":"episode-12"}'))).not.toBe('')
+  })
+})

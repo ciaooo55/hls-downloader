@@ -35,7 +35,7 @@ pub fn all_urls(text: &str) -> Vec<String> {
 }
 
 /// Filters clipboard URLs for automatic background clipboard monitoring.
-/// Keeps magnet/FTP/SFTP, playlist/torrent links, and HTTP(S) URLs whose path
+/// Keeps FTP/SFTP and playlist links, and HTTP(S) URLs whose path
 /// ends in a recognized downloadable file extension while ignoring normal web
 /// pages (`.html`, `.php`, `.aspx`, bare paths, etc.).
 pub fn download_urls(text: &str) -> Vec<String> {
@@ -59,11 +59,7 @@ pub fn download_urls(text: &str) -> Vec<String> {
 
 fn is_auto_watch_download_url(url: &str) -> bool {
     let lower = url.trim().to_ascii_lowercase();
-    if lower.starts_with("magnet:")
-        || lower.starts_with("ftp://")
-        || lower.starts_with("ftps://")
-        || lower.starts_with("sftp://")
-    {
+    if lower.starts_with("ftp://") || lower.starts_with("ftps://") || lower.starts_with("sftp://") {
         return true;
     }
     if !(lower.starts_with("http://") || lower.starts_with("https://")) {
@@ -89,11 +85,10 @@ fn is_auto_watch_download_url(url: &str) -> bool {
     }
     matches!(
         ext,
-        // Playlists / streams / torrents / metalink
+        // Playlists / streams / metalink
         "m3u8"
             | "mpd"
             | "m3u"
-            | "torrent"
             | "meta4"
             | "metalink"
             // Video & audio
@@ -416,9 +411,9 @@ mod tests {
     }
 
     #[test]
-    fn accepts_http_and_magnet() {
+    fn accepts_download_protocols_and_rejects_unsupported_schemes() {
         assert!(looks_like_download_url("https://cdn.test/a.bin"));
-        assert!(looks_like_download_url("magnet:?xt=urn:btih:abc"));
+        assert!(!looks_like_download_url("magnet:?xt=urn:btih:abc"));
         assert!(!looks_like_download_url("not a url"));
         assert!(!looks_like_download_url("javascript:alert(1)"));
         assert!(!looks_like_download_url("file:///C:/Windows/win.ini"));
@@ -465,14 +460,12 @@ mod tests {
             https://cdn.test/live/master.m3u8?token=abc\n\
             https://cdn.test/stream/manifest.mpd\n\
             https://cdn.test/list.m3u\n\
-            https://cdn.test/release.torrent\n\
             https://cdn.test/archive.tar.gz\n\
             https://cdn.test/setup.EXE\n\
             https://cdn.test/video.MP4#t=10\n\
             https://cdn.test/book.pdf\n\
             https://cdn.test/photo.png\n\
             https://cdn.test/firmware.bin\n\
-            magnet:?xt=urn:btih:0123456789abcdef\n\
             ftp://mirror.test/pub/file\n\
             ftps://mirror.test/pub/file\n\
             sftp://mirror.test/pub/file\n";
@@ -483,14 +476,12 @@ mod tests {
                 "https://cdn.test/live/master.m3u8?token=abc",
                 "https://cdn.test/stream/manifest.mpd",
                 "https://cdn.test/list.m3u",
-                "https://cdn.test/release.torrent",
                 "https://cdn.test/archive.tar.gz",
                 "https://cdn.test/setup.EXE",
                 "https://cdn.test/video.MP4#t=10",
                 "https://cdn.test/book.pdf",
                 "https://cdn.test/photo.png",
                 "https://cdn.test/firmware.bin",
-                "magnet:?xt=urn:btih:0123456789abcdef",
                 "ftp://mirror.test/pub/file",
                 "ftps://mirror.test/pub/file",
                 "sftp://mirror.test/pub/file",

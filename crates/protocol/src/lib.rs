@@ -7,3 +7,6 @@ pub mod ipc;
 pub use contract::*;
 pub use crawl_contract::*;
 pub use ipc::*;
+
+pub mod task_status;
+pub use task_status::{status_is, TaskStatus};

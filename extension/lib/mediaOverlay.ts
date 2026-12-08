@@ -148,7 +148,6 @@ export interface OverlayQualityOption {
 function overlayFormatTag(resource: Pick<MediaResource, 'kind' | 'url' | 'mimeType'>): string {
   if (resource.kind === 'hls') return 'HLS'
   if (resource.kind === 'dash') return 'DASH'
-  if (resource.kind === 'magnet') return '磁力'
   try {
     const ext = new URL(resource.url).pathname.match(/\.([a-z0-9]{2,5})$/i)?.[1]?.toUpperCase()
     if (ext && ['MP4', 'M4V', 'WEBM', 'MKV', 'MOV', 'AVI', 'FLV', 'TS', 'M4A', 'MP3', 'AAC', 'FLAC', 'WAV', 'OGG', 'OPUS'].includes(ext)) {
@@ -296,7 +295,7 @@ export function overlayResourceDetails(resource: MediaResource): OverlayResource
   const protocol = resource.kind === 'hls' ? 'HLS'
     : resource.kind === 'dash' ? 'DASH'
       : resource.kind === 'media' ? '媒体文件'
-        : resource.kind === 'magnet' ? '磁力链接' : '文件'
+        : '文件'
   const likelyBytes = Number(resource.size || resource.estimatedSize || 0)
   const facts = [
     protocol,

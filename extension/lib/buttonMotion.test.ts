@@ -18,7 +18,7 @@ import { fileURLToPath } from 'node:url'
  */
 
 const extensionRoot = fileURLToPath(new URL('../', import.meta.url))
-const content = readFileSync(`${extensionRoot}/entrypoints/content.ts`, 'utf8')
+const content = readFileSync(`${extensionRoot}/lib/contentStyle.ts`, 'utf8')
 const popupCss = readFileSync(`${extensionRoot}/entrypoints/popup/style.css`, 'utf8')
 
 /** Extract the shadow-DOM stylesheet the content script installs. */

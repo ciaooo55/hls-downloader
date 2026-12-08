@@ -16,10 +16,7 @@ fn url_password_key(authority: &str) -> String {
                 .map(|target| (scheme, target.host, target.port, target.user)),
             _ if proxy_scheme(&scheme) => {
                 let (user, endpoint) = rest.rsplit_once('@')?;
-                let endpoint = endpoint
-                    .trim_end()
-                    .parse::<tokio_tungstenite::tungstenite::http::uri::Authority>()
-                    .ok()?;
+                let endpoint = endpoint.trim_end().parse::<http::uri::Authority>().ok()?;
                 let host = endpoint.host().to_ascii_lowercase();
                 let host = host
                     .trim_matches(['[', ']'])
@@ -310,117 +307,6 @@ impl CoreStore {
             &url[position..]
         ))
     }
-
-    pub(crate) fn migrate_url_passwords(&self) -> Result<(), String> {
-        struct RestoreSecureDelete<'a>(&'a rusqlite::Connection);
-        impl Drop for RestoreSecureDelete<'_> {
-            fn drop(&mut self) {
-                let _ = self.0.execute_batch("PRAGMA secure_delete=OFF");
-            }
-        }
-        self.connection
-            .execute_batch("PRAGMA secure_delete=ON")
-            .map_err(|e| e.to_string())?;
-        let _restore_secure_delete = RestoreSecureDelete(&self.connection);
-        self.connection
-            .execute_batch("SAVEPOINT url_password_migration")
-            .map_err(|e| e.to_string())?;
-        let mut changed = false;
-        let result = (|| {
-            for (table, column) in [
-                ("tasks", "snapshot_json"),
-                ("task_specs", "spec_json"),
-                ("handoffs", "public_json"),
-                ("logs", "message"),
-                ("settings", "value_json"),
-                ("media_tracks", "track_json"),
-                ("crawl_projects", "state_json"),
-            ] {
-                let proxy_field = if table == "settings" {
-                    "key IN ('proxy_url', 'proxy')"
-                } else {
-                    "0"
-                };
-                let mut statement = self
-                    .connection
-                    .prepare(&format!("SELECT rowid, {column}, {proxy_field} FROM {table} WHERE rowid >= ?1 ORDER BY rowid LIMIT 1"))
-                    .map_err(|e| e.to_string())?;
-                let mut next = i64::MIN;
-                loop {
-                    use rusqlite::OptionalExtension;
-                    let row = statement
-                        .query_row([next], |row| {
-                            Ok((
-                                row.get::<_, i64>(0)?,
-                                row.get::<_, String>(1)?,
-                                row.get::<_, bool>(2)?,
-                            ))
-                        })
-                        .optional()
-                        .map_err(|e| e.to_string())?;
-                    let Some((id, text, proxy_field)) = row else {
-                        break;
-                    };
-                    let decoded = if table == "logs" {
-                        None
-                    } else {
-                        serde_json::from_str(&text).ok()
-                    };
-                    let is_json = decoded.is_some();
-                    let mut value =
-                        decoded.unwrap_or_else(|| serde_json::Value::String(text.clone()));
-                    let before = value.clone();
-                    if table == "logs" {
-                        redact_diagnostic(&mut value)?;
-                    } else {
-                        sanitize_url_value(&mut value, proxy_field, &mut |authority, password| {
-                            self.protect_url_password(authority, password)
-                        })?;
-                    }
-                    if value != before {
-                        let sanitized = match (is_json, value.as_str()) {
-                            (false, Some(plain)) => plain.to_owned(),
-                            _ => value.to_string(),
-                        };
-                        changed = true;
-                        self.connection
-                            .execute(
-                                &format!("UPDATE {table} SET {column}=?1 WHERE rowid=?2"),
-                                rusqlite::params![sanitized, id],
-                            )
-                            .map_err(|e| e.to_string())?;
-                    }
-                    let Some(following) = id.checked_add(1) else {
-                        break;
-                    };
-                    next = following;
-                }
-            }
-            self.connection
-                .execute(
-                    "INSERT INTO settings(key, value_json) VALUES ('url_passwords_migrated_v1', '\"1\"')\
-                     ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json",
-                    [],
-                )
-                .map_err(|e| e.to_string())?;
-            Ok(())
-        })();
-        if result.is_ok() {
-            self.connection
-                .execute_batch("RELEASE url_password_migration")
-                .map_err(|e| e.to_string())?;
-            if changed {
-                self.connection
-                    .execute_batch("VACUUM; PRAGMA wal_checkpoint(TRUNCATE)")
-                    .map_err(|e| e.to_string())?;
-            }
-        } else {
-            let _ = self.connection.execute_batch(
-                "ROLLBACK TO url_password_migration; RELEASE url_password_migration",
-            );
-        }
-        result
-    }
 }
 
 type UrlPasswords = Vec<(String, String)>;
@@ -627,46 +513,6 @@ mod tests {
     }
 
     #[test]
-    fn url_password_migration_rewrites_legacy_json_and_logs() {
-        let store = CoreStore::in_memory().unwrap();
-        let url = "sftp://alice:old%3Asecret@host/file.bin";
-        let spec = TaskSpec {
-            url: url.into(),
-            resource_kind: ResourceKind::Sftp,
-            ..Default::default()
-        };
-        store
-            .connection
-            .execute(
-                "INSERT INTO task_specs(task_id,spec_json) VALUES ('legacy',?1)",
-                [serde_json::to_string(&spec).unwrap()],
-            )
-            .unwrap();
-        store
-            .connection
-            .execute(
-                "INSERT INTO settings(key,value_json) VALUES ('legacy',?1)",
-                [serde_json::json!({"url":url}).to_string()],
-            )
-            .unwrap();
-        store.connection.execute("INSERT INTO logs(task_id,level,code,message,created_at_ms) VALUES ('legacy','info','legacy',?1,0)", [format!("Downloading {url}")]).unwrap();
-        store.migrate_url_passwords().unwrap();
-        let clean = store.load_task_specs().unwrap().remove(0).1.url;
-        assert_eq!(clean, "sftp://alice@host/file.bin");
-        assert_eq!(store.hydrate_url(&clean).unwrap(), url);
-        assert!(!store
-            .setting_string("legacy", "")
-            .unwrap()
-            .contains("old%3Asecret"));
-        assert_eq!(
-            store.load_task_log("legacy", 10).unwrap(),
-            ["Downloading sftp://alice@host/file.bin"]
-        );
-        store.migrate_url_passwords().unwrap();
-        assert_eq!(store.hydrate_url(&clean).unwrap(), url);
-    }
-
-    #[test]
     fn url_password_engine_accepted_userinfo_roundtrips() {
         let store = CoreStore::in_memory().unwrap();
         for scheme in ["ftp", "ftps", "sftp"] {
@@ -690,21 +536,6 @@ mod tests {
                 assert_eq!(store.hydrate_url(&clean).unwrap(), url);
             }
         }
-    }
-
-    #[test]
-    fn url_password_migration_accepts_multibyte_text_before_urls() {
-        let store = CoreStore::in_memory().unwrap();
-        store.connection.execute("INSERT INTO settings(key,value_json) VALUES ('source',?1)", [serde_json::json!({"source":"来源：https://host/file", "url":"来源：ftp://alice:secret@host/file"}).to_string()]).unwrap();
-        store.migrate_url_passwords().unwrap();
-        let value: serde_json::Value =
-            serde_json::from_str(&store.setting_string("source", "").unwrap()).unwrap();
-        assert_eq!(value["source"], "来源：https://host/file");
-        assert_eq!(value["url"], "来源：ftp://alice@host/file");
-        assert_eq!(
-            store.hydrate_url("ftp://alice@host/file").unwrap(),
-            "ftp://alice:secret@host/file"
-        );
     }
 
     #[test]
@@ -853,33 +684,10 @@ mod tests {
                 .unwrap();
             assert!(blob.starts_with("dpapi:"));
             assert!(!blob.contains("restart-secret"));
-            let proxy = "http://alice:legacy-setting-secret@proxy.example:8080";
-            let rules = serde_json::json!([{"host":"files.example","proxy":"https://r:legacy-rule-secret@rules:443"}]).to_string();
-            for (key, raw) in [("proxy_url", proxy), ("site_rules", rules.as_str())] {
-                store
-                    .connection
-                    .execute(
-                        "INSERT INTO settings(key,value_json) VALUES (?1,?2)",
-                        rusqlite::params![key, serde_json::to_string(raw).unwrap()],
-                    )
-                    .unwrap();
-            }
-            let spec = TaskSpec {
-                proxy: "socks5://bob:legacy-task-secret@127.0.0.1:1080".into(),
-                ..Default::default()
-            };
             store
-                .connection
-                .execute(
-                    "INSERT INTO task_specs(task_id,spec_json) VALUES ('legacy',?1)",
-                    [serde_json::to_string(&spec).unwrap()],
-                )
-                .unwrap();
-            store
-                .connection
-                .execute(
-                    "DELETE FROM settings WHERE key='url_passwords_migrated_v1'",
-                    [],
+                .set_setting(
+                    "proxy_url",
+                    "http://alice:restart-proxy-secret@proxy.example:8080",
                 )
                 .unwrap();
         }
@@ -888,19 +696,7 @@ mod tests {
         assert_eq!(proxy, "http://alice@proxy.example:8080");
         assert_eq!(
             store.hydrate_proxy(&proxy).unwrap(),
-            "http://alice:legacy-setting-secret@proxy.example:8080"
-        );
-        let rules = crate::parse_site_rules(&store.setting_string("site_rules", "").unwrap());
-        assert_eq!(rules[0].proxy, "https://r@rules:443");
-        assert_eq!(
-            store.hydrate_proxy(&rules[0].proxy).unwrap(),
-            "https://r:legacy-rule-secret@rules:443"
-        );
-        let proxy = store.load_task_specs().unwrap().remove(0).1.proxy;
-        assert_eq!(proxy, "socks5://bob@127.0.0.1:1080");
-        assert_eq!(
-            store.hydrate_proxy(&proxy).unwrap(),
-            "socks5://bob:legacy-task-secret@127.0.0.1:1080"
+            "http://alice:restart-proxy-secret@proxy.example:8080"
         );
         let url = store.setting_string("url", "").unwrap();
         assert_eq!(url, "ftp://user@host/file");
@@ -910,19 +706,14 @@ mod tests {
         );
         drop(store);
         let bytes = std::fs::read(&path).unwrap();
-        for secret in [
-            "restart-secret",
-            "legacy-task-secret",
-            "legacy-setting-secret",
-            "legacy-rule-secret",
-        ] {
+        for secret in ["restart-secret", "restart-proxy-secret"] {
             assert!(!String::from_utf8_lossy(&bytes).contains(secret));
         }
         std::fs::remove_file(path).unwrap();
     }
 
     #[test]
-    fn migrated_flag_skips_cold_boot_table_scan_and_redact_fast_path_roundtrips() {
+    fn cold_boot_is_read_only_and_redact_fast_path_roundtrips() {
         let path = std::env::temp_dir().join(format!(
             "url-migrated-flag-{}-{}.sqlite",
             std::process::id(),
@@ -933,13 +724,6 @@ mod tests {
         ));
         {
             let store = CoreStore::open(&path).unwrap();
-            assert_eq!(
-                store
-                    .setting_string("url_passwords_migrated_v1", "")
-                    .unwrap(),
-                "1"
-            );
-            // Inject a trigger that would abort if `migrate_url_passwords` scanned and updated `task_specs`.
             let spec = TaskSpec {
                 url: "https://cdn.example.test/video.mp4?token=abc".into(),
                 ..Default::default()
@@ -960,10 +744,7 @@ mod tests {
         let after: i64 = observer
             .query_row("PRAGMA data_version", [], |row| row.get(0))
             .unwrap();
-        assert_eq!(
-            before, after,
-            "cold boot with migration flag set must not write"
-        );
+        assert_eq!(before, after, "opening a current database must not write");
         assert_eq!(reopened.load_task_specs().unwrap().len(), 1);
         drop(reopened);
         drop(observer);
@@ -979,68 +760,6 @@ mod tests {
             status: "downloading".into(),
         };
         assert_eq!(redact_urls(plain_cmd.clone()).unwrap(), plain_cmd);
-    }
-
-    #[test]
-    fn migrate_url_passwords_restores_secure_delete_off_on_success_and_error() {
-        let store = CoreStore::in_memory().unwrap();
-        let read_secure_delete = |store: &CoreStore| -> i64 {
-            store
-                .connection
-                .query_row("PRAGMA secure_delete", [], |row| row.get(0))
-                .unwrap()
-        };
-        store
-            .connection
-            .execute_batch("PRAGMA secure_delete=OFF")
-            .unwrap();
-        assert_eq!(read_secure_delete(&store), 0);
-
-        // 1. Success path with mutated row (`changed = true`).
-        let legacy_spec = TaskSpec {
-            url: "ftp://alice:pw-success@files.example/archive.bin".into(),
-            ..Default::default()
-        };
-        store
-            .connection
-            .execute(
-                "INSERT INTO task_specs(task_id, spec_json) VALUES ('t-ok', ?1)",
-                [serde_json::to_string(&legacy_spec).unwrap()],
-            )
-            .unwrap();
-        store.migrate_url_passwords().unwrap();
-        assert_eq!(
-            read_secure_delete(&store),
-            0,
-            "secure_delete must be restored to OFF after successful migration"
-        );
-
-        // 2. Error path (`UPDATE` aborted by trigger -> rollback savepoint).
-        let failing_spec = TaskSpec {
-            url: "ftp://bob:pw-fail@files.example/archive.bin".into(),
-            ..Default::default()
-        };
-        store
-            .connection
-            .execute(
-                "INSERT INTO task_specs(task_id, spec_json) VALUES ('t-err', ?1)",
-                [serde_json::to_string(&failing_spec).unwrap()],
-            )
-            .unwrap();
-        store
-            .connection
-            .execute_batch(
-                "CREATE TRIGGER abort_task_specs_update BEFORE UPDATE ON task_specs \
-                 BEGIN SELECT RAISE(ABORT, 'simulated migration write failure'); END;",
-            )
-            .unwrap();
-        let err = store.migrate_url_passwords().unwrap_err();
-        assert!(err.contains("simulated migration write failure"), "{err}");
-        assert_eq!(
-            read_secure_delete(&store),
-            0,
-            "secure_delete must be restored to OFF after failed migration"
-        );
     }
 
     #[test]

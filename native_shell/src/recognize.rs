@@ -8,9 +8,7 @@ pub fn classify_url(url: &str) -> ResourceKind {
         .trim()
         .to_ascii_lowercase();
     let path = lower.split(['?', '#']).next().unwrap_or(&lower);
-    if lower.starts_with("magnet:") || path.ends_with(".torrent") {
-        ResourceKind::Torrent
-    } else if lower.ends_with(".metalink") || lower.ends_with(".meta4") {
+    if lower.ends_with(".metalink") || lower.ends_with(".meta4") {
         ResourceKind::File
     } else if lower.starts_with("sftp://") {
         ResourceKind::Sftp
@@ -39,7 +37,6 @@ pub fn kind_label(kind: ResourceKind) -> &'static str {
         ResourceKind::Dash => "DASH",
         ResourceKind::Ftp => "FTP",
         ResourceKind::Sftp => "SFTP",
-        ResourceKind::Torrent => "种子 / Magnet",
         ResourceKind::File => "普通文件",
     }
 }
@@ -210,12 +207,8 @@ mod tests {
         assert_eq!(classify_url("https://cdn/a.m3u8"), ResourceKind::Hls);
         assert_eq!(classify_url("https://cdn/a.mpd"), ResourceKind::Dash);
         assert_eq!(
-            classify_url("magnet:?xt=urn:btih:abc"),
-            ResourceKind::Torrent
-        );
-        assert_eq!(
             classify_url("https://cdn/a.torrent?token=signed#download"),
-            ResourceKind::Torrent
+            ResourceKind::File
         );
         assert_eq!(classify_url("sftp://nas/a.bin"), ResourceKind::Sftp);
         assert_eq!(classify_url("https://cdn/a.zip"), ResourceKind::File);

@@ -1,18 +1,20 @@
-import { Tokens, HotButton, ChoiceButton, WorkbenchIcon, HotScrollView, FadePanel } from "theme.slint";
+import { Tokens, AppButton, ChoiceButton, WorkbenchIcon, HotScrollView, FadePanel } from "theme.slint";
 import { DialogFooter } from "dialog_components.slint";
 
 export component SystemWindow inherits Window {
     icon: @image-url("../../assets/app-icon.png");
     title: root.page == "browser" ? "浏览器插件" : root.page == "notices" ? "通知中心" : root.page == "updates" ? "软件更新" : "关于 HLS Downloader";
     default-font-family: Tokens.type-face;
-    default-font-size: 13px;
-    background: Tokens.canvas;
+    default-font-size: Tokens.text-body;
+    background: Tokens.dialog;
     preferred-width: 780px; preferred-height: 560px;
     // 最小高度保证“浏览器插件”页的说明、按钮与提示完整显示，不需要在卡片里滚动。
     min-width: 620px; min-height: 450px;
     in-out property <string> page: "browser";
     in property <string> browser-status;
     in property <string> content;
+    // 关于页正在显示协议与隐私全文：此时不显示图标头，正文左对齐。
+    in property <bool> showing-legal;
     in property <string> notice;
     // 页脚状态语气：info / success / warning / error，由 Rust 随状态文字一起设置。
     in property <string> notice-tone: "warning";
@@ -28,15 +30,20 @@ export component SystemWindow inherits Window {
         // 页签按内容宽度靠左排列，不再被拉伸成宽窄不一的四段。
         HorizontalLayout {
             spacing: 8px; alignment: start;
-            for item[index] in ["浏览器插件", "通知", "更新", "关于"]: ChoiceButton {
-                label: item;
-                icon: index == 0 ? "extension" : index == 1 ? "notices" : index == 2 ? "refresh" : "info";
-                selected: (index == 0 && root.page == "browser") || (index == 1 && root.page == "notices") || (index == 2 && root.page == "updates") || (index == 3 && root.page == "about");
-                clicked => { root.action(item); }
+            for item in [
+                { page: "browser", label: "浏览器插件", icon: "extension" },
+                { page: "notices", label: "通知", icon: "notices" },
+                { page: "updates", label: "更新", icon: "refresh" },
+                { page: "about", label: "关于", icon: "info" },
+            ]: ChoiceButton {
+                label: item.label; icon: item.icon;
+                selected: root.page == item.page;
+                clicked => { root.action("page:" + item.page); }
             }
         }
         FadePanel {
             page: root.page;
+            rise: 6px;
             vertical-stretch: 1;
             background: Tokens.surface; border-radius: Tokens.panel-radius;
             border-width: 1px; border-color: Tokens.line;
@@ -50,26 +57,33 @@ export component SystemWindow inherits Window {
                     height: self.min-height; spacing: 14px; alignment: start;
                     if root.page == "browser": VerticalLayout {
                         spacing: 14px; alignment: start;
-                        Text { text: root.browser-status; color: Tokens.ink; font-size: 15px; font-weight: 600; wrap: word-wrap; }
+                        Text { text: root.browser-status; color: Tokens.ink; font-size: Tokens.text-subtitle; font-weight: 600; wrap: word-wrap; }
                         Text {
                             text: "识别网页音视频、HLS、DASH 和播放器；接管下载并保留请求身份。\n安装或重载扩展后，请刷新正在播放的网页。";
                             color: Tokens.muted; wrap: word-wrap;
                         }
                         HorizontalLayout {
                             spacing: 8px; alignment: start;
-                            HotButton { label: "Chrome / Edge 扩展"; icon: "extension"; clicked => { root.action("chromium"); } }
-                            HotButton { label: "Firefox 扩展包"; icon: "extension"; clicked => { root.action("firefox"); } }
-                            HotButton { label: "刷新接管状态"; icon: "refresh"; clicked => { root.action("handoffs"); } }
+                            AppButton { label: "Chrome / Edge 扩展"; icon: "extension"; clicked => { root.action("chromium"); } }
+                            AppButton { label: "Firefox 扩展包"; icon: "extension"; clicked => { root.action("firefox"); } }
+                            AppButton { label: "刷新接管状态"; icon: "refresh"; clicked => { root.action("handoffs"); } }
                         }
                         Rectangle { height: 1px; background: Tokens.line; }
                         Text {
-                            text: "Chrome / Edge：点击上方按钮自动解压并打开扩展目录，开启「开发者模式」后选择「加载解压缩的扩展程序」（已有扩展选重新加载）。\nFirefox：随包提供待 Mozilla 签名 ZIP 扩展包，可在 about:debugging 临时载入或在开发者版加载。Cookie 仅按具体站点授权读取。\n交接结果未查清时按原请求恢复；桌面接收后取消，本次下载结束。";
+                            text: "Chrome / Edge：点击上方按钮自动解压并打开扩展目录，开启「开发者模式」后选择「加载解压缩的扩展程序」（已有扩展选重新加载）。\nFirefox：随包提供待 Mozilla 签名 ZIP 扩展包，可在 about:debugging 临时载入或在开发者版加载。Cookie 仅按具体站点授权读取。";
                             color: Tokens.muted; wrap: word-wrap;
                         }
                     }
+                    // 关于页：macOS「关于本机」式的应用图标 + 名称居中，版本等信息在下方。
+                    if root.page == "about" && !root.showing-legal: VerticalLayout {
+                        spacing: 8px; padding-top: 8px; alignment: start;
+                        HorizontalLayout { alignment: center; Image { source: @image-url("../../assets/app-icon.png"); width: 64px; height: 64px; image-fit: contain; } }
+                        Text { text: "HLS Downloader"; color: Tokens.ink; font-size: Tokens.text-title; font-weight: 600; horizontal-alignment: center; }
+                    }
                     if root.content != "": Text {
                         text: root.content;
-                        color: Tokens.ink; wrap: word-wrap;
+                        color: root.page == "about" && !root.showing-legal ? Tokens.muted : Tokens.ink; wrap: word-wrap;
+                        horizontal-alignment: root.page == "about" && !root.showing-legal ? center : left;
                     }
                 }
             }
@@ -84,79 +98,94 @@ export component SystemWindow inherits Window {
                         WorkbenchIcon { name: root.page == "notices" ? "notices" : root.page == "updates" ? "refresh" : "info"; ink: Tokens.faint; width: 24px; height: 24px; x: 12px; y: 12px; }
                     }
                 }
-                Text { text: root.page == "notices" ? "暂无通知" : root.page == "updates" ? "尚未检查更新" : "正在读取版本信息…"; color: Tokens.ink; font-size: 14px; font-weight: 600; horizontal-alignment: center; }
-                Text { text: root.page == "notices" ? "任务完成、失败和系统消息会显示在这里" : root.page == "updates" ? "点击「检查更新」查看可用版本" : ""; color: Tokens.faint; font-size: 12px; horizontal-alignment: center; }
+                Text { text: root.page == "notices" ? "暂无通知" : root.page == "updates" ? "尚未检查更新" : "正在读取版本信息…"; color: Tokens.ink; font-size: Tokens.text-body; font-weight: 600; horizontal-alignment: center; }
+                Text { text: root.page == "notices" ? "任务完成、失败和系统消息会显示在这里" : root.page == "updates" ? "点击「检查更新」查看可用版本" : ""; color: Tokens.faint; font-size: Tokens.text-caption; horizontal-alignment: center; }
             }
         }
         }
         DialogFooter {
             status: root.notice; tone: root.notice-tone;
-            if root.page == "updates": HotButton { label: "检查更新"; icon: "refresh"; enabled: !root.busy; primary: !root.can-download && !root.can-install && !root.can-open-release; clicked => { root.action("check_update"); } }
-            if root.page == "updates" && root.can-open-release: HotButton { label: "打开发布页"; icon: "link"; enabled: !root.busy; primary: !root.can-download && !root.can-install; clicked => { root.action("open_release"); } }
-            if root.page == "updates" && (root.can-download || !root.can-open-release): HotButton { label: "下载并校验"; icon: "running"; enabled: root.can-download && !root.busy; primary: root.can-download && !root.can-install; clicked => { root.action("download_update"); } }
-            if root.page == "updates" && (root.can-install || !root.can-open-release): HotButton { label: "安装更新"; icon: "check"; enabled: root.can-install && !root.busy; primary: root.can-install; clicked => { root.action("install_update"); } }
-            if root.page == "notices": HotButton { label: "清空通知"; icon: "delete"; enabled: root.content != ""; clicked => { root.action("clear_notices"); } }
-            if root.page == "about": HotButton { label: "查看协议与隐私"; icon: "security"; clicked => { root.action("legal_docs"); } }
-            if root.page == "about": HotButton { label: "打开日志目录"; icon: "folder"; clicked => { root.action("logs"); } }
-            HotButton { label: "关闭"; clicked => { root.action("close"); } }
+            if root.page == "updates": AppButton { label: "检查更新"; icon: "refresh"; enabled: !root.busy; primary: !root.can-download && !root.can-install && !root.can-open-release; clicked => { root.action("check_update"); } }
+            if root.page == "updates" && root.can-open-release: AppButton { label: "打开发布页"; icon: "link"; enabled: !root.busy; primary: !root.can-download && !root.can-install; clicked => { root.action("open_release"); } }
+            if root.page == "updates" && (root.can-download || !root.can-open-release): AppButton { label: "下载并校验"; icon: "running"; enabled: root.can-download && !root.busy; primary: root.can-download && !root.can-install; clicked => { root.action("download_update"); } }
+            if root.page == "updates" && (root.can-install || !root.can-open-release): AppButton { label: "安装更新"; icon: "check"; enabled: root.can-install && !root.busy; primary: root.can-install; clicked => { root.action("install_update"); } }
+            if root.page == "notices": AppButton { label: "清空通知"; icon: "delete"; enabled: root.content != ""; clicked => { root.action("clear_notices"); } }
+            if root.page == "about": AppButton { label: root.showing-legal ? "返回关于" : "查看协议与隐私"; icon: root.showing-legal ? "back" : "security"; clicked => { root.action("legal_docs"); } }
+            if root.page == "about": AppButton { label: "打开日志目录"; icon: "folder"; clicked => { root.action("logs"); } }
+            AppButton { label: "关闭"; clicked => { root.action("close"); } }
         }
     }
 }
 
+// macOS 式确认框：图标 + 粗体标题 + 说明；Esc = 取消。
+// 普通操作：确认是默认按钮（Enter）。危险操作按苹果 HIG：「取消」是默认按钮，Enter 不会误删，
+// 删除按钮用红字，必须明确点击。
 export component DecisionWindow inherits Window {
     icon: @image-url("../../assets/app-icon.png");
     title: root.heading;
     default-font-family: Tokens.type-face;
-    default-font-size: 13px;
-    background: Tokens.canvas;
-    preferred-width: 480px; preferred-height: 220px;
-    min-width: 360px; min-height: 190px;
+    default-font-size: Tokens.text-body;
+    background: Tokens.dialog;
+    preferred-width: 440px; preferred-height: 200px;
+    min-width: 360px; min-height: 180px;
     in property <string> heading;
     in property <string> message;
     in property <string> confirm-label;
     in property <bool> danger: false;
     in property <bool> busy;
     callback decided(bool);
-    public function enter() { content.enter(); }
-    content := FadePanel {
-        VerticalLayout {
-            spacing: 0px;
-            HotScrollView {
-                vertical-stretch: 1;
-                horizontal-scrollbar-policy: always-off;
-                viewport-width: self.width;
-                VerticalLayout {
-                    padding: 24px;
-                    alignment: start;
-                    HorizontalLayout {
-                        spacing: 14px;
+    public function enter() { content.enter(); keys.focus(); }
+    forward-focus: keys;
+    keys := FocusScope {
+        key-pressed(event) => {
+            if root.busy { return reject; }
+            if event.text == Key.Escape { root.decided(false); return accept; }
+            if event.text == Key.Return { root.decided(!root.danger); return accept; }
+            return reject;
+        }
+        // 打开时淡入并从下方 8px 升起。
+        content := FadePanel {
+            rise: 8px;
+            VerticalLayout {
+                spacing: 0px;
+                HotScrollView {
+                    vertical-stretch: 1;
+                    horizontal-scrollbar-policy: always-off;
+                    viewport-width: self.width;
+                    VerticalLayout {
+                        padding: 22px;
+                        padding-bottom: 12px;
                         alignment: start;
-                        Rectangle {
-                            width: 38px; height: 38px;
-                            border-radius: 10px;
-                            background: root.danger ? Tokens.fail-surface : Tokens.info-bg;
-                            border-width: 1px;
-                            border-color: root.danger ? Tokens.fail.with-alpha(Tokens.dark ? 0.38 : 0.28) : Tokens.accent-border;
-                            WorkbenchIcon {
-                                name: root.danger ? "delete" : "info";
-                                ink: root.danger ? Tokens.fail : Tokens.accent;
-                                width: 18px; height: 18px; x: 10px; y: 10px;
+                        HorizontalLayout {
+                            spacing: 14px;
+                            alignment: start;
+                            VerticalLayout {
+                                alignment: start;
+                                Rectangle {
+                                    width: 40px; height: 40px;
+                                    border-radius: Tokens.card-radius;
+                                    background: root.danger ? Tokens.fail-surface : Tokens.info-bg;
+                                    WorkbenchIcon {
+                                        name: root.danger ? "delete" : "info";
+                                        ink: root.danger ? Tokens.fail : Tokens.accent;
+                                        width: 20px; height: 20px; x: 10px; y: 10px;
+                                    }
+                                }
                             }
-                        }
-                        Text {
-                            text: root.message;
-                            color: Tokens.ink;
-                            font-size: 13px;
-                            wrap: word-wrap;
-                            horizontal-stretch: 1;
-                            vertical-alignment: center;
+                            VerticalLayout {
+                                spacing: 6px;
+                                horizontal-stretch: 1;
+                                if root.heading != "": Text { text: root.heading; color: Tokens.ink; font-size: Tokens.text-subtitle; font-weight: 600; wrap: word-wrap; }
+                                // word-wrap 按 Unicode 断行规则，句末标点不会单独落到下一行。
+                                Text { text: root.message; color: Tokens.muted; font-size: Tokens.text-body; wrap: word-wrap; }
+                            }
                         }
                     }
                 }
-            }
-            DialogFooter {
-                HotButton { label: "取消"; enabled: !root.busy; clicked => { root.decided(false); } }
-                HotButton { label: root.confirm-label; enabled: !root.busy; primary: !root.danger; danger: root.danger; clicked => { root.decided(true); } }
+                DialogFooter {
+                    AppButton { label: "取消"; enabled: !root.busy; primary: root.danger; clicked => { root.decided(false); } }
+                    AppButton { label: root.confirm-label; enabled: !root.busy; primary: !root.danger; danger: root.danger; clicked => { root.decided(true); } }
+                }
             }
         }
     }

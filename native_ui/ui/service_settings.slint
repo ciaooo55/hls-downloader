@@ -1,12 +1,12 @@
 import { LineEdit } from "std-widgets.slint";
-import { Tokens, HotButton, HotCheckBox, FieldLabel, WorkbenchIcon, HotScrollView, HotComboBox } from "theme.slint";
+import { Tokens, AppButton, HotCheckBox, FieldLabel, WorkbenchIcon, HotScrollView, HotComboBox } from "theme.slint";
 import { DialogFooter } from "dialog_components.slint";
 
 export component ServiceSettingsWindow inherits Window {
     icon: @image-url("../../assets/app-icon.png");
     title: root.mode == "subtitle" ? "字幕翻译设置" : "站点凭据";
-    default-font-family: Tokens.type-face; default-font-size: 13px;
-    background: Tokens.canvas;
+    default-font-family: Tokens.type-face; default-font-size: Tokens.text-body;
+    background: Tokens.dialog;
     preferred-width: 650px; preferred-height: 620px; min-width: 440px; min-height: 360px;
     in property <string> mode;
     in property <bool> busy;
@@ -56,7 +56,7 @@ export component ServiceSettingsWindow inherits Window {
                     HorizontalLayout {
                         padding: 12px; spacing: 10px;
                         WorkbenchIcon { name: "info"; ink: Tokens.accent; width: 16px; height: 16px; y: 13px; }
-                        Text { text: root.key-status; color: Tokens.ink; font-size: 12px; wrap: word-wrap; vertical-alignment: center; horizontal-stretch: 1; }
+                        Text { text: root.key-status; color: Tokens.ink; font-size: Tokens.text-caption; wrap: word-wrap; vertical-alignment: center; horizontal-stretch: 1; }
                     }
                 }
                 if root.mode == "subtitle": VerticalLayout {
@@ -127,15 +127,15 @@ export component ServiceSettingsWindow inherits Window {
                         LineEdit { enabled: root.loaded && !root.busy; height: Tokens.control-height; text <=> root.cookie; input-type: password; accessible-label: "Cookie"; }
                         HotCheckBox { enabled: root.loaded && !root.busy; text: "清除该站点或默认 Cookie 凭据"; checked <=> root.clear-credential; }
                     }
-                    Text { text: "请先在网络设置中保存该域名的站点规则。默认 Cookie 只用于已允许的站点。\n浏览器实际请求身份优先；已存凭据不会在界面、导出或配置中回显。"; color: Tokens.faint; font-size: 12px; wrap: word-wrap; }
+                    Text { text: "请先在网络设置中保存该域名的站点规则。默认 Cookie 只用于已允许的站点。\n浏览器实际请求身份优先；已存凭据不会在界面、导出或配置中回显。"; color: Tokens.faint; font-size: Tokens.text-caption; wrap: word-wrap; }
                 }
             }
         }
         DialogFooter {
             status: root.status; tone: root.status-tone;
-            if root.mode == "subtitle": HotButton { label: "重新读取"; icon: "refresh"; enabled: !root.busy; clicked => { root.action("reload"); } }
-            HotButton { label: "关闭"; clicked => { root.action("close"); } }
-            HotButton { label: root.busy ? "保存中…" : "保存"; icon: "save"; primary: true; enabled: root.loaded && !root.busy; clicked => { root.action("save"); } }
+            if root.mode == "subtitle": AppButton { label: "重新读取"; icon: "refresh"; enabled: !root.busy; clicked => { root.action("reload"); } }
+            AppButton { label: "关闭"; clicked => { root.action("close"); } }
+            AppButton { label: root.busy ? "保存中…" : "保存"; icon: "save"; primary: true; enabled: root.loaded && !root.busy; clicked => { root.action("save"); } }
         }
     }
 }

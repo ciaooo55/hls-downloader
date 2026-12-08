@@ -1,11 +1,8 @@
-//! Task directories and atomic BT file-selection publication.
+//! Task directories and publication paths.
 
 use super::TaskSpec;
-use std::fs::{self, OpenOptions};
-use std::io::Write;
+use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, OnceLock};
 
 #[derive(Debug, Clone)]
 pub struct TaskPaths {
@@ -13,7 +10,6 @@ pub struct TaskPaths {
     pub final_output: PathBuf,
     pub control: PathBuf,
     pub progress: PathBuf,
-    pub torrent_selection: PathBuf,
 }
 
 impl TaskPaths {
@@ -58,7 +54,6 @@ impl TaskPaths {
             final_output,
             control: task_dir.join("control"),
             progress: task_dir.join("progress.json"),
-            torrent_selection: task_dir.join("torrent-selection.json"),
         })
     }
 
@@ -144,65 +139,4 @@ impl TaskPaths {
     pub fn publish_with(&self, policy: &str, keep_temp: bool) -> Result<PathBuf, String> {
         crate::output_path::publish_file(&self.output, &self.final_output, policy, keep_temp)
     }
-}
-
-static TORRENT_SELECTION_WRITE_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
-static TORRENT_SELECTION_TEMP_ID: AtomicU64 = AtomicU64::new(1);
-
-fn write_torrent_selection_locked(
-    path: &Path,
-    selections: &[crate::TorrentFileSelection],
-) -> Result<(), String> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)
-            .map_err(|error| format!("create BT selection directory: {error}"))?;
-    }
-    let encoded = serde_json::to_vec(selections)
-        .map_err(|error| format!("encode BT file selection: {error}"))?;
-    let mut temporary_name = path.file_name().unwrap_or_default().to_os_string();
-    temporary_name.push(format!(
-        ".{}.{}.tmp",
-        std::process::id(),
-        TORRENT_SELECTION_TEMP_ID.fetch_add(1, Ordering::Relaxed)
-    ));
-    let temporary = path.with_file_name(temporary_name);
-    let write_result = (|| -> std::io::Result<()> {
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&temporary)?;
-        file.write_all(&encoded)?;
-        file.sync_all()?;
-        drop(file);
-        crate::atomic_replace::replace_file(&temporary, path)
-    })();
-    if write_result.is_err() {
-        let _ = fs::remove_file(&temporary);
-    }
-    write_result.map_err(|error| format!("publish BT file selection: {error}"))
-}
-
-pub(super) fn write_torrent_selection(
-    path: &Path,
-    selections: &[crate::TorrentFileSelection],
-) -> Result<(), String> {
-    let _guard = TORRENT_SELECTION_WRITE_LOCK
-        .get_or_init(|| Mutex::new(()))
-        .lock()
-        .map_err(|_| "BT file selection write lock poisoned".to_string())?;
-    write_torrent_selection_locked(path, selections)
-}
-
-pub(super) fn initialize_torrent_selection(
-    path: &Path,
-    selections: &[crate::TorrentFileSelection],
-) -> Result<(), String> {
-    let _guard = TORRENT_SELECTION_WRITE_LOCK
-        .get_or_init(|| Mutex::new(()))
-        .lock()
-        .map_err(|_| "BT file selection write lock poisoned".to_string())?;
-    if path.exists() {
-        return Ok(());
-    }
-    write_torrent_selection_locked(path, selections)
 }

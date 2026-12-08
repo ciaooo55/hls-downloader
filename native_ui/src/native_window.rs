@@ -98,7 +98,8 @@ where
     apply_caption_theme(
         component.window(),
         dark,
-        tokens.get_surface(),
+        // 标题栏与主窗口内容区同色（浅色白、深色 #1e1e1e），看起来像 macOS 的一体化标题栏。
+        tokens.get_canvas(),
         tokens.get_ink(),
         tokens.get_line(),
     );
@@ -113,7 +114,8 @@ where
     apply_caption_theme(
         component.window(),
         dark,
-        tokens.get_canvas(),
+        // 对话框底色是 Tokens.dialog（苹果分组背景灰），标题栏跟着它。
+        tokens.get_dialog(),
         tokens.get_ink(),
         tokens.get_line(),
     );
@@ -239,6 +241,94 @@ fn apply_caption_theme(
     let _ = (window, dark, background, text, border);
 }
 
+/// 系统浅色/深色切换时在 UI 线程调用 `callback`（取代定时读注册表）。
+/// 一个隐藏的顶层窗口接收 `WM_SETTINGCHANGE("ImmersiveColorSet")` 广播（仅消息窗口收不到广播）；
+/// 回调推迟到下一轮事件循环执行，不在窗口过程里改其他窗口。只能在 Slint UI 线程上调用。
+pub fn on_system_theme_changed(callback: impl Fn() + 'static) {
+    #[cfg(windows)]
+    {
+        THEME_LISTENERS.with(|listeners| listeners.borrow_mut().push(std::rc::Rc::new(callback)));
+        ensure_theme_listener_window();
+    }
+    #[cfg(not(windows))]
+    let _ = callback;
+}
+
+#[cfg(windows)]
+thread_local! {
+    static THEME_LISTENERS: std::cell::RefCell<Vec<std::rc::Rc<dyn Fn()>>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+    static THEME_LISTENER_WINDOW: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[cfg(windows)]
+fn ensure_theme_listener_window() {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, RegisterClassW, WNDCLASSW, WS_EX_TOOLWINDOW, WS_POPUP,
+    };
+    if THEME_LISTENER_WINDOW.get() {
+        return;
+    }
+    let class: Vec<u16> = "HlsDownloaderThemeListener\0".encode_utf16().collect();
+    // SAFETY: `class` is a NUL-terminated UTF-16 string that outlives both calls; WNDCLASSW is
+    // plain data and every field not set here is a valid zero/null value. The window is never
+    // shown and lives for the rest of the UI thread.
+    let created = unsafe {
+        let mut wc: WNDCLASSW = std::mem::zeroed();
+        wc.lpfnWndProc = Some(theme_listener_proc);
+        wc.lpszClassName = class.as_ptr();
+        RegisterClassW(&wc);
+        !CreateWindowExW(
+            WS_EX_TOOLWINDOW,
+            class.as_ptr(),
+            std::ptr::null(),
+            WS_POPUP,
+            0,
+            0,
+            0,
+            0,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null(),
+        )
+        .is_null()
+    };
+    THEME_LISTENER_WINDOW.set(created);
+}
+
+#[cfg(windows)]
+unsafe extern "system" fn theme_listener_proc(
+    hwnd: windows_sys::Win32::Foundation::HWND,
+    message: u32,
+    wparam: usize,
+    lparam: isize,
+) -> isize {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{DefWindowProcW, WM_SETTINGCHANGE};
+    if message == WM_SETTINGCHANGE && lparam != 0 {
+        const AREA: &str = "ImmersiveColorSet";
+        // SAFETY: for WM_SETTINGCHANGE a non-zero lParam points to a NUL-terminated UTF-16 area
+        // name valid for the duration of the message; at most AREA.len() + 1 units are read.
+        let matches = unsafe {
+            let text = lparam as *const u16;
+            AREA.encode_utf16()
+                .enumerate()
+                .all(|(index, unit)| *text.add(index) == unit)
+                && *text.add(AREA.len()) == 0
+        };
+        if matches {
+            slint::Timer::single_shot(std::time::Duration::ZERO, || {
+                let listeners = THEME_LISTENERS.with(|listeners| listeners.borrow().clone());
+                for listener in listeners {
+                    listener();
+                }
+            });
+        }
+    }
+    // SAFETY: unhandled messages go to the default window procedure with their original arguments.
+    unsafe { DefWindowProcW(hwnd, message, wparam, lparam) }
+}
+
 pub fn initialize_app_id() {
     #[cfg(windows)]
     {
@@ -358,14 +448,9 @@ pub fn rect_covers_monitor(
 }
 
 /// Returns `true` when an HWND is parked off-screen (e.g. `(-32000, -32000)`
-/// prewarm/minimized) or unpositioned at `(0, 0)` / degenerate, meaning monitor
-/// queries should follow the active cursor monitor rather than `(0, 0)`.
+/// prewarm/minimized) or degenerate. A window really placed at `(0, 0)` is not parked.
 pub fn is_parked_window_rect(rect: (i32, i32, i32, i32)) -> bool {
-    rect.2 <= rect.0
-        || rect.3 <= rect.1
-        || rect.0 <= -16_000
-        || rect.1 <= -16_000
-        || (rect.0 == 0 && rect.1 == 0)
+    rect.2 <= rect.0 || rect.3 <= rect.1 || rect.0 <= -16_000 || rect.1 <= -16_000
 }
 
 /// Clamps both outer window size and `(x, y)` origin so the window stays fully
@@ -479,7 +564,7 @@ pub fn is_foreground_fullscreen_or_busy() -> bool {
 
 /// Resolves the physical usable work area `(left, top, right, bottom)` for a
 /// window, falling back to the monitor under the mouse cursor when `handle` is
-/// `None` or parked at `(-32000, -32000)` / `(0, 0)`.
+/// `None`, parked at `(-32000, -32000)`, or not yet positioned (`(0, 0)`).
 pub fn work_area(handle: Option<i64>) -> Option<(i32, i32, i32, i32)> {
     #[cfg(windows)]
     {
@@ -503,8 +588,11 @@ pub fn work_area(handle: Option<i64>) -> Option<(i32, i32, i32, i32)> {
                 .and_then(|raw| {
                     let hwnd = raw as HWND;
                     let mut rect: RECT = std::mem::zeroed();
+                    // A fresh HWND that was never positioned reports (0, 0); follow the
+                    // cursor monitor for it like for a parked window.
                     if GetWindowRect(hwnd, &mut rect) != 0
                         && !is_parked_window_rect((rect.left, rect.top, rect.right, rect.bottom))
+                        && (rect.left, rect.top) != (0, 0)
                     {
                         let mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
                         (!mon.is_null()).then_some(mon)
@@ -1431,6 +1519,71 @@ fn fit_restored_window_to_work_area(hwnd: windows_sys::Win32::Foundation::HWND) 
     }
 }
 
+/// Monitor a saved window should come back on: the monitor its saved rectangle
+/// intersects, or the primary monitor when it is no longer visible (monitor
+/// unplugged, layout changed). Returns the physical work area, that monitor's
+/// scale factor, and whether the saved position is still visible.
+#[cfg(windows)]
+fn restore_monitor(
+    saved_rect: Option<(i32, i32, i32, i32)>,
+) -> Option<((i32, i32, i32, i32), f32, bool)> {
+    use windows_sys::Win32::{
+        Foundation::RECT,
+        Graphics::Gdi::{
+            GetMonitorInfoW, MonitorFromRect, MonitorFromWindow, MONITORINFO,
+            MONITOR_DEFAULTTONULL, MONITOR_DEFAULTTOPRIMARY,
+        },
+        UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI},
+    };
+    // SAFETY: the monitor queries read a stack RECT and write into zero-initialized
+    // MONITORINFO (cbSize set) and u32 out-params; a null HWND with
+    // MONITOR_DEFAULTTOPRIMARY is documented to return the primary monitor.
+    unsafe {
+        let saved_monitor = saved_rect.and_then(|(left, top, right, bottom)| {
+            let rect = RECT {
+                left,
+                top,
+                right,
+                bottom,
+            };
+            let monitor = MonitorFromRect(&rect, MONITOR_DEFAULTTONULL);
+            (!monitor.is_null()).then_some(monitor)
+        });
+        let visible = saved_monitor.is_some();
+        let monitor = saved_monitor
+            .unwrap_or_else(|| MonitorFromWindow(std::ptr::null_mut(), MONITOR_DEFAULTTOPRIMARY));
+        if monitor.is_null() {
+            return None;
+        }
+        let mut info: MONITORINFO = std::mem::zeroed();
+        info.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+        if GetMonitorInfoW(monitor, &mut info) == 0
+            || info.rcWork.right <= info.rcWork.left
+            || info.rcWork.bottom <= info.rcWork.top
+        {
+            return None;
+        }
+        let (mut dpi_x, mut dpi_y) = (0_u32, 0_u32);
+        let scale = if GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi_x, &mut dpi_y) >= 0
+            && dpi_x > 0
+        {
+            dpi_x as f32 / 96.0
+        } else {
+            1.0
+        };
+        Some((
+            (
+                info.rcWork.left,
+                info.rcWork.top,
+                info.rcWork.right,
+                info.rcWork.bottom,
+            ),
+            scale,
+            visible,
+        ))
+    }
+}
+
 pub fn restore_geometry(window: &Window) {
     let text = std::fs::read_to_string(ui_directory().join("window-geometry.properties"))
         .unwrap_or_default();
@@ -1440,14 +1593,34 @@ pub fn restore_geometry(window: &Window) {
     #[cfg(windows)]
     if let Some(handle) = hwnd(window) {
         install_dpi_work_area_guard(handle);
-        if let Some((left, top, right, bottom)) = work_area(Some(handle)) {
-            let scale = window.scale_factor();
+        let saved_origin = match (saved.x, saved.y) {
+            (Some(x), Some(y)) if x > -16_000 && y > -16_000 => Some((x, y)),
+            _ => None,
+        };
+        // The saved origin is physical; the logical size is only an estimate of the
+        // physical extent here, which is enough to pick the monitor it overlaps.
+        let saved_rect = saved_origin.map(|(x, y)| {
+            (
+                x,
+                y,
+                x.saturating_add(saved.width.max(1) as i32),
+                y.saturating_add(saved.height.max(1) as i32),
+            )
+        });
+        if let Some(((left, top, right, bottom), scale, visible)) = restore_monitor(saved_rect) {
+            let current_scale = window.scale_factor();
+            let current_scale = if current_scale.is_finite() && current_scale > 0.0 {
+                current_scale
+            } else {
+                1.0
+            };
             let scale = if scale.is_finite() && scale > 0.0 {
                 scale
             } else {
                 1.0
             };
             use slint::winit_030::WinitWindowAccessor;
+            // The frame is measured at the current monitor's DPI; rescale it to the target.
             let border = window
                 .with_winit_window(|native| {
                     let outer = native.outer_size();
@@ -1455,6 +1628,12 @@ pub fn restore_geometry(window: &Window) {
                     (
                         outer.width.saturating_sub(inner.width),
                         outer.height.saturating_sub(inner.height),
+                    )
+                })
+                .map(|(x, y)| {
+                    (
+                        (x as f32 / current_scale * scale).round() as u32,
+                        (y as f32 / current_scale * scale).round() as u32,
                     )
                 })
                 .unwrap_or_default();
@@ -1468,11 +1647,11 @@ pub fn restore_geometry(window: &Window) {
             height = height.clamp(360.min(area_height), area_height);
             let outer_width = ((width as f32 * scale).round() as u32).saturating_add(border.0);
             let outer_height = ((height as f32 * scale).round() as u32).saturating_add(border.1);
-            let target_origin = match (saved.x, saved.y) {
-                (Some(x), Some(y)) if x > -16_000 && y > -16_000 => {
+            let target_origin = match saved_origin {
+                Some(origin) if visible => {
                     clamp_window_to_work_area(
                         (left, top, right, bottom),
-                        (x, y),
+                        origin,
                         (outer_width, outer_height),
                     )
                     .0
@@ -1774,334 +1953,4 @@ pub fn save_geometry(window: &Window) {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::{
-        bottom_right_hud_position, bottom_right_toast_position, clamp_window_to_work_area,
-        dwm_color_ref, format_geometry_properties, is_parked_window_rect,
-        parse_geometry_properties, quns_is_fullscreen_or_busy, rect_covers_monitor,
-        resolve_maximized_save_geometry, MonitorMetrics, SavedWindowGeometry,
-    };
-
-    #[test]
-    fn dwm_color_ref_packs_rgb_in_win32_bgr_order() {
-        assert_eq!(
-            dwm_color_ref(slint::Color::from_rgb_u8(0x12, 0x34, 0x56)),
-            0x0056_3412
-        );
-        assert_eq!(
-            dwm_color_ref(slint::Color::from_rgb_u8(0xff, 0x00, 0x80)),
-            0x0080_00ff
-        );
-    }
-
-    #[test]
-    fn fullscreen_and_parked_rect_predicates_classify_window_states() {
-        assert!(!quns_is_fullscreen_or_busy(1)); // QUNS_NOT_PRESENT
-        assert!(quns_is_fullscreen_or_busy(2)); // QUNS_BUSY
-        assert!(quns_is_fullscreen_or_busy(3)); // QUNS_RUNNING_D3D_FULL_SCREEN
-        assert!(quns_is_fullscreen_or_busy(4)); // QUNS_PRESENTATION_MODE
-        assert!(!quns_is_fullscreen_or_busy(5)); // QUNS_ACCEPTS_NOTIFICATIONS
-
-        assert!(rect_covers_monitor((0, 0, 1920, 1080), (0, 0, 1920, 1080)));
-        assert!(rect_covers_monitor(
-            (-1920, -8, 0, 1088),
-            (-1920, 0, 0, 1080)
-        ));
-        assert!(!rect_covers_monitor((0, 0, 1920, 1040), (0, 0, 1920, 1080)));
-
-        assert!(is_parked_window_rect((-32_000, -32_000, -31_480, -31_600)));
-        assert!(is_parked_window_rect((0, 0, 520, 400)));
-        assert!(is_parked_window_rect((100, 100, 100, 100)));
-        assert!(!is_parked_window_rect((240, 160, 760, 560)));
-        assert!(!is_parked_window_rect((-1600, 120, -1080, 520)));
-    }
-
-    #[test]
-    fn clamp_window_to_work_area_shifts_expanded_hud_above_taskbar_and_keeps_prewarm_offscreen() {
-        let work = (0, 0, 1920, 1040);
-        // ProgressWindow near bottom-right expanding from 256px to 468px shifts up cleanly.
-        assert_eq!(
-            clamp_window_to_work_area(work, (1500, 760), (380, 468)),
-            ((1500, 572), (380, 468))
-        );
-        // Window partially off left/top on secondary display clamps into work area.
-        assert_eq!(
-            clamp_window_to_work_area((-1920, 0, 0, 1040), (-2050, -40), (520, 400)),
-            ((-1920, 0), (520, 400))
-        );
-        // Oversized window shrinks to fit work area and pins to top-left of work area.
-        assert_eq!(
-            clamp_window_to_work_area((100, 50, 500, 350), (200, 200), (800, 600)),
-            ((100, 50), (400, 300))
-        );
-        // Off-screen prewarm at (-32000, -32000) must never be pulled onto the visible screen.
-        assert_eq!(
-            clamp_window_to_work_area(work, (-32_000, -32_000), (520, 400)),
-            ((-32_000, -32_000), (520, 400))
-        );
-    }
-
-    #[test]
-    fn dpi_scaled_workbench_fits_the_monitor_work_area() {
-        let work = (0, 0, 1920, 1040);
-        let origin = (630, 255);
-        assert_eq!(
-            clamp_window_to_work_area(work, origin, (1240, 760)),
-            (origin, (1240, 760))
-        );
-        assert_eq!(
-            clamp_window_to_work_area(work, origin, (1550, 950)),
-            ((370, 90), (1550, 950))
-        );
-        assert_eq!(
-            clamp_window_to_work_area((-1280, 40, 0, 1024), (-1240, 60), (1550, 950)),
-            ((-1280, 60), (1280, 950))
-        );
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn dpi_fit_skips_the_borderless_fullscreen_workbench() {
-        use windows_sys::Win32::UI::WindowsAndMessaging::{
-            WS_CLIPSIBLINGS, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
-        };
-        let windowed_style = WS_OVERLAPPEDWINDOW | WS_VISIBLE | WS_CLIPSIBLINGS;
-        let fullscreen_style = windowed_style & !WS_OVERLAPPEDWINDOW;
-        assert!(super::has_workbench_window_frame(windowed_style));
-        assert!(!super::has_workbench_window_frame(fullscreen_style));
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn fullscreen_dpi_change_keeps_viewport_matched_to_the_physical_buffer() {
-        use slint::ComponentHandle;
-
-        crate::offscreen::OffscreenPlatform::init_test();
-        let workbench = crate::WorkbenchWindow::new().unwrap();
-        workbench.show().unwrap();
-        let window = workbench.window();
-        window.set_fullscreen(true);
-        let pixels = slint::PhysicalSize::new(1600, 1200);
-
-        for (scale, logical_size) in [
-            (1.0, (1600.0, 1200.0)),
-            (1.25, (1280.0, 960.0)),
-            (1.0, (1600.0, 1200.0)),
-        ] {
-            super::sync_fullscreen_dpi(window, scale, pixels).unwrap();
-            slint::platform::update_timers_and_animations();
-            assert_eq!(window.scale_factor(), scale);
-            assert_eq!(
-                (
-                    workbench.get_viewport_width(),
-                    workbench.get_viewport_height()
-                ),
-                logical_size
-            );
-        }
-        workbench.hide().unwrap();
-    }
-
-    #[test]
-    fn bottom_right_toast_anchors_above_taskbar_with_margin_and_clamps_small_screens() {
-        // 1920x1080 with 40px taskbar (work area height 1040), 330x156 toast, 16px margin.
-        assert_eq!(
-            bottom_right_toast_position((0, 0, 1920, 1040), (330, 156), 16),
-            (1574, 868)
-        );
-        // Secondary monitor with negative left coordinate and 150% DPI (24px physical margin).
-        assert_eq!(
-            bottom_right_toast_position((-1920, 0, 0, 1040), (495, 234), 24),
-            (-519, 782)
-        );
-        // Very small work area clamps to top-left without pushing off-screen.
-        assert_eq!(
-            bottom_right_toast_position((100, 50, 300, 180), (330, 200), 16),
-            (100, 50)
-        );
-        // Negative margin is treated as 0.
-        assert_eq!(
-            bottom_right_toast_position((0, 0, 1000, 600), (300, 150), -10),
-            (700, 450)
-        );
-        assert_eq!(
-            bottom_right_hud_position((0, 0, 1920, 1040), (380, 256), (16, 36)),
-            (1524, 748)
-        );
-    }
-
-    #[test]
-    fn geometry_properties_roundtrip_normal_origin_size_and_maximized_flag() {
-        let normal = SavedWindowGeometry {
-            x: Some(180),
-            y: Some(92),
-            width: 1360,
-            height: 800,
-            maximized: false,
-        };
-        let encoded = format_geometry_properties(normal);
-        assert_eq!(parse_geometry_properties(&encoded), normal);
-
-        let mut maximized = parse_geometry_properties(&encoded);
-        maximized.maximized = true;
-        let max_encoded = format_geometry_properties(maximized);
-        let restored = parse_geometry_properties(&max_encoded);
-        assert!(restored.maximized);
-        assert_eq!(restored.width, 1360);
-        assert_eq!(restored.height, 800);
-        assert_eq!(restored.x, Some(180));
-        assert_eq!(restored.y, Some(92));
-
-        // Legacy properties with only width/height fall back cleanly.
-        assert_eq!(
-            parse_geometry_properties("width=1280\nheight=720\n"),
-            SavedWindowGeometry {
-                x: None,
-                y: None,
-                width: 1280,
-                height: 720,
-                maximized: false,
-            }
-        );
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn window_long_ptr_helpers_distinguish_invalid_hwnd_zero_from_valid_zero() {
-        use windows_sys::Win32::UI::WindowsAndMessaging::{GWL_EXSTYLE, GWL_STYLE};
-        assert_eq!(
-            super::get_window_long_ptr(std::ptr::null_mut(), GWL_STYLE),
-            None
-        );
-        assert_eq!(
-            super::get_window_long_ptr(std::ptr::null_mut(), GWL_EXSTYLE),
-            None
-        );
-        assert!(!super::set_window_long_ptr(
-            std::ptr::null_mut(),
-            GWL_EXSTYLE,
-            0
-        ));
-    }
-
-    #[test]
-    fn maximized_close_persists_latest_normal_rect_over_stale_disk_geometry_and_falls_back_when_invalid(
-    ) {
-        let dir =
-            std::env::temp_dir().join(format!("hls-native-window-geometry-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let file = dir.join("window-geometry.properties");
-
-        // 1. Previous session persisted normal layout A on disk.
-        let layout_a = SavedWindowGeometry {
-            x: Some(120),
-            y: Some(80),
-            width: 1200,
-            height: 700,
-            maximized: false,
-        };
-        std::fs::write(&file, format_geometry_properties(layout_a)).unwrap();
-        let previous = parse_geometry_properties(&std::fs::read_to_string(&file).unwrap());
-        assert_eq!(previous, layout_a);
-
-        // 2. User moves/resizes normal window to layout B (logical 1480x880 at 150% DPI on a
-        //    monitor with a 48px top taskbar, border 22x57), then maximizes and closes.
-        //    Screen rect of B: x=300, y=168, outer_w = 1480*1.5 + 22 = 2242, outer_h = 880*1.5 + 57 = 1377.
-        //    Workspace rect (`rcNormalPosition`) is shifted by -(work.top - mon.top) = -48.
-        let monitor = (0, 0, 3840, 2160);
-        let work_top_taskbar = (0, 48, 3840, 2160);
-        let normal_workspace_b = (300, 120, 300 + 2242, 120 + 1377);
-        let saved_b = resolve_maximized_save_geometry(
-            previous,
-            Some(normal_workspace_b),
-            Some(MonitorMetrics {
-                monitor,
-                work: work_top_taskbar,
-            }),
-            (22, 57),
-            1.5,
-        );
-        std::fs::write(&file, format_geometry_properties(saved_b)).unwrap();
-        let persisted_b = parse_geometry_properties(&std::fs::read_to_string(&file).unwrap());
-        assert_eq!(
-            persisted_b,
-            SavedWindowGeometry {
-                x: Some(300),
-                y: Some(168),
-                width: 1480,
-                height: 880,
-                maximized: true,
-            }
-        );
-
-        // 3. Secondary monitor on the left with a 60px left-docked taskbar preserves negative X
-        //    correctly when converting workspace coordinates to virtual screen coordinates.
-        let left_monitor = (-1920, 0, 0, 1080);
-        let left_work = (-1860, 0, 0, 1080);
-        let normal_left_workspace = (-1660, 100, -1660 + 1216, 100 + 739);
-        let saved_left = resolve_maximized_save_geometry(
-            persisted_b,
-            Some(normal_left_workspace),
-            Some(MonitorMetrics {
-                monitor: left_monitor,
-                work: left_work,
-            }),
-            (16, 39),
-            1.0,
-        );
-        assert_eq!(
-            saved_left,
-            SavedWindowGeometry {
-                x: Some(-1600),
-                y: Some(100),
-                width: 1200,
-                height: 700,
-                maximized: true,
-            }
-        );
-
-        // 4. Missing, parked, degenerate, tiny, or completely off-monitor placement falls back to
-        //    `previous` while keeping `maximized = true`.
-        for invalid in [
-            None,
-            Some((-32_000, -32_000, -30_600, -31_200)),
-            Some((200, 200, 200, 200)),
-            Some((200, 200, 350, 300)),
-            Some((40_000, 40_000, 41_400, 40_820)),
-        ] {
-            let fallback = resolve_maximized_save_geometry(
-                layout_a,
-                invalid,
-                Some(MonitorMetrics {
-                    monitor: (0, 0, 1920, 1080),
-                    work: (0, 0, 1920, 1040),
-                }),
-                (16, 39),
-                1.0,
-            );
-            assert_eq!(
-                fallback,
-                SavedWindowGeometry {
-                    maximized: true,
-                    ..layout_a
-                },
-                "invalid placement {invalid:?} should fall back to previous geometry"
-            );
-        }
-
-        #[cfg(windows)]
-        {
-            use windows_sys::Win32::UI::WindowsAndMessaging::{WS_MAXIMIZE, WS_OVERLAPPEDWINDOW};
-            let normal_border = super::normal_window_border_from_style(WS_OVERLAPPEDWINDOW, 0, 1.0)
-                .expect("AdjustWindowRectExForDpi should return normal border");
-            let from_maximized_style =
-                super::normal_window_border_from_style(WS_OVERLAPPEDWINDOW | WS_MAXIMIZE, 0, 1.0)
-                    .expect("WS_MAXIMIZE must be stripped when computing normal border");
-            assert_eq!(normal_border, from_maximized_style);
-            assert!(normal_border.0 > 0 && normal_border.1 > 0);
-        }
-
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-}
+mod tests;

@@ -10,16 +10,15 @@ describe('selected download links', () => {
     )).toEqual([
       'https://site.test/one.zip',
       'https://cdn.test/two.mp4',
-      'magnet:?xt=urn:btih:ABC123',
     ])
   })
 
-  it('normalizes the case-insensitive magnet scheme without changing its payload', () => {
+  it('rejects unsupported schemes in selected text', () => {
     expect(selectedDownloadUrls(
       [],
       'copy MAGNET:?xt=urn:btih:AbC123&dn=Example.',
       'https://site.test/watch/page',
-    )).toEqual(['magnet:?xt=urn:btih:AbC123&dn=Example'])
+    )).toEqual([])
   })
 
   it('preserves exact anchor href punctuation and relative redirect routes', () => {

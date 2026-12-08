@@ -8,6 +8,7 @@ const mocks = vi.hoisted(() => {
   const storage = () => ({ get: vi.fn(), set: vi.fn(), remove: vi.fn().mockResolvedValue(undefined) })
   return {
     native: vi.fn(),
+    realNativeBridge: null as unknown as typeof import('./nativeBridge').NativeBridge,
     inspectHls: vi.fn(),
     browser: {
       runtime: { id: 'test', getManifest: () => ({ version: '7.0.3' }), getURL: () => 'chrome-extension://test/', onInstalled: event(), onMessage: event() },
@@ -17,7 +18,7 @@ const mocks = vi.hoisted(() => {
       action: { setBadgeText: vi.fn().mockResolvedValue(undefined) },
       webRequest: Object.fromEntries(['onBeforeSendHeaders', 'onSendHeaders', 'onBeforeRequest', 'onBeforeRedirect', 'onHeadersReceived', 'onCompleted', 'onErrorOccurred'].map(key => [key, event()])),
       downloads: { onCreated: event(), onChanged: event(), search: vi.fn(), pause: vi.fn(), resume: vi.fn(), cancel: vi.fn(), erase: vi.fn(), removeFile: vi.fn() },
-      storage: { local: storage(), session: storage() },
+      storage: { local: storage(), session: storage(), onChanged: event() },
       cookies: { getAll: vi.fn().mockResolvedValue([]), getAllCookieStores: vi.fn().mockResolvedValue([{ id: 'store', tabIds: [7] }]) },
     },
   }
@@ -25,6 +26,7 @@ const mocks = vi.hoisted(() => {
 vi.mock('wxt/browser', () => ({ browser: mocks.browser }))
 vi.mock('./nativeBridge', async importOriginal => {
   const actual = await importOriginal<typeof import('./nativeBridge')>()
+  mocks.realNativeBridge = actual.NativeBridge
   return {
     ...actual,
     NativeBridge: class { request = mocks.native },
@@ -157,6 +159,7 @@ describe('browser download ownership through registered event listeners', () => 
     duration: 10, variants: [], renditionUrls: [], audioTracks: [], playbackUrls: [], playbackUrlHashes: [] }
 
   it.each(['download-now', 'push-to-tv', 'cast-to-device'])('uses the body-associated request identity for %s', async type => {
+    local.authorizedCookieHosts = ['cdn.test']
     const url = 'https://cdn.test/get?id=42'
     for (const requestId of ['video', 'audio']) {
       const request = { requestId, url, method: 'GET', tabId: 7, frameId: 3,
@@ -208,6 +211,7 @@ describe('browser download ownership through registered event listeners', () => 
   })
 
   it('hands an exact multi-part raw POST to Core through the registered resource download path', async () => {
+    local.authorizedCookieHosts = ['cdn.test']
     const url = 'https://cdn.test/export?sig=a%2Fb+z'
     const body = new TextEncoder().encode('{"asset":"中文","token":"once"}')
     const request = { requestId: 'split-post', url, method: 'POST', tabId: 7, frameId: 3,
@@ -389,6 +393,7 @@ describe('browser download ownership through registered event listeners', () => 
   })
 
   it('keeps in-flight inspection and exact credentials across fragment navigation', async () => {
+    local.authorizedCookieHosts = ['cdn.test']
     const url = 'https://cdn.test/list.m3u8?token=one'
     const request = { requestId: 'fragment-media', url, method: 'GET', tabId: 7, frameId: 3,
       type: 'xmlhttprequest', documentUrl: 'https://player.test/embed', timeStamp: Date.now() }
@@ -1233,6 +1238,7 @@ describe('browser download ownership through registered event listeners', () => 
   })
 
   it.each([0, 3])('hands off audio, video and key identities only from frame %s and successful requests', async frameId => {
+    local.authorizedCookieHosts = ['cdn.test']
     const urls = ['https://cdn.test/media/main.m3u8', 'https://cdn.test/media/play?track=audio',
       'https://cdn.test/media/play?track=video', 'https://cdn.test/media/key']
     for (const [index, url] of urls.entries()) {
@@ -1276,6 +1282,7 @@ describe('browser download ownership through registered event listeners', () => 
   })
 
   it('keeps Firefox early takeover bound to the original expiring signature', async () => {
+    local.authorizedCookieHosts = ['site.test']
     vi.stubEnv('CHROME', '')
     vi.stubEnv('FIREFOX', 'true')
     const expires = Math.floor(Date.now() / 1000)
@@ -1301,6 +1308,7 @@ describe('browser download ownership through registered event listeners', () => 
   })
 
   it.each([false, true])('keeps the exact signed manifest and headers through browser takeover, original observed=%s', async observed => {
+    local.authorizedCookieHosts = ['site.test']
     item.url = item.finalUrl = 'https://site.test/list.m3u8?token=download'
     item.state = 'in_progress'
     mocks.browser.downloads.cancel.mockImplementation(async () => { item.state = 'interrupted' })
@@ -1776,6 +1784,56 @@ describe('browser download ownership through registered event listeners', () => 
       expect(mocks.native.mock.calls.filter(([message]) => message.op === 'offer')).toHaveLength(1)
     } finally {
       delete (mocks.browser.cookies as Record<string, unknown>).getPartitionKey
+    }
+  })
+
+  it('uses the same srcdoc Cookie partition for pre-click checks and authorized exports', async () => {
+    const href = 'https://cdn.test/protected.bin'
+    const partitionKey = { topLevelSite: 'https://site.test', hasCrossSiteAncestor: true }
+    const cookie = { name: 'sid', value: 'partition-secret', domain: 'cdn.test', path: '/',
+      hostOnly: true, secure: true, partitionKey }
+    ;(mocks.browser.cookies as Record<string, unknown>).getPartitionKey = vi.fn(async ({ frameId }) => {
+      if (frameId === 0) return { partitionKey: { topLevelSite: 'https://site.test' } }
+      throw new Error('No host permissions for cookies at url: "about:srcdoc".')
+    })
+    mocks.browser.tabs.sendMessage.mockResolvedValue({ href: 'about:srcdoc', origin: 'https://embed.other.test',
+      ancestorOrigins: ['https://embed.other.test', 'https://site.test'] })
+    mocks.browser.cookies.getAll.mockImplementation(async query =>
+      query.partitionKey?.topLevelSite === partitionKey.topLevelSite
+        && query.partitionKey?.hasCrossSiteAncestor === true ? [cookie] : [])
+    try {
+      const reply = await new Promise<any>(resolve => listener(mocks.browser.runtime.onMessage)(
+        { type: 'intercept-download-link', href, filename: 'protected.bin' },
+        { url: 'about:srcdoc', tab: { id: 7 }, frameId: 4 }, resolve,
+      ))
+      expect(reply).toMatchObject({ ok: false, browserFallback: true, preserveLocal: true })
+      expect(mocks.native.mock.calls.some(([message]) => message.op === 'offer')).toBe(false)
+      const { cookieRecordsFor } = await import('./browserCookieAccess')
+      expect(await cookieRecordsFor(['cdn.test'], href, 'https://site.test/', 7, 4)).toEqual([cookie])
+    } finally {
+      delete (mocks.browser.cookies as Record<string, unknown>).getPartitionKey
+      mocks.browser.tabs.sendMessage.mockResolvedValue(undefined)
+    }
+  })
+
+  it.each(['opaque srcdoc', 'partition API failure'])('keeps the browser download when the Cookie partition is unknown: %s', async reason => {
+    ;(mocks.browser.cookies as Record<string, unknown>).getPartitionKey = vi.fn(async ({ frameId }) => {
+      if (reason === 'partition API failure') throw new Error('Cookie service unavailable')
+      if (frameId === 0) return { partitionKey: { topLevelSite: 'https://site.test' } }
+      throw new Error('No host permissions for cookies at url: "about:srcdoc".')
+    })
+    mocks.browser.tabs.sendMessage.mockResolvedValue({ href: 'about:srcdoc', origin: 'null',
+      ancestorOrigins: ['https://site.test'] })
+    try {
+      const reply = await new Promise<any>(resolve => listener(mocks.browser.runtime.onMessage)(
+        { type: 'intercept-download-link', href: 'https://cdn.test/protected.bin' },
+        { url: 'about:srcdoc', tab: { id: 7 }, frameId: 4 }, resolve,
+      ))
+      expect(reply).toMatchObject({ ok: false, browserFallback: true, preserveLocal: true })
+      expect(mocks.native.mock.calls.some(([message]) => message.op === 'offer')).toBe(false)
+    } finally {
+      delete (mocks.browser.cookies as Record<string, unknown>).getPartitionKey
+      mocks.browser.tabs.sendMessage.mockResolvedValue(undefined)
     }
   })
 
@@ -3199,7 +3257,7 @@ describe('browser download ownership through registered event listeners', () => 
   })
 
   it('clears the journal and resumes browser download when NativeBridge 64-entry queue is full (CR-P2-14)', async () => {
-    const actualBridgeModule = await vi.importActual<typeof import('./nativeBridge')>('./nativeBridge')
+    const RealNativeBridge = mocks.realNativeBridge
     class BridgePort {
       readonly posted: Record<string, unknown>[] = []
       messageListener: ((message: unknown) => void) | null = null
@@ -3212,7 +3270,7 @@ describe('browser download ownership through registered event listeners', () => 
 
     // Saturate a real NativeBridge with 64 pending requests so the 65th (offer) is rejected before postMessage.
     const fullPort = new BridgePort()
-    const fullBridge = new actualBridgeModule.NativeBridge(() => fullPort, 30_000)
+    const fullBridge = new RealNativeBridge(() => fullPort, 30_000)
     const saturated = Array.from({ length: 64 }, (_, index) => fullBridge.request({ op: 'download', index }))
     mocks.native.mockImplementation(async (message, timeoutMs, retryCount) => {
       if (message.op === 'ping') return { ok: true }
@@ -3247,7 +3305,7 @@ describe('browser download ownership through registered event listeners', () => 
   })
 
   it('keeps post-send timeout, disconnect, recover_offer queue-full, and handoff:null conservatively parked as uncertainOffer (CR-P2-14)', async () => {
-    const actualBridgeModule = await vi.importActual<typeof import('./nativeBridge')>('./nativeBridge')
+    const RealNativeBridge = mocks.realNativeBridge
     class BridgePort {
       readonly posted: Record<string, unknown>[] = []
       messageListener: ((message: unknown) => void) | null = null
@@ -3260,7 +3318,7 @@ describe('browser download ownership through registered event listeners', () => 
 
     // 1. Real post-send timeout on NativeBridge MUST stay uncertainOffer, keep journal & follow-up, and NEVER resume on `handoff: null`.
     const timeoutPort = new BridgePort()
-    const timeoutBridge = new actualBridgeModule.NativeBridge(() => timeoutPort, 500)
+    const timeoutBridge = new RealNativeBridge(() => timeoutPort, 500)
     mocks.browser.downloads.resume.mockClear()
     mocks.native.mockImplementation(async (message, timeoutMs, retryCount) => {
       if (message.op === 'ping') return { ok: true }
@@ -3293,7 +3351,7 @@ describe('browser download ownership through registered event listeners', () => 
 
     // 2. Recovering an already-journaled offer (`recover_offer`) hitting `queue_full` MUST stay `uncertainOffer` (never drop existing journal).
     const fullPort = new BridgePort()
-    const fullBridge = new actualBridgeModule.NativeBridge(() => fullPort, 30_000)
+    const fullBridge = new RealNativeBridge(() => fullPort, 30_000)
     const saturated = Array.from({ length: 64 }, (_, index) => fullBridge.request({ op: 'download', index }))
     try {
       const { localDownloadIntentUrl, resourceFingerprint } = await import('./resources')
@@ -3324,7 +3382,7 @@ describe('browser download ownership through registered event listeners', () => 
 
     // 3. Firefox pre-request takeover hitting post-send port disconnect MUST still return `{ cancel: true }`.
     const disconnectPorts: BridgePort[] = []
-    const disconnectBridge = new actualBridgeModule.NativeBridge(() => {
+    const disconnectBridge = new RealNativeBridge(() => {
       const port = new BridgePort()
       const origPost = port.postMessage.bind(port)
       port.postMessage = message => {
@@ -3348,5 +3406,39 @@ describe('browser download ownership through registered event listeners', () => 
     } finally {
       disconnectBridge.close()
     }
+  })
+
+  it('strips credential headers on unauthorized sites and forgets captured headers when a host is excluded', async () => {
+    const url = 'https://cdn.test/private.m3u8'
+    const request = { requestId: 'priv-1', url, method: 'GET', tabId: 7, frameId: 0,
+      type: 'xmlhttprequest', documentUrl: 'https://site.test/', timeStamp: Date.now() }
+    listener(mocks.browser.webRequest.onSendHeaders)({ ...request,
+      requestHeaders: [
+        { name: 'Authorization', value: 'Bearer secret' },
+        { name: 'X-Playback-Token', value: 'tok' },
+        { name: 'X-Custom-Client', value: 'web' },
+      ] })
+    listener(mocks.browser.webRequest.onHeadersReceived)({ ...request, statusCode: 200,
+      responseHeaders: [{ name: 'Content-Type', value: 'application/vnd.apple.mpegurl' }] })
+    const sending = new Promise<any>(resolve => listener(mocks.browser.runtime.onMessage)(
+      { type: 'download-now', resource: { id: 'priv', url, kind: 'hls', seenAt: Date.now() } },
+      { url: 'https://site.test/', tab: { id: 7 }, frameId: 0 }, resolve,
+    ))
+    await vi.advanceTimersByTimeAsync(1000)
+    expect((await sending).ok).toBe(true)
+    const offer = mocks.native.mock.calls.find(([message]) => message.op === 'offer')![0]
+    expect(offer.resource.request_headers).toEqual({ 'x-custom-client': 'web' })
+
+    // Excluding the site via storage.onChanged immediately drops captured headers.
+    listener(mocks.browser.storage.onChanged)({ excludedHosts: { newValue: ['cdn.test'] } }, 'local')
+    mocks.native.mockClear()
+    const sendingExcluded = new Promise<any>(resolve => listener(mocks.browser.runtime.onMessage)(
+      { type: 'download-now', resource: { id: 'priv2', url, kind: 'hls', seenAt: Date.now() } },
+      { url: 'https://site.test/', tab: { id: 7 }, frameId: 0 }, resolve,
+    ))
+    await vi.advanceTimersByTimeAsync(1000)
+    expect((await sendingExcluded).ok).toBe(true)
+    const offerAfter = mocks.native.mock.calls.find(([message]) => message.op === 'offer')![0]
+    expect(offerAfter.resource.request_headers).toEqual({})
   })
 })

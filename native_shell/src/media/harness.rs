@@ -10,7 +10,8 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 
-use super::hls::{download_hls, download_hls_with, HlsDownloadOptions};
+use super::hls::HlsDownloadOptions;
+use std::path::{Path, PathBuf};
 
 #[derive(Clone)]
 pub struct FixtureOrigin {
@@ -139,6 +140,38 @@ pub fn run_hls_live_fixture() -> Result<(Vec<u8>, String), String> {
         std::fs::read_to_string(dir.join("local.m3u8")).map_err(|error| error.to_string())?;
     let _ = std::fs::remove_dir_all(dir);
     Ok((bytes, playlist))
+}
+
+pub fn download_hls(
+    url: &str,
+    headers: &HashMap<String, String>,
+    proxy: &str,
+    task_dir: &Path,
+    control: &Path,
+    live: bool,
+) -> Result<PathBuf, String> {
+    download_hls_with(
+        url,
+        headers,
+        proxy,
+        task_dir,
+        control,
+        HlsDownloadOptions {
+            live,
+            ..HlsDownloadOptions::default()
+        },
+    )
+}
+
+pub fn download_hls_with(
+    url: &str,
+    headers: &HashMap<String, String>,
+    proxy: &str,
+    task_dir: &Path,
+    control: &Path,
+    options: HlsDownloadOptions,
+) -> Result<PathBuf, String> {
+    super::hls::download_hls_observed(url, headers, proxy, task_dir, control, options, |_| Ok(()))
 }
 
 #[cfg(test)]

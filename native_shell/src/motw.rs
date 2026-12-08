@@ -1,12 +1,17 @@
-//! Mark of the Web for published public HTTP(S) downloads.
+//! Mark of the Web for published downloads from public HTTP(S), FTP(S) and SFTP hosts.
 
 use std::net::{IpAddr, Ipv4Addr};
 use std::path::Path;
 
-fn http_parts(value: &str) -> Option<(&str, &str, &str)> {
+/// Splits a remote download URL into scheme, authority and the rest. Windows
+/// treats files from FTP/SFTP the same as HTTP: Internet zone, same ZoneTransfer.
+fn remote_parts(value: &str) -> Option<(&str, &str, &str)> {
     let raw = value.trim();
     let (scheme, rest) = raw.split_once("://")?;
-    if !matches!(scheme.to_ascii_lowercase().as_str(), "http" | "https") {
+    if !matches!(
+        scheme.to_ascii_lowercase().as_str(),
+        "http" | "https" | "ftp" | "ftps" | "sftp"
+    ) {
         return None;
     }
     let boundary = rest.find(['/', '?', '#']).unwrap_or(rest.len());
@@ -24,7 +29,7 @@ fn authority_host(authority: &str) -> String {
 }
 
 pub fn is_public_download_url(value: &str) -> bool {
-    let Some((_, authority, _)) = http_parts(value) else {
+    let Some((_, authority, _)) = remote_parts(value) else {
         return false;
     };
     let host = authority_host(authority);
@@ -90,7 +95,7 @@ pub fn redact_url(value: &str) -> String {
     if value.chars().any(char::is_control) {
         return String::new();
     }
-    let Some((scheme, authority, suffix)) = http_parts(value) else {
+    let Some((scheme, authority, suffix)) = remote_parts(value) else {
         return String::new();
     };
     let authority = authority.rsplit('@').next().unwrap_or("").trim();
@@ -177,7 +182,15 @@ mod tests {
         assert!(!is_public_download_url("http://[::1]/a.bin"));
         assert!(!is_public_download_url("http://[fe80::1]/a.bin"));
         assert!(!is_public_download_url("http://[fd00::1]/a.bin"));
-        assert!(!is_public_download_url("ftp://files.example.test/a.bin"));
+        assert!(is_public_download_url("ftp://files.example.test/a.bin"));
+        assert!(is_public_download_url("ftps://user:pw@files.example.test/a.bin"));
+        assert!(is_public_download_url("sftp://files.example.test/a.bin"));
+        assert!(!is_public_download_url("sftp://192.168.1.8/a.bin"));
+        assert!(!is_public_download_url("file:///C:/a.bin"));
+        assert_eq!(
+            redact_url("ftp://user:pw@files.example.test/dir/a.bin?x=1"),
+            "ftp://files.example.test/dir/a.bin"
+        );
     }
 
     /// 本地地址的 IPv6 换写法不能因为"没被 IPv4 规则认出来"就判成公网。

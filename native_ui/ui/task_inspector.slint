@@ -1,0 +1,225 @@
+import { Tokens, HotScrollView, SegmentBlock, SegmentMapBar, AppButton } from "theme.slint";
+import { WorkbenchIcon, FileTile, StatusBadge } from "workbench_components.slint";
+
+export component TaskInspector inherits Rectangle {
+    in property <string> title-text;
+    in property <string> kind: "file";
+    in property <string> status;
+    in property <string> status-code;
+    in property <string> transfer;
+    in property <string> speed-stats;
+    in property <string> connections;
+    in property <string> mirrors;
+    in property <string> checksum;
+    in property <string> checksum-tone;
+    in property <string> av;
+    in property <string> av-tone;
+    in property <string> diagnostic;
+    in property <string> diagnostic-hint;
+    in property <string> logs;
+    in property <float> progress;
+    in property <[SegmentBlock]> segments;
+    in property <[float]> speed-history;
+    in property <bool> can-open-folder;
+    // 失败/取消的任务用红色诊断条，其余（重试中、限流等）用琥珀色。
+    private property <bool> diagnostic-fail: root.status-code == "failed" || root.status-code == "canceled";
+    private property <bool> has-telemetry: root.mirrors != "" || root.checksum != "" || root.av != "";
+    private property <bool> is-processing: root.status-code == "merging" || root.status-code == "checking" || root.status-code == "processing" || root.status-code == "remuxing" || root.status-code == "finalizing";
+    callback open-folder();
+    callback open-details();
+    callback collapse();
+
+    // 打开抽屉时淡入（reduce-motion 时直接出现）。
+    private property <bool> entered: false;
+    init => { if Tokens.reduce-motion { self.entered = true; } else { reveal.running = true; } }
+    reveal := Timer { interval: 16ms; running: false; triggered => { root.entered = true; self.running = false; } }
+    opacity: root.entered ? 1 : 0;
+    animate opacity { duration: Tokens.motion; easing: cubic-bezier(0.32, 0.72, 0, 1); }
+    border-radius: Tokens.panel-radius;
+    background: Tokens.surface;
+    border-width: 1px;
+    border-color: Tokens.line;
+    drop-shadow-offset-y: 2px;
+    drop-shadow-blur: 8px;
+    drop-shadow-color: Tokens.shadow;
+    clip: true;
+
+    TouchArea {}
+    VerticalLayout {
+        spacing: 0px;
+        // 抽屉顶部栏
+        Rectangle {
+            height: 44px;
+            background: Tokens.surface-2;
+            HorizontalLayout {
+                padding-left: 14px; padding-right: 8px; spacing: 8px;
+                WorkbenchIcon { name: "panel-right"; ink: Tokens.accent; width: 16px; height: 16px; y: (parent.height - self.height) / 2; }
+                Text { text: "任务检视"; color: Tokens.ink; font-size: Tokens.text-body; font-weight: 600; vertical-alignment: center; horizontal-stretch: 1; }
+                if root.title-text != "" && root.can-open-folder: AppButton { subtle: true;
+                    label: "打开位置"; icon: "folder"; icon-only: true; width: 28px; height: 28px; y: (parent.height - self.height) / 2;
+                    clicked => { root.open-folder(); }
+                }
+                AppButton { subtle: true;
+                    label: "收起检视"; hint: "收起检视抽屉 (Alt+I)"; icon: "chevron-right"; icon-only: true; width: 28px; height: 28px; y: (parent.height - self.height) / 2;
+                    clicked => { root.collapse(); }
+                }
+            }
+            Rectangle { y: parent.height - 1px; height: 1px; background: Tokens.line; }
+        }
+
+        if root.title-text == "": VerticalLayout {
+            vertical-stretch: 1;
+            padding: 24px;
+            spacing: 10px;
+            alignment: center;
+            HorizontalLayout {
+                alignment: center;
+                WorkbenchIcon { name: "panel-right"; ink: Tokens.faint; width: 32px; height: 32px; }
+            }
+            Text { text: "未选中任务"; color: Tokens.ink; font-size: Tokens.text-body; font-weight: 600; horizontal-alignment: center; }
+            Text { text: "选中一个任务，在这里查看进度、分段连接和日志"; color: Tokens.faint; font-size: Tokens.text-caption; wrap: word-wrap; horizontal-alignment: center; }
+        }
+
+        if root.title-text != "": HotScrollView {
+            vertical-stretch: 1;
+            horizontal-scrollbar-policy: always-off;
+            viewport-width: self.visible-width;
+            viewport-height: insp-body.preferred-height;
+            insp-body := VerticalLayout {
+                width: parent.visible-width;
+                padding: 12px;
+                spacing: 10px;
+                alignment: start;
+
+                // ── 1. 传输概览 ──────────────────────────────────────────────
+                Rectangle {
+                    border-radius: Tokens.card-radius;
+                    background: Tokens.surface-2;
+                    border-width: 1px;
+                    border-color: Tokens.hairline;
+                    VerticalLayout {
+                        padding: 12px;
+                        spacing: 8px;
+                        HorizontalLayout {
+                            spacing: 6px;
+                            Text { text: "传输概览"; color: Tokens.muted; font-size: Tokens.text-caption; font-weight: 600; vertical-alignment: center; horizontal-stretch: 1; }
+                            StatusBadge { label: root.status; status-code: root.status-code; horizontal-stretch: 0; }
+                        }
+                        HorizontalLayout {
+                            spacing: 10px;
+                            FileTile { kind: root.kind; width: 34px; height: 34px; y: (parent.height - self.height) / 2; }
+                            VerticalLayout {
+                                alignment: center; spacing: 2px; horizontal-stretch: 1; min-width: 0px;
+                                Text { text: root.title-text; color: Tokens.ink; font-size: Tokens.text-body; font-weight: 600; overflow: elide; }
+                                Text { text: root.transfer; color: Tokens.muted; font-size: Tokens.text-caption; overflow: elide; }
+                            }
+                        }
+                        Rectangle {
+                            height: 6px; border-radius: self.height / 2; background: Tokens.surface-3; clip: true;
+                            Rectangle {
+                                x: 0px; height: parent.height;
+                                width: parent.width * Math.clamp(root.progress, 0, 1);
+                                animate width { duration: Tokens.motion-slow; easing: cubic-bezier(0.32, 0.72, 0, 1); }
+                                border-radius: self.height / 2;
+                                background: root.status-code == "paused" || root.is-processing ? Tokens.warn : root.status-code == "completed" || root.status-code == "done" ? Tokens.done : root.status-code == "failed" || root.status-code == "canceled" ? Tokens.fail : Tokens.accent;
+                                animate background { duration: Tokens.motion; }
+                            }
+                        }
+                        if root.speed-stats != "": Text { text: root.speed-stats; color: Tokens.faint; font-size: Tokens.text-caption; overflow: elide; }
+                        if root.speed-history.length > 0: Rectangle {
+                            height: 36px; border-radius: Tokens.control-radius; background: Tokens.surface; border-width: 1px; border-color: Tokens.hairline; clip: true;
+                            Rectangle {
+                                x: 6px; y: 5px; width: parent.width - 12px; height: parent.height - 10px;
+                                for sample[idx] in root.speed-history: Rectangle {
+                                    width: max(2px, parent.width / max(root.speed-history.length, 1) - 1px);
+                                    x: idx * (parent.width / max(root.speed-history.length, 1));
+                                    height: max(2px, parent.height * sample);
+                                    y: parent.height - self.height;
+                                    border-top-left-radius: min(self.width / 2, 2px); border-top-right-radius: self.border-top-left-radius;
+                                    animate height { duration: Tokens.motion; easing: cubic-bezier(0.32, 0.72, 0, 1); }
+                                    background: Tokens.accent; opacity: 0.82;
+                                }
+                            }
+                        }
+                        if root.has-telemetry: VerticalLayout {
+                            spacing: 4px;
+                            if root.mirrors != "": Text { text: root.mirrors; color: Tokens.muted; font-size: Tokens.text-caption; wrap: word-wrap; }
+                            if root.checksum != "": Text { text: root.checksum; color: root.checksum-tone == "success" ? Tokens.done : Tokens.fail; font-size: Tokens.text-caption; font-weight: 600; wrap: word-wrap; }
+                            if root.av != "": Text { text: root.av; color: root.av-tone == "success" ? Tokens.done : root.av-tone == "fail" ? Tokens.fail : root.av-tone == "warn" ? Tokens.warn : Tokens.muted; font-size: Tokens.text-caption; font-weight: 600; wrap: word-wrap; }
+                        }
+                        if root.diagnostic != "" || root.diagnostic-hint != "": Rectangle {
+                            border-radius: Tokens.card-radius;
+                            background: root.diagnostic-fail ? Tokens.fail-surface : Tokens.warn-surface;
+                            border-width: 1px;
+                            border-color: (root.diagnostic-fail ? Tokens.fail : Tokens.warn).with-alpha(Tokens.dark ? 0.34 : 0.24);
+                            HorizontalLayout {
+                                padding: 8px; spacing: 6px;
+                                WorkbenchIcon { name: root.diagnostic-fail ? "failed" : "notices"; ink: root.diagnostic-fail ? Tokens.fail : Tokens.warn; width: 14px; height: 14px; y: 2px; }
+                                VerticalLayout {
+                                    spacing: 2px; horizontal-stretch: 1;
+                                    if root.diagnostic != "": Text { text: root.diagnostic; color: Tokens.ink; font-size: Tokens.text-caption; font-weight: 600; wrap: word-wrap; }
+                                    if root.diagnostic-hint != "": Text { text: root.diagnostic-hint; color: Tokens.muted; font-size: Tokens.text-caption; wrap: word-wrap; }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // ── 2. 分段连接状态 ──────────────────────────────────────────
+                Rectangle {
+                    border-radius: Tokens.card-radius;
+                    background: Tokens.surface-2;
+                    border-width: 1px;
+                    border-color: Tokens.hairline;
+                    VerticalLayout {
+                        padding: 12px;
+                        spacing: 8px;
+                        Text { text: "分段连接状态"; color: Tokens.muted; font-size: Tokens.text-caption; font-weight: 600; }
+                        if root.segments.length > 0: SegmentMapBar { segments: root.segments; }
+                        Text {
+                            text: root.connections != "" ? root.connections : "单连接顺序传输";
+                            color: Tokens.faint;
+                            font-size: Tokens.text-caption;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+
+                // ── 3. 实时日志 ──────────────────────────────────────────────
+                Rectangle {
+                    border-radius: Tokens.card-radius;
+                    background: Tokens.surface-2;
+                    border-width: 1px;
+                    border-color: Tokens.hairline;
+                    VerticalLayout {
+                        padding: 12px;
+                        spacing: 6px;
+                        HorizontalLayout {
+                            Text { text: "实时日志"; color: Tokens.muted; font-size: Tokens.text-caption; font-weight: 600; vertical-alignment: center; horizontal-stretch: 1; }
+                            AppButton { subtle: true;
+                                label: "详情与日志"; icon: "details";
+                                clicked => { root.open-details(); }
+                            }
+                        }
+                        Rectangle {
+                            border-radius: Tokens.control-radius;
+                            background: Tokens.surface;
+                            border-width: 1px;
+                            border-color: Tokens.hairline;
+                            min-height: 76px;
+                            VerticalLayout {
+                                padding: 8px;
+                                Text {
+                                    text: root.logs != "" ? root.logs : "等待任务传输事件…";
+                                    color: root.logs != "" ? Tokens.muted : Tokens.faint;
+                                    font-size: Tokens.text-caption;
+                                    wrap: word-wrap;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

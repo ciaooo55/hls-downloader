@@ -1,8 +1,7 @@
 use crate::{file_dialogs, native_window, ResourceRow, ResourceToolsWindow, WorkbenchWindow};
 use hls_client::{
     CoreCommand, CoreEvent, CorePipeRequest, CorePipeResponse, CrawlProject, CrawlRequest,
-    CrawlSpec, EventEnvelope, HarvestCandidate, ResourceKind, TaskSpec, TorrentFileEntry,
-    TorrentFileSelection,
+    CrawlSpec, EventEnvelope, HarvestCandidate, ResourceKind, TaskSpec,
 };
 use slint::{ComponentHandle, Model, ModelRc, VecModel};
 use std::{
@@ -19,10 +18,7 @@ pub struct ResourceTools {
     seen: RefCell<VecDeque<u64>>,
     projects: RefCell<Vec<CrawlProject>>,
     harvest: RefCell<Vec<HarvestCandidate>>,
-    torrent: RefCell<Vec<TorrentFileEntry>>,
-    task_id: String,
     pending: Cell<Option<u64>>,
-    waiting_torrent: Cell<bool>,
     creating_project: Cell<bool>,
     listing_projects: Cell<bool>,
     refresh_pending: Cell<Option<u64>>,
@@ -35,14 +31,11 @@ pub struct ResourceTools {
 
 impl ResourceTools {
     pub fn keeps_ui_alive(&self) -> bool {
-        self.window.window().is_visible()
-            || self.pending.get().is_some()
-            || self.waiting_torrent.get()
+        self.window.window().is_visible() || self.pending.get().is_some()
     }
 
     pub fn new(
         mode: &str,
-        task_id: String,
         directory: &str,
         parent: &WorkbenchWindow,
         request: Rc<dyn Fn(CorePipeRequest) -> bool>,
@@ -70,10 +63,7 @@ impl ResourceTools {
             seen: RefCell::new(VecDeque::new()),
             projects: RefCell::new(Vec::new()),
             harvest: RefCell::new(Vec::new()),
-            torrent: RefCell::new(Vec::new()),
-            task_id,
             pending: Cell::new(None),
-            waiting_torrent: Cell::new(false),
             creating_project: Cell::new(false),
             listing_projects: Cell::new(false),
             refresh_pending: Cell::new(None),
@@ -99,7 +89,6 @@ impl ResourceTools {
                     if let Some(mut row) = this.rows.row_data(index) {
                         row.selected = selected;
                         this.rows.set_row_data(index, row);
-                        this.update_torrent_selection();
                     }
                 }
             }
@@ -124,11 +113,6 @@ impl ResourceTools {
                 this.window.set_status_tone("error".into());
                 this.window.set_status(error.into());
             }
-        }
-        if mode == "torrent" && !this.task_id.is_empty() {
-            this.command(CoreCommand::GetTaskTorrentFiles {
-                task_id: this.task_id.clone(),
-            });
         }
         Ok(this)
     }
@@ -160,16 +144,13 @@ impl ResourceTools {
     }
     fn command(&self, command: CoreCommand) {
         let id = (self.id)();
-        let probe = matches!(command, CoreCommand::ProbeTorrent { .. });
-        if self.send(
+        self.send(
             CorePipeRequest::Command {
                 request_id: id,
                 command,
             },
             id,
-        ) {
-            self.waiting_torrent.set(probe);
-        }
+        );
     }
     fn chosen(&self) -> HashSet<usize> {
         self.rows
@@ -177,13 +158,6 @@ impl ResourceTools {
             .enumerate()
             .filter_map(|(index, row)| row.selected.then_some(index))
             .collect()
-    }
-
-    fn update_torrent_selection(&self) {
-        if self.window.get_mode() == "torrent" {
-            self.window
-                .set_has_torrent_selection(self.rows.iter().any(|row| row.selected));
-        }
     }
 
     pub fn poll(&self) {
@@ -253,7 +227,6 @@ impl ResourceTools {
                         self.rows.set_row_data(index, row);
                     }
                 }
-                self.update_torrent_selection();
             }
             "inspect" | "list" | "pause" | "resume" | "sync" | "probe" | "download" => {
                 let id = (self.id)();
@@ -323,35 +296,6 @@ impl ResourceTools {
                         },
                         id,
                     );
-                } else if mode == "torrent" {
-                    if action == "download" {
-                        let chosen = self.chosen();
-                        if chosen.is_empty() {
-                            return Err("至少选择一个文件".into());
-                        }
-                        let selections = self
-                            .torrent
-                            .borrow()
-                            .iter()
-                            .enumerate()
-                            .map(|(index, file)| TorrentFileSelection {
-                                index: file.index,
-                                path: file.path.clone(),
-                                selected: chosen.contains(&index),
-                            })
-                            .collect();
-                        let command = if self.task_id.is_empty() {
-                            CoreCommand::SelectTorrentFiles { source, selections }
-                        } else {
-                            CoreCommand::SetTaskTorrentFiles {
-                                task_id: self.task_id.clone(),
-                                selections,
-                            }
-                        };
-                        self.command(command);
-                    } else {
-                        self.command(CoreCommand::ProbeTorrent { source });
-                    }
                 } else if action == "download" {
                     let chosen = self.chosen();
                     if chosen.is_empty() {
@@ -502,7 +446,6 @@ impl ResourceTools {
         }
         self.pending.set(None);
         if let Some(message) = crate::core_feedback::response_error(response) {
-            self.waiting_torrent.set(false);
             self.creating_project.set(false);
             self.listing_projects.set(false);
             self.window.set_busy(false);
@@ -510,9 +453,7 @@ impl ResourceTools {
             self.window.set_status(message.into());
             return;
         }
-        // ProbeTorrent is acknowledged before metadata discovery finishes.
-        // Only the matching result/error may enable another probe.
-        self.window.set_busy(self.waiting_torrent.get());
+        self.window.set_busy(false);
         match response {
             CorePipeResponse::ZipPreview { preview, .. } => {
                 self.window.set_summary(
@@ -583,7 +524,6 @@ impl ResourceTools {
         self.seen.borrow_mut().clear();
         self.pending.set(None);
         self.refresh_pending.set(None);
-        self.waiting_torrent.set(false);
         self.creating_project.set(false);
         self.listing_projects.set(false);
         self.window.set_busy(false);
@@ -664,69 +604,8 @@ impl ResourceTools {
                 self.window
                     .set_status(format!("已探测 {} 项资源大小", links.len()).into());
             }
-            CoreEvent::TaskTorrentFiles {
-                task_id,
-                files,
-                selections,
-                ..
-            } if self.window.get_mode() == "torrent" && *task_id == self.task_id => {
-                self.render_torrent(files, selections)
-            }
-            CoreEvent::TorrentProbeResult { source, files, .. }
-                if self.window.get_mode() == "torrent"
-                    && self.window.get_source().trim() == source =>
-            {
-                self.render_torrent(files, &[])
-            }
-            CoreEvent::TorrentSelectionResult { source, .. }
-                if self.window.get_mode() == "torrent"
-                    && self.window.get_source().trim() == source =>
-            {
-                self.window.set_status_tone("success".into());
-                self.window
-                    .set_status("文件选择已保存，添加该种子任务后生效".into())
-            }
-            CoreEvent::Error { code, message }
-                if self.waiting_torrent.get()
-                    && matches!(code.as_str(), "torrent_probe_failed" | "torrent_probe_busy") =>
-            {
-                self.waiting_torrent.set(false);
-                self.window.set_busy(false);
-                self.window.set_status_tone("error".into());
-                self.window.set_status(message.clone().into());
-            }
             _ => {}
         }
-    }
-
-    fn render_torrent(&self, files: &[TorrentFileEntry], selections: &[TorrentFileSelection]) {
-        *self.torrent.borrow_mut() = files.to_vec();
-        self.waiting_torrent.set(false);
-        self.window.set_busy(false);
-        self.rows.set_vec(
-            files
-                .iter()
-                .enumerate()
-                .map(|(index, file)| ResourceRow {
-                    id: index.to_string().into(),
-                    label: file.path.clone().into(),
-                    detail: crate::format_bytes(file.size).into(),
-                    selected: selections
-                        .iter()
-                        .find(|s| s.index == file.index)
-                        .is_none_or(|s| s.selected),
-                })
-                .collect::<Vec<_>>(),
-        );
-        self.update_torrent_selection();
-        self.window.set_summary(
-            format!(
-                "{} 个文件 · {}",
-                files.len(),
-                crate::format_bytes(files.iter().map(|f| f.size).sum())
-            )
-            .into(),
-        );
     }
 
     fn set_project_labels(&self, projects: &[CrawlProject]) {
@@ -822,7 +701,6 @@ mod tests {
         crate::offscreen::OffscreenPlatform::init_test();
         ResourceTools::new(
             mode,
-            "task".into(),
             "",
             &WorkbenchWindow::new().unwrap(),
             Rc::new(|_| true),
@@ -832,40 +710,20 @@ mod tests {
         .unwrap()
     }
 
-    fn torrent_event(sequence: u64, name: &str) -> EventEnvelope {
+    fn resource_event(sequence: u64, name: &str) -> EventEnvelope {
         EventEnvelope {
             sequence,
-            event: CoreEvent::TaskTorrentFiles {
-                task_id: "task".into(),
-                source: "torrent".into(),
-                files: vec![TorrentFileEntry {
-                    index: 0,
-                    path: name.into(),
+            event: CoreEvent::HarvestResult {
+                url: String::new(),
+                links: vec![HarvestCandidate {
+                    url: format!("https://cdn.test/{name}"),
+                    filename: name.into(),
+                    extension: "bin".into(),
+                    category: "other".into(),
                     size: 10,
-                    offset: 0,
                 }],
-                selections: vec![],
-                total_size: 10,
             },
         }
-    }
-
-    #[test]
-    fn duplicate_torrent_event_preserves_user_selection_and_new_events_refresh() {
-        let tools = tools("torrent");
-        let event = torrent_event(42, "first");
-        tools.event(&event);
-        assert!(tools.rows.row_data(0).unwrap().selected);
-        tools.window.invoke_toggle("0".into(), false);
-        tools.event(&event);
-        assert!(!tools.rows.row_data(0).unwrap().selected);
-        tools.event(&torrent_event(43, "newer"));
-        assert!(tools.rows.row_data(0).unwrap().selected);
-        assert_eq!(tools.rows.row_data(0).unwrap().label, "newer");
-        tools.event(&torrent_event(1, "previous session"));
-        tools.resynchronize();
-        tools.event(&torrent_event(1, "restart"));
-        assert_eq!(tools.rows.row_data(0).unwrap().label, "restart");
     }
 
     #[test]
@@ -906,7 +764,6 @@ mod tests {
         let sent_capture = Rc::clone(&sent);
         let tools = ResourceTools::new(
             "harvest",
-            "task".into(),
             "",
             &WorkbenchWindow::new().unwrap(),
             Rc::new(move |req| {
@@ -999,14 +856,14 @@ mod tests {
 
     #[test]
     fn resource_sequence_history_is_bounded_and_zero_is_not_deduplicated() {
-        let tools = tools("torrent");
+        let tools = tools("harvest");
         for sequence in 1..=513 {
-            tools.event(&torrent_event(sequence, "file"));
+            tools.event(&resource_event(sequence, "file"));
         }
         assert_eq!(tools.seen.borrow().len(), 512);
         assert_eq!(tools.seen.borrow().front(), Some(&2));
-        tools.event(&torrent_event(0, "zero"));
-        tools.event(&torrent_event(0, "zero again"));
+        tools.event(&resource_event(0, "zero"));
+        tools.event(&resource_event(0, "zero again"));
         assert_eq!(tools.rows.row_data(0).unwrap().label, "zero again");
     }
 

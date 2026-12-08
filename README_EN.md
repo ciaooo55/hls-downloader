@@ -3,8 +3,8 @@
 
   <h1>HLS Downloader</h1>
 
-  <p><strong>More than an m3u8 downloader — a modern native download workbench for Windows.</strong></p>
-  <p>Multi-connection HTTP · HLS · DASH · Dual-track muxing · FTP/SFTP · BitTorrent · Browser handoff · Local playback · LAN casting</p>
+  <p><strong>A native Windows downloader with playback during download and casting.</strong></p>
+  <p>Multi-connection HTTP · HLS · DASH · Dual-track muxing · FTP/SFTP · Browser handoff · Local playback · LAN casting</p>
 
   <p>
     <a href="README.md">简体中文</a> · <strong>English</strong>
@@ -21,7 +21,9 @@
 
 ---
 
-HLS Downloader is a native Windows desktop download manager that brings multi-connection HTTP/HTTPS file acceleration, HLS/DASH and dual-track streaming media, FTP/FTPS, SFTP, BitTorrent, and browser download handoff into one recoverable, persistent task queue.
+HLS Downloader is a native Windows desktop download manager that brings multi-connection HTTP/HTTPS file acceleration, HLS/DASH and dual-track streaming media, FTP/FTPS, SFTP, and browser download handoff into one recoverable, persistent task queue.
+
+Downloading is the primary workflow. Start a download from a web video, then play or cast the same task when needed. Closing the player or stopping casting leaves the download running.
 
 Unlike downloaders whose transfers live inside the UI window, HLS Downloader runs active jobs inside an independent background **Rust Core**. The native Rust + Slint workbench, browser extension, and lightweight confirmation/progress windows connect to that Core as clients — so closing the main window, video player, or browser never interrupts active downloads.
 
@@ -35,8 +37,7 @@ The setup wizard supports choosing a custom installation directory. By default, 
 
 ### Installation and data
 
-- **10.x in-place upgrades:** 10.x releases share the same `%LOCALAPPDATA%\HLS Downloader\v7` profile directory and upgrade cleanly in place while preserving tasks, site rules, and encrypted credentials (Portable builds keep isolated data inside `data/` next to the executable).
-- **Earlier 5.x versions:** Legacy Tauri/Python databases are incompatible with the native Core; back up existing downloads and perform a clean installation.
+The project has not been formally released and maintains only the current interfaces and data format. Installed builds use `%LOCALAPPDATA%\HLS Downloader\v7`; Portable builds keep isolated data inside `data/` next to the executable. Development changes do not provide migration from older data formats.
 
 ### Requirements
 
@@ -47,7 +48,7 @@ The setup wizard supports choosing a custom installation directory. By default, 
 | Runtime | Pure native Rust + Slint — no Java / JRE or external runtime required |
 | Privileges | The EXE and MSI install to `%LOCALAPPDATA%\HLSDownloader` for the current user by default. Windows may prompt for elevation on first install. In-place upgrades require elevated installation privileges. To use the Portable ZIP, extract it to a folder you can write to. |
 | Browser | Chrome, Edge (Chromium), or Firefox (Manifest V3) for browser integration |
-| Display | 1024×600 minimum; automatic system DPI scaling with Light, Dark, and System themes |
+| Display | 560×360 minimum window; 1024×600 or larger recommended; automatic system DPI scaling with Light, Dark, and System themes |
 
 ## ✨ Why HLS Downloader
 
@@ -55,7 +56,7 @@ The setup wizard supports choosing a custom installation directory. By default, 
 | --- | --- |
 | ⚡ **Multi-connection speed & resume**<br>Dynamic HTTP Range tail splitting, breakpoint recovery, global and per-task speed limits, and expired presigned URL refresh without losing downloaded bytes. | 🎬 **HLS, DASH & dual-track muxing**<br>VOD/live HLS (`.m3u8`), DASH (`.mpd`), and split video+audio streams (such as Bilibili `.m4s`) with exact quality selection and lossless FFmpeg `.mp4` muxing. |
 | 🌐 **Seamless browser handoff**<br>On-video hover quality pills, popup search/category filtering, batch capture, confirmation dialog, and 1-click silent quick download. | 🧠 **Independent Rust Core**<br>Owns SQLite state and DPAPI-encrypted credentials independently of UI windows, with Win32 Job Object child-process cleanup. |
-| 📦 **One queue, every protocol**<br>HTTP/HTTPS, HLS/DASH, FTP/FTPS, SFTP (with HTTP/SOCKS proxy tunneling), and BitTorrent/Magnet share named queues and scheduling. | 🧩 **Productive desktop workbench**<br>Collapsible right-side Task Inspector Drawer (live speed curve & segment map), wildcard batch URLs, site crawl/sync, remote ZIP preview, and CLI. |
+| 📦 **One queue, every protocol**<br>HTTP/HTTPS, HLS/DASH, FTP/FTPS, SFTP (with HTTP/SOCKS proxy tunneling) share named queues and scheduling. | 🧩 **Productive desktop workbench**<br>Collapsible right-side Task Inspector Drawer (live speed curve & segment map), wildcard batch URLs, site crawl/sync, remote ZIP preview, and CLI. |
 | 📺 **Play-while-downloading & LAN cast**<br>A `libmpv` player in a separate window with play-while-downloading support, plus DLNA / Chromecast / TVBox LAN streaming. | 🛟 **Safe upgrades & rollback**<br>Installer flows coordinate running processes, register the Native Messaging Host, and roll back cleanly on failure to protect user data. |
 
 ## 🔌 Supported workflows
@@ -67,7 +68,6 @@ The setup wizard supports choosing a custom installation directory. By default, 
 | DASH (`.mpd` / dual-track `.m4s`) | ✅ | Multi-representation streams & split video+audio concurrent download with FFmpeg `.mp4` muxing |
 | FTP / FTPS | ✅ | Multi-connection transfers, resume, HTTP CONNECT / SOCKS proxy tunneling |
 | SFTP | ✅ | Native SSH file transfer, host-key verification, and proxy tunneling |
-| BitTorrent / Magnet | ✅ | Torrent probing, multi-file selection, and magnet-link workflows |
 | Browser extensions | ✅ | Chromium (Chrome / Edge) and Firefox Manifest V3 + Native Messaging |
 | CLI, Site Crawl & ZIP Preview | ✅ | Headless CLI, static site crawl/sync, and HTTP Range remote ZIP preview ([Tools guide](docs/free-edition.md)) |
 | Local playback | ✅ | Bundled `libmpv` player in a separate window, including play-while-downloading |
@@ -77,7 +77,7 @@ The setup wizard supports choosing a custom installation directory. By default, 
 ## 🧭 Get started in three steps
 
 1. Install the desktop app from [Releases](https://github.com/ciaooo55/hls-downloader/releases/latest), and load the matching Chromium or Firefox extension if you want browser takeover and media detection.
-2. Click a download link, pick a stream quality pill from the on-page video overlay, or paste URLs / cURL commands and drop `.torrent` or task files directly into the workbench.
+2. Click a download link, pick a stream quality pill from the on-page video overlay, or paste URLs / cURL commands and drop task files directly into the workbench.
 3. Inspect live speed and segment maps, pause/resume, play locally, or cast over LAN from the workbench — the background Core keeps transfers running even if you close the UI.
 
 ## 🌐 How browser handoff works
@@ -97,7 +97,7 @@ flowchart LR
     UI["Rust + Slint Workbench / Presenter"] <-->|Named Pipe IPC| C
     CLI["HLSDownloaderCli"] <-->|Named Pipe IPC| C
     C --> DB[(SQLite + DPAPI)]
-    C --> E["HTTP · HLS · DASH · FTP · SFTP · BT"]
+    C --> E["HTTP · HLS · DASH · FTP · SFTP"]
     C --> M["FFmpeg Muxer · libmpv Player · LAN Cast"]
 ```
 
@@ -145,6 +145,7 @@ pnpm run build
 Further documentation:
 
 - [Documentation index](docs/README.md) · [CLI, site crawl/sync & remote ZIP preview](docs/free-edition.md)
+- [Architecture review](docs/architecture/download-first-review/README.md) · [Five iteration implementation log](docs/architecture/download-first-review/iterations.md)
 - [Runtime architecture](docs/architecture/v7-architecture.md) · [Module map](docs/architecture/v7-module-map.md) · [Source layout & history](docs/architecture/source-layout-and-history.md)
 - [Installation, upgrades & user directories](docs/guides/v7-local-upgrade.md) · [Cache lifecycle & play-while-downloading](docs/guides/download-cache-and-playback.md)
 - [Maintenance scripts](scripts/README.md) · [Verification overview](docs/validation/v7-verification.md)

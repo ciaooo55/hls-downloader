@@ -1,8 +1,8 @@
 const DOWNLOAD_HINT = /(?:^|[\s_:/-])(?:download|export|install|offline)(?:$|[\s_:/-])|(?:^|[\s_:/-])save[\s_-]*(?:as|file|video|audio|media|download|offline)(?:$|[\s_:/-])|下载|下載|另存|保存(?:到)?(?:本地|文件|檔案|档案|视频|影片|音[频頻])|儲存(?:到)?(?:本[機机地]|檔案|文件)|导出|匯出|安装|安裝|离线|離線|缓存|ダウンロード|다운로드|скачать|télécharger|descargar|herunterladen|scarica|baixar/i
-const DOWNLOAD_PATH_EXT = /\.(?:m3u8?|mpd|mp4|m4v|webm|mkv|mov|avi|flv|f4v|3gp|m4a|mp3|flac|wav|ogg|opus|aac|torrent|metalink|meta4|zip|7z|rar|tar|tgz|gz|bz2|xz|zst|iso|img|exe|msi|msix|appx|apk|appimage|dmg|pkg|deb|rpm|pdf|epub|docx?|xlsx?|pptx?|csv|vsix|nupkg|whl|safetensors|gguf|onnx|cab|bin|jar)(?:$|[?#])/i
+const DOWNLOAD_PATH_EXT = /\.(?:m3u8?|mpd|mp4|m4v|webm|mkv|mov|avi|flv|f4v|3gp|m4a|mp3|flac|wav|ogg|opus|aac|metalink|meta4|zip|7z|rar|tar|tgz|gz|bz2|xz|zst|iso|img|exe|msi|msix|appx|apk|appimage|dmg|pkg|deb|rpm|pdf|epub|docx?|xlsx?|pptx?|csv|vsix|nupkg|whl|safetensors|gguf|onnx|cab|bin|jar)(?:$|[?#])/i
 const MEDIA_PATH_EXT = /\.(?:m3u8?|mpd|mp4|m4v|webm|mkv|mov|avi|flv|f4v|3gp|m4a|mp3|flac|wav|ogg|opus|aac)(?:$|[?#])/i
 const DOWNLOAD_PATH_SEGMENT = /\/(?:downloads?|attachments?|exports?|files?|dl)(?:\/|$)/i
-const FILE_NAME_IN_TEXT = /\.(?:zip|7z|rar|tar|tgz|gz|bz2|xz|zst|iso|img|exe|msi|msix|appx|apk|appimage|dmg|pkg|deb|rpm|pdf|epub|docx?|xlsx?|pptx?|csv|vsix|nupkg|whl|safetensors|gguf|onnx|cab|bin|jar|torrent|metalink|meta4)\b/i
+const FILE_NAME_IN_TEXT = /\.(?:zip|7z|rar|tar|tgz|gz|bz2|xz|zst|iso|img|exe|msi|msix|appx|apk|appimage|dmg|pkg|deb|rpm|pdf|epub|docx?|xlsx?|pptx?|csv|vsix|nupkg|whl|safetensors|gguf|onnx|cab|bin|jar|metalink|meta4)\b/i
 const PLAYBACK_PAGE_PATH = /(?:^|\/)(?:watch|shorts?|play(?:er|ing|back)?|videos?|episode(?:s)?|view(?:_video)?|movies?|films?|vod|clips?|listen|tracks?|embed|live|bangumi|festival|reel(?:s)?|status|v_show|v_[A-Za-z0-9]{4,}|x\/cover|x\/page|av\d+|BV[\w]+)(?:\/|$|\.[a-z0-9]+)/i
 const PLAYBACK_CONTROL = /(?:^|[\s_:/-])(?:play|pause|playing|replay|unmute|mute|fullscreen|theater|theatre|pip|cast|share|like|subscribe|follow|comment|danmaku|quality|speed|volume|next|prev|previous|forward|rewind)(?:$|[\s_:/-])|播放|暂停|繼續|继续|重播|全屏|全螢幕|画中画|畫中畫|投屏|分享|点赞|投币|收藏|关注|訂閱|订阅|评论|彈幕|弹幕|清晰度|分辨率|倍速|音量|下一集|上一集|下一个|上一个|快进|快退|选集|連播|连播/i
 const NEGATIVE_DOWNLOAD_FLAGS = new Set(['0', 'false', 'no', 'off', 'none', 'null', 'undefined', 'n', 'f'])
@@ -122,8 +122,7 @@ export function isLikelyDownloadUrl(value?: string): boolean {
   if (!value || isAuthenticationNavigation(value)) return false
   try {
     const url = new URL(value)
-    if (!['http:', 'https:', 'magnet:'].includes(url.protocol)) return false
-    if (url.protocol === 'magnet:') return true
+    if (!['http:', 'https:'].includes(url.protocol)) return false
     return DOWNLOAD_PATH_EXT.test(url.pathname)
       || DOWNLOAD_PATH_SEGMENT.test(url.pathname)
       || hasDownloadQuery(url)
@@ -177,7 +176,7 @@ export function resolveDownloadTarget(value: string, baseUrl: string): string {
   if (!raw || raw.startsWith('#') || DISALLOWED_DOWNLOAD_SCHEME.test(raw)) return ''
   try {
     const target = new URL(raw, baseUrl)
-    return ['http:', 'https:', 'ftp:', 'ftps:', 'sftp:', 'magnet:'].includes(target.protocol)
+    return ['http:', 'https:', 'ftp:', 'ftps:', 'sftp:'].includes(target.protocol)
       ? target.href
       : ''
   } catch {

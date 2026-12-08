@@ -156,7 +156,6 @@ pub fn remote_resource_url_allowed(url: &str) -> bool {
         || lower.starts_with("ftp://")
         || lower.starts_with("ftps://")
         || lower.starts_with("sftp://")
-        || lower.starts_with("magnet:")
 }
 
 fn is_bilibili_or_ws_signed_context(host: &str, path: &str, query: &str) -> bool {

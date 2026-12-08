@@ -15,7 +15,7 @@ pub struct SiteRule {
     pub concurrency: u32,
     #[serde(default)]
     pub proxy: String,
-    #[serde(default)]
+    #[serde(default = "default_proxy_mode")]
     pub proxy_mode: String,
     #[serde(default)]
     pub download_dir: String,
@@ -37,7 +37,7 @@ impl Default for SiteRule {
             speed_limit_kib: 0,
             concurrency: 0,
             proxy: String::new(),
-            proxy_mode: String::new(),
+            proxy_mode: default_proxy_mode(),
             download_dir: String::new(),
             user_agent: String::new(),
             referer: String::new(),
@@ -45,6 +45,10 @@ impl Default for SiteRule {
             credential_ref: String::new(),
         }
     }
+}
+
+fn default_proxy_mode() -> String {
+    "inherit".into()
 }
 
 fn default_true() -> bool {
@@ -87,9 +91,12 @@ fn sanitize_rule(mut rule: SiteRule) -> Option<SiteRule> {
     }
     if !matches!(
         rule.proxy_mode.as_str(),
-        "" | "direct" | "system" | "manual"
+        "inherit" | "direct" | "system" | "manual"
     ) {
-        rule.proxy_mode.clear();
+        return None;
+    }
+    if rule.proxy_mode != "manual" {
+        rule.proxy.clear();
     }
     Some(rule)
 }
@@ -179,7 +186,7 @@ pub fn upsert_site_rule(rules: &mut Vec<SiteRule>, rule: SiteRule) {
             if !rule.proxy.is_empty() {
                 existing.proxy = rule.proxy;
             }
-            if !rule.proxy_mode.is_empty() {
+            if rule.proxy_mode != "inherit" {
                 existing.proxy_mode = rule.proxy_mode;
             }
         }
@@ -258,9 +265,12 @@ pub fn validate_site_rules(raw: &str) -> Result<(), String> {
         }
         if !matches!(
             rule.proxy_mode.as_str(),
-            "" | "direct" | "system" | "manual"
+            "inherit" | "direct" | "system" | "manual"
         ) {
             return Err("站点规则代理模式无效".into());
+        }
+        if rule.proxy_mode != "manual" && !rule.proxy.trim().is_empty() {
+            return Err("站点代理地址仅能用于手动代理模式".into());
         }
         if rule.proxy_mode.trim().eq_ignore_ascii_case("manual") && rule.proxy.trim().is_empty() {
             return Err("站点规则手动代理模式未配置代理服务器地址".into());
@@ -383,7 +393,9 @@ mod tests {
 
     #[test]
     fn parses_json_array() {
-        let rules = parse_site_rules(r#"[{"host":"files.test","proxy":"http://127.0.0.1:8080"}]"#);
+        let rules = parse_site_rules(
+            r#"[{"host":"files.test","proxy_mode":"manual","proxy":"http://127.0.0.1:8080"}]"#,
+        );
         assert_eq!(rules[0].proxy, "http://127.0.0.1:8080");
         let rich = parse_site_rules(
             r#"[{"host":"cdn.test","user_agent":"UA/1","referer":"https://site.test/","download_dir":"D:\\Videos"}]"#,
@@ -416,6 +428,14 @@ mod tests {
         assert!(validate_site_rules(r#"[{"host":"bad/path"}]"#).is_err());
         assert!(validate_site_rules(r#"[{"host":"a.test","origin":"javascript:bad"}]"#).is_err());
         assert!(validate_site_rules(r#"[{"host":"a.test","proxy_mode":"direct"}]"#).is_ok());
+        assert!(
+            validate_site_rules(r#"[{"host":"a.test","proxy":"http://localhost:8080"}]"#).is_err()
+        );
+        assert!(validate_site_rules(
+            r#"[{"host":"a.test","proxy_mode":"manual","proxy":"http://localhost:8080"}]"#
+        )
+        .is_ok());
+        assert!(validate_site_rules(r#"[{"host":"a.test","proxy_mode":"inherit"}]"#).is_ok());
         assert!(validate_site_rules("not-a-rule").is_err());
         assert!(validate_site_rules("# comment only\n").is_err());
         assert!(validate_site_rules("cdn.test=speed:256,conn:2").is_err());

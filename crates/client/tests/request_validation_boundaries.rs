@@ -109,8 +109,6 @@ fn remote_resources_allow_only_supported_transfer_schemes() {
         "FTP://a.test/f",
         "ftps://a.test/f",
         "sftp://user@a.test/f",
-        "MAGNET:?xt=urn:btih:abc",
-        "\u{feff}magnet:?xt=urn:btih:abc",
     ] {
         assert!(remote_resource_url_allowed(url), "{url:?}");
     }
@@ -123,6 +121,8 @@ fn remote_resources_allow_only_supported_transfer_schemes() {
         "data:,x",
         "blob:https://a.test/1",
         "C:\\Users\\a.torrent",
+        "MAGNET:?xt=urn:btih:abc",
+        "\u{feff}magnet:?xt=urn:btih:abc",
         "magnet",
         "sftp://a.test/\r",
     ] {

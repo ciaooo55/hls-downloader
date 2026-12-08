@@ -561,10 +561,6 @@ pub fn normalize_policy(value: &str) -> &'static str {
     }
 }
 
-pub fn choose_output_path(path: &Path, policy: &str) -> Result<PathBuf, String> {
-    choose_output_path_inner(path, policy).map(|(dest, _)| dest)
-}
-
 fn choose_output_path_inner(path: &Path, policy: &str) -> Result<(PathBuf, bool), String> {
     let dest = path.to_path_buf();
     if let Some(parent) = dest.parent() {
@@ -635,126 +631,59 @@ fn is_cross_device_error(error: &std::io::Error) -> bool {
     error.kind() == std::io::ErrorKind::CrossesDevices || matches!(error.raw_os_error(), Some(17))
 }
 
-enum PublishPayloadError {
-    AlreadyExists,
-    Other(String),
+enum Published {
+    At(PathBuf),
+    /// The payload is on another volume, so it cannot be renamed into place.
+    CrossDevice,
 }
 
-pub(crate) fn stage_copy_and_replace(source: &Path, dest: &Path) -> Result<(), String> {
-    stage_copy_and_replace_mode(source, dest, true).map_err(|err| match err {
-        PublishPayloadError::AlreadyExists => {
-            format!("target already exists: {}", dest.display())
-        }
-        PublishPayloadError::Other(msg) => msg,
-    })
-}
-
-fn stage_copy_and_replace_mode(
-    source: &Path,
-    dest: &Path,
-    allow_overwrite: bool,
-) -> Result<(), PublishPayloadError> {
+/// Copies `source` into a fresh, synced staging file beside `dest`. Runs without the
+/// publication lock: a cross-volume copy can take minutes and cannot be cancelled.
+fn stage_copy(source: &Path, dest: &Path) -> Result<PathBuf, String> {
     use std::sync::atomic::{AtomicU64, Ordering};
     static NEXT_STAGE: AtomicU64 = AtomicU64::new(1);
     let parent = dest.parent().unwrap_or_else(|| Path::new("."));
+    fs::create_dir_all(parent).map_err(|error| format!("create output directory: {error}"))?;
     let staging = parent.join(format!(
         ".hls-stage-{}-{}.tmp",
         std::process::id(),
         NEXT_STAGE.fetch_add(1, Ordering::Relaxed)
     ));
-    let mut reader = fs::File::open(source).map_err(|error| {
-        PublishPayloadError::Other(format!("publish completed output: {error}"))
-    })?;
+    let mut reader =
+        fs::File::open(source).map_err(|error| format!("publish completed output: {error}"))?;
     let mut writer = fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(&staging)
-        .map_err(|error| {
-            PublishPayloadError::Other(format!("create output staging file: {error}"))
-        })?;
-    let result = (|| -> std::io::Result<()> {
-        std::io::copy(&mut reader, &mut writer)?;
-        writer.sync_all()?;
-        drop(writer);
-        if allow_overwrite {
-            crate::atomic_replace::replace_file(&staging, dest)
-        } else {
-            crate::atomic_replace::move_file_exclusive(&staging, dest)
-        }
-    })();
-    if let Err(error) = result {
+        .map_err(|error| format!("create output staging file: {error}"))?;
+    let copied = std::io::copy(&mut reader, &mut writer).and_then(|_| writer.sync_all());
+    drop(writer);
+    if let Err(error) = copied {
         let _ = fs::remove_file(&staging);
-        if !allow_overwrite && is_already_exists_error(&error) {
-            return Err(PublishPayloadError::AlreadyExists);
-        }
-        return Err(PublishPayloadError::Other(format!(
-            "publish completed output: {error}"
-        )));
+        return Err(format!("publish completed output: {error}"));
+    }
+    Ok(staging)
+}
+
+pub(crate) fn stage_copy_and_replace(source: &Path, dest: &Path) -> Result<(), String> {
+    let staging = stage_copy(source, dest)?;
+    if let Err(error) = crate::atomic_replace::replace_file(&staging, dest) {
+        let _ = fs::remove_file(&staging);
+        return Err(format!("publish completed output: {error}"));
     }
     Ok(())
 }
 
-fn publish_payload(
-    source: &Path,
-    dest: &Path,
-    keep_temp: bool,
-    allow_overwrite: bool,
-) -> Result<(), PublishPayloadError> {
-    if keep_temp {
-        // Keeping temporary files must have the same meaning on same-volume and
-        // cross-volume work directories. Stage into a sibling temp file, sync,
-        // and atomically replace/exclusively move so partial copies are never exposed.
-        return stage_copy_and_replace_mode(source, dest, allow_overwrite);
-    }
-
-    let move_res = if allow_overwrite {
-        crate::atomic_replace::replace_file(source, dest)
-    } else {
-        crate::atomic_replace::move_file_exclusive(source, dest)
-    };
-    match move_res {
-        Ok(()) => return Ok(()),
-        Err(error) if !allow_overwrite && is_already_exists_error(&error) => {
-            return Err(PublishPayloadError::AlreadyExists);
-        }
-        Err(error) if !is_cross_device_error(&error) => {
-            return Err(PublishPayloadError::Other(format!(
-                "publish completed output: {error}"
-            )));
-        }
-        Err(_) => {}
-    }
-
-    // Cross-volume publication cannot use rename. Stage-copy into dest's
-    // directory, sync, atomically replace/exclusively move, then remove the working payload.
-    stage_copy_and_replace_mode(source, dest, allow_overwrite)?;
-    if let Err(error) = fs::remove_file(source) {
-        let _ = writeln!(
-            std::io::stderr(),
-            "published output but could not remove temporary payload {}: {error}",
-            source.display()
-        );
-    }
-    Ok(())
-}
-
-pub fn publish_file(
-    source: &Path,
-    dest: &Path,
-    policy: &str,
-    keep_temp: bool,
-) -> Result<PathBuf, String> {
-    // Selection and publication must be one process-wide operation. Otherwise two
-    // downloads finishing together can both select the same rename suffix and the
-    // later publisher can replace the first task's completed file.
+/// Chooses the output name and renames `payload` onto it. The lock covers only
+/// name selection and the exclusive rename: two downloads finishing together must
+/// not pick the same rename suffix or replace each other's completed file.
+fn rename_into_place(payload: &Path, dest: &Path, policy: &str) -> Result<Published, String> {
     let _publish_guard = OUTPUT_PUBLISH_LOCK
         .get_or_init(|| Mutex::new(()))
         .lock()
         .map_err(|_| "output publication lock poisoned".to_string())?;
-
-    let normalized_policy = normalize_policy(policy);
     for _ in 0..64 {
-        let (chosen, allow_overwrite) = choose_output_path_inner(dest, normalized_policy)?;
+        let (chosen, allow_overwrite) = choose_output_path_inner(dest, policy)?;
         match fs::symlink_metadata(&chosen) {
             Ok(meta) => {
                 if meta.file_type().is_symlink() {
@@ -767,7 +696,7 @@ pub fn publish_file(
                     return Err(format!("target is not a file: {}", chosen.display()));
                 }
                 if !allow_overwrite {
-                    if normalized_policy == "rename" {
+                    if policy == "rename" {
                         continue;
                     }
                     return Err(format!("target already exists: {}", chosen.display()));
@@ -778,30 +707,76 @@ pub fn publish_file(
                 return Err(format!("inspect output path {}: {error}", chosen.display()));
             }
         }
-
-        match publish_payload(source, &chosen, keep_temp, allow_overwrite) {
-            Ok(()) => {
-                if !keep_temp {
-                    if let Some(parent) = source.parent() {
-                        let _ = fs::remove_file(parent.join("control"));
-                        let _ = fs::remove_file(parent.join("progress.json"));
-                    }
-                }
-                return Ok(chosen);
-            }
-            Err(PublishPayloadError::AlreadyExists) => {
-                if normalized_policy == "rename" {
+        let moved = if allow_overwrite {
+            crate::atomic_replace::replace_file(payload, &chosen)
+        } else {
+            crate::atomic_replace::move_file_exclusive(payload, &chosen)
+        };
+        match moved {
+            Ok(()) => return Ok(Published::At(chosen)),
+            Err(error) if !allow_overwrite && is_already_exists_error(&error) => {
+                if policy == "rename" {
                     continue;
                 }
                 return Err(format!("target already exists: {}", chosen.display()));
             }
-            Err(PublishPayloadError::Other(err)) => return Err(err),
+            Err(error) if is_cross_device_error(&error) => return Ok(Published::CrossDevice),
+            Err(error) => return Err(format!("publish completed output: {error}")),
         }
     }
     Err(format!(
         "cannot allocate unique output name: {}",
         dest.display()
     ))
+}
+
+pub fn publish_file(
+    source: &Path,
+    dest: &Path,
+    policy: &str,
+    keep_temp: bool,
+) -> Result<PathBuf, String> {
+    let policy = normalize_policy(policy);
+    let forget_task_files = || {
+        if let Some(parent) = source.parent() {
+            let _ = fs::remove_file(parent.join("control"));
+            let _ = fs::remove_file(parent.join("progress.json"));
+        }
+    };
+    if !keep_temp {
+        if let Published::At(chosen) = rename_into_place(source, dest, policy)? {
+            forget_task_files();
+            return Ok(chosen);
+        }
+    }
+    // Keeping temporary files, or a work directory on another volume: copy beside
+    // the destination first, so the locked step is always a same-volume rename and
+    // partial copies are never exposed under the final name.
+    let staging = stage_copy(source, dest)?;
+    let chosen = match rename_into_place(&staging, dest, policy) {
+        Ok(Published::At(chosen)) => chosen,
+        Ok(Published::CrossDevice) => {
+            let _ = fs::remove_file(&staging);
+            return Err(
+                "publish completed output: staging file is not on the output volume".into(),
+            );
+        }
+        Err(error) => {
+            let _ = fs::remove_file(&staging);
+            return Err(error);
+        }
+    };
+    if !keep_temp {
+        if let Err(error) = fs::remove_file(source) {
+            let _ = writeln!(
+                std::io::stderr(),
+                "published output but could not remove temporary payload {}: {error}",
+                source.display()
+            );
+        }
+        forget_task_files();
+    }
+    Ok(chosen)
 }
 
 #[cfg(test)]
@@ -890,9 +865,9 @@ mod tests {
         fs::create_dir_all(&dir).unwrap();
         let first = dir.join("clip.mp4");
         fs::write(&first, b"one").unwrap();
-        let next = choose_output_path(&first, "rename").unwrap();
+        let next = choose_output_path_inner(&first, "rename").unwrap().0;
         assert_eq!(next.file_name().unwrap(), "clip_1.mp4");
-        let skip = choose_output_path(&first, "skip").unwrap_err();
+        let skip = choose_output_path_inner(&first, "skip").unwrap_err();
         assert!(skip.contains("already exists"));
         let _ = fs::remove_dir_all(dir);
     }
@@ -1321,12 +1296,12 @@ mod tests {
             typed_name.encode_utf16().count()
         );
 
-        // 2. G5-1: `choose_output_path` clamps `_{index}{ext}` within 255 UTF-16 code units.
+        // 2. G5-1: `choose_output_path_inner` clamps `_{index}{ext}` within 255 UTF-16 code units.
         let max_mp4_name = format!("{}.mp4", "a".repeat(251));
         assert_eq!(max_mp4_name.encode_utf16().count(), 255);
         let max_mp4_path = dir.join(&max_mp4_name);
         fs::write(&max_mp4_path, b"existing").unwrap();
-        let renamed_long = choose_output_path(&max_mp4_path, "rename").unwrap();
+        let renamed_long = choose_output_path_inner(&max_mp4_path, "rename").unwrap().0;
         let renamed_name = renamed_long.file_name().unwrap().to_str().unwrap();
         assert!(
             renamed_name.ends_with("_1.mp4"),

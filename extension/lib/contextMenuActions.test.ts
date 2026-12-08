@@ -23,9 +23,9 @@ describe('browser context menu capabilities', () => {
     }
   })
 
-  it('keeps magnet links downloadable but never castable', () => {
+  it('does not advertise actions for unsupported link schemes', () => {
     expect(contextMenuCapabilities({ linkUrl: 'magnet:?xt=urn:btih:abc' }))
-      .toMatchObject({ download: true, media: false })
+      .toMatchObject({ download: false, media: false })
   })
 
   it('removes cast and TVBox actions from ordinary files', () => {
@@ -71,7 +71,6 @@ describe('browser context menu capabilities', () => {
     expect(urls).toEqual([
       'https://files.test/releases/app-1.0.zip',
       'https://files.test/export?id=99',
-      'magnet:?xt=urn:btih:AbC123',
       'https://cdn.test/video/master.m3u8',
       'https://cdn.test/video/clip.mp4',
     ])
@@ -103,7 +102,6 @@ describe('browser context menu capabilities', () => {
     expect(urls).toEqual([
       'https://cdimage.debian.org/debian-cd/current/amd64/iso-cd/debian-13.8.0-amd64-netinst.iso',
       'https://cdimage.debian.org/debian-cd/current/amd64/iso-cd/debian-edu-13.8.0-amd64-netinst.iso',
-      'https://cdimage.debian.org/debian-cd/current/amd64/iso-cd/debian-13.8.0-amd64-netinst.iso.torrent',
     ])
   })
 })

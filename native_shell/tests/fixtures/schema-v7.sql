@@ -9,7 +9,8 @@ event_sequence INTEGER NOT NULL
 );
 CREATE TABLE IF NOT EXISTS task_specs (
 task_id TEXT PRIMARY KEY,
-spec_json TEXT NOT NULL
+spec_json TEXT NOT NULL,
+explicit_proxy TEXT
 );
 CREATE TABLE IF NOT EXISTS task_ranges (
 task_id TEXT NOT NULL,

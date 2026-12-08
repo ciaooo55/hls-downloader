@@ -21,12 +21,16 @@ const { browser, native } = vi.hoisted(() => {
       action: { setBadgeText: async () => {} },
       contextMenus: { onClicked: event(), removeAll: async () => {}, create: vi.fn() },
       alarms: { onAlarm: event(), create: async () => {}, clear: async () => true },
-      storage: { local: storage(), session: storage() },
+      storage: { local: storage(), session: storage(), onChanged: event() },
+      cookies: { getAll: async () => [], getAllCookieStores: async () => [{ id: 'store', tabIds: [7] }] },
     },
   }
 })
 vi.mock('wxt/browser', () => ({ browser }))
-vi.mock('./nativeBridge', () => ({ NativeBridge: class { request = native } }))
+vi.mock('./nativeBridge', async importOriginal => ({
+  ...await importOriginal<typeof import('./nativeBridge')>(),
+  NativeBridge: class { request = native },
+}))
 vi.mock('./subtitleBackground', () => ({ installSubtitleBackground: vi.fn() }))
 vi.mock('./hlsInspection', () => ({ inspectHlsResource: async () => null }))
 
@@ -38,6 +42,7 @@ it('offers a selected rendition through the refreshed signed master with its ori
       : { ok: true, handoff: { id: 'chosen', status: 'accepted' } })
     const background = await import('../entrypoints/background')
     ;(background.default as unknown as { main(): void }).main()
+    await browser.storage.local.set({ authorizedCookieHosts: ['cdn.test'] })
     const pageUrl = 'https://page.test/'
     const master: MediaResource = { id: 'master', kind: 'hls', seenAt: Date.now(), tabId: 7, frameId: 0,
       pageUrl, url: 'https://cdn.test/master.m3u8?s=old&e=1000000000' }

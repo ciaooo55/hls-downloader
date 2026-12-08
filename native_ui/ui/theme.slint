@@ -7,92 +7,115 @@ export global Tokens {
         Palette.color-scheme = value ? ColorScheme.dark : ColorScheme.light;
     }
     in-out property <bool> reduce-motion: false;
-    out property <duration> motion: reduce-motion ? 1ms : 160ms;
-    out property <duration> motion-fast: reduce-motion ? 1ms : 90ms;
-    // 面板展开、提示出现等“回应用户操作”的过渡；减少动态效果时同样降到 1ms。
-    out property <duration> motion-slow: reduce-motion ? 1ms : 220ms;
-    // 采用 Windows 原生多字重 UI 字体（含 Regular / Bold 真实字重与中英排印提示，其他平台由 Parley 自动回退系统无衬线字体）。
+    // 苹果式动效：短、带一点回弹。回弹曲线 cubic-bezier(0.34, 1.56, 0.64, 1) 用于按下回弹和开关滑块；平滑曲线 cubic-bezier(0.32, 0.72, 0, 1) 用于颜色和显隐（easing 不能做成全局属性导出）。
+    out property <duration> motion: reduce-motion ? 1ms : 200ms;
+    out property <duration> motion-fast: reduce-motion ? 1ms : 120ms;
+    out property <duration> motion-slow: reduce-motion ? 1ms : 320ms;
+
+    // 字体：Windows 上没有 SF Pro，中文用雅黑 UI。字号四级：说明 12、正文 13、小标题 15、标题 20（macOS 正文 13pt）。
     out property <string> type-face: "Microsoft YaHei UI";
-    // 现代冷灰岩（Cool Slate）与澄澈钴蓝（Crisp Cobalt）桌面设计令牌体系。
-    // 保持 rail / canvas / surface / dialog 清晰海拔层级，严格通过 WCAG AA 对比度门禁。
-    out property <length> control-height: 34px;
-    out property <length> control-radius: 6px;
-    out property <length> card-radius: 8px;
-    out property <length> panel-radius: 10px;
+    out property <length> text-caption: 12px;
+    out property <length> text-body: 13px;
+    out property <length> text-subtitle: 15px;
+    out property <length> text-title: 20px;
+    out property <length> control-height: 28px;
+    // 行内小按钮（常用目录胶囊等）；标题栏和工具按钮仍用 control-height。
+    out property <length> control-height-small: 24px;
+    // 圆角只有这几级：small 4（复选框、提示、小标签）、control 7（按钮、输入框）、row 8（列表行、侧栏项）、
+    // card 10（卡片、分组、菜单）、panel 12（弹窗、抽屉、图标底板）、hero 20（空状态大图标）。胶囊形用 height / 2。
+    out property <length> small-radius: 4px;
+    out property <length> control-radius: 7px;
+    out property <length> row-radius: 8px;
+    out property <length> card-radius: 10px;
+    out property <length> panel-radius: 12px;
+    out property <length> hero-radius: 20px;
     out property <length> control-gap: 8px;
 
-    // ── 表面层级（Surface Elevation）─────────────────────────────────────
-    out property <color> rail: dark ? #0c1017 : #edf2f8;
-    out property <color> canvas: dark ? #10151f : #f4f7fb;
-    out property <color> surface: dark ? #161c28 : #ffffff;
-    out property <color> dialog: dark ? #19202e : #ffffff;
-    out property <color> surface-2: dark ? #1d2535 : #f1f5fa;
-    out property <color> surface-3: dark ? #252f43 : #e4ebf5;
-    out property <color> control-hover: dark ? #242e42 : #e8eff8;
-    out property <color> control-pressed: dark ? #2d3952 : #dbe4f2;
-    out property <color> selected: dark ? #192a4a : #e8f0fe;
-    out property <color> hairline: dark ? #212a3c : #e6ecf5;
-    out property <color> line: dark ? #2a354b : #d5dfec;
-    // 交互边框与强边界在浅/深色全部表面上均满足 >= 3.0:1 非文本对比度。
-    out property <color> control-border: dark ? #72839d : #64748b;
-    out property <color> border-strong: dark ? #72839d : #64748b;
-    out property <color> shadow: dark ? #00000059 : #0f172a12;
+    // 表面（macOS/iOS 系统色）：rail = 侧栏与窗口底，canvas = 内容区，surface = 卡片，dialog = 分组背景。
+    out property <color> rail: dark ? #1c1c1e : #f5f5f7;
+    out property <color> canvas: dark ? #1e1e1e : #ffffff;
+    out property <color> surface: dark ? #2c2c2e : #ffffff;
+    out property <color> dialog: dark ? #1c1c1e : #f5f5f7;
+    out property <color> surface-2: dark ? #2c2c2e : #f5f5f7;
+    out property <color> surface-3: dark ? #3a3a3c : #e8e8ed;
+    // 无底色控件的悬停/按下（半透明叠加）。
+    out property <color> control-hover: dark ? #ffffff14 : #0000000d;
+    out property <color> control-pressed: dark ? #ffffff1f : #00000017;
+    // 有底色按钮（macOS push button）。
+    out property <color> control-fill: dark ? #48484a : #ffffff;
+    out property <color> control-fill-hover: dark ? #545456 : #fbfbfd;
+    out property <color> control-fill-pressed: dark ? #3a3a3c : #ececf0;
+    out property <color> control-stroke: dark ? #ffffff12 : #0000001f;
+    // 一体式分段控件：凹槽底色与选中段（亮色白底浮起，暗色 #636366）。
+    out property <color> segment-track: dark ? #ffffff1a : #0000000f;
+    out property <color> segment-selected: dark ? #636366 : #ffffff;
+    // 列表选中行：强调色填充 + 白字（Mail/Music 列表）；侧栏选中：灰色圆角底。
+    out property <color> selected: accent-fill;
+    out property <color> sidebar-selected: dark ? #ffffff1a : #0000000f;
+    out property <color> hairline: dark ? #ffffff12 : #00000012;
+    out property <color> line: dark ? #38383a : #e5e5ea;
+    out property <color> control-border: dark ? #98989d : #7c7c80;
+    out property <color> border-strong: dark ? #98989d : #7c7c80;
+    out property <color> shadow: dark ? #00000080 : #0000001f;
+    // 菜单、浮动工具条：暗色下比画布亮一档，才能和内容区分开。
+    out property <color> menu: dark ? #2c2c2e : #ffffff;
+    out property <color> menu-shadow: dark ? #00000070 : #0000002e;
 
-    // ── 文本层级（全部在 surface / surface-2 / surface-3 / canvas / rail 上 >= 4.5:1）──
-    out property <color> ink: dark ? #f1f5fb : #0f172a;
-    out property <color> muted: dark ? #b8c4d6 : #334155;
-    out property <color> faint: dark ? #94a3b8 : #475569;
+    out property <color> ink: dark ? #f5f5f7 : #1d1d1f;
+    out property <color> muted: dark ? #d1d1d6 : #515154;
+    out property <color> faint: dark ? #aeaeb2 : #68686d;
 
-    // ── 品牌主色（Accent）────────────────────────────────────────────────
-    out property <color> accent: dark ? #73a7ff : #2454d1;
-    out property <color> accent-top: dark ? #8ab6ff : #3564e0;
-    out property <color> accent-hover: dark ? #8fb9ff : #1c46b8;
-    out property <color> accent-pressed: dark ? #5a90eb : #163999;
-    out property <color> accent-soft: dark ? #73a7ff26 : #2454d117;
-    out property <color> accent-border: dark ? #73a7ff54 : #2454d145;
-    out property <color> focus-ring: dark ? #8fb9ff : #2454d1;
-    out property <color> on-accent: dark ? #090d14 : #ffffff;
+    // accent 用于文字、图标、进度；accent-fill 用于按钮/选中底色（配 on-accent 白字）。
+    out property <color> accent: dark ? #2997ff : #0066cc;
+    out property <color> accent-fill: #0071e3;
+    out property <color> accent-hover: #0077ed;
+    out property <color> accent-pressed: #006edb;
+    out property <color> accent-soft: dark ? #2997ff26 : #0071e31a;
+    out property <color> accent-border: dark ? #2997ff59 : #0071e352;
+    out property <color> focus-ring: dark ? #2997ff : #0071e3;
+    out property <color> on-accent: #ffffff;
+    // 强调色底（选中行）上无底色按钮的悬停/按下叠加。
+    out property <color> on-accent-hover: #ffffff26;
+    out property <color> on-accent-pressed: #ffffff40;
+    // 开关：关闭态轨道（比卡片深一档，亮色约 1.7:1，暗色约 2:1）与白色圆钮。
+    out property <color> switch-off: dark ? #5a5a5e : #c7c7cc;
+    out property <color> switch-knob: #ffffff;
+    out property <color> knob-shadow: #00000040;
 
-    // ── 语义状态色与底色（全部满足 >= 4.5:1 文本对比度）──────────────────
-    out property <color> done: dark ? #42e08c : #14763c;
-    out property <color> warn: dark ? #f8b642 : #9e4706;
-    out property <color> fail: dark ? #ff8580 : #be1d24;
-    out property <color> info: dark ? #7eb0ff : #1d4ed8;
-    out property <color> success-surface: dark ? #102a1e : #e8f8ef;
-    out property <color> warn-surface: dark ? #2f220d : #fff4e3;
-    out property <color> fail-surface: dark ? #36161a : #fef0f0;
-    out property <color> info-bg: dark ? #152542 : #ebf2ff;
+    out property <color> done: dark ? #30d158 : #1d7a35;
+    out property <color> warn: dark ? #ffb340 : #a65e00;
+    out property <color> fail: dark ? #ff6961 : #d70015;
+    // 危险操作的实心按钮底色（配白字，亮暗两套都保证对比度）。
+    out property <color> fail-fill: dark ? #d93a32 : #d70015;
+    out property <color> info: accent;
+    out property <color> success-surface: dark ? #1f3326 : #e8f7ec;
+    out property <color> warn-surface: dark ? #3d2e14 : #fff4e0;
+    out property <color> fail-surface: dark ? #3d1f1f : #ffebee;
+    out property <color> info-bg: dark ? #132a45 : #e8f2fd;
     out property <color> info-surface: info-bg;
 
-    // ── 文件分类柔和色调徽标（media / archive / program / document / torrent）──
-    out property <color> media-bg: dark ? #231d3f : #f2eeff;
-    out property <color> media-ink: dark ? #c4b5fd : #5b32b8;
-    out property <color> media-border: dark ? #8b5cf652 : #6d41cc38;
+    out property <color> media-ink: dark ? #da8fff : #8944ab;
+    out property <color> archive-ink: dark ? #ffb340 : #a65e00;
+    out property <color> program-ink: dark ? #5ac8fa : #0066cc;
+    out property <color> document-ink: dark ? #d1d1d6 : #515154;
 
-    out property <color> archive-bg: dark ? #30220f : #fff4e0;
-    out property <color> archive-ink: dark ? #fcd37d : #9a4a06;
-    out property <color> archive-border: dark ? #f59e0b52 : #d9770638;
-
-    out property <color> program-bg: dark ? #12283b : #e6f4fe;
-    out property <color> program-ink: dark ? #7dd3fc : #075985;
-    out property <color> program-border: dark ? #38bdf852 : #0284c738;
-
-    out property <color> document-bg: dark ? #1e2636 : #edf2f7;
-    out property <color> document-ink: dark ? #cbd5e1 : #334155;
-    out property <color> document-border: dark ? #94a3b84a : #64748b38;
-
-    out property <color> torrent-bg: dark ? #0f2b26 : #e6faf4;
-    out property <color> torrent-ink: dark ? #6ee7b7 : #0d6852;
-    out property <color> torrent-border: dark ? #10b98152 : #0d948838;
-
-    // 兼容旧引用别名
-    out property <color> media-tint: media-ink;
-    out property <color> archive-tint: archive-ink;
-
-    // ── 播放器影院舞台与深色控制栏令牌 ─────────────────────────
     out property <color> cinema-bg: #07090d;
     out property <color> cinema-bar: #121722;
     out property <color> cinema-subbar: #1b2230;
+    // 播放器暗色舞台上的文字与控件（不随主题变化），强调色与 accent 的暗色版一致。
+    out property <color> cinema-ink: #f5f5f7;
+    out property <color> cinema-muted: #c7c7cc;
+    out property <color> cinema-track: #ffffff33;
+    out property <color> cinema-track-hover: #ffffff4d;
+    out property <color> cinema-accent: #2997ff;
+    out property <color> cinema-warn: #ffb340;
+    out property <color> cinema-button: #f2f2f7;
+    out property <color> cinema-button-hover: #ffffff;
+    out property <color> cinema-button-pressed: #d8d8dc;
+    out property <color> cinema-button-ink: #1d1d1f;
+    out property <color> cinema-overlay-hover: #ffffff1f;
+    out property <color> cinema-overlay-pressed: #ffffff33;
+    out property <color> cinema-border: #48484a;
 }
 
 // Lucide 0.468.0: one 24-unit grid and consistent rounded strokes throughout the UI.
@@ -104,15 +127,16 @@ export component WorkbenchIcon inherits Rectangle {
         width: parent.width; height: parent.height;
         colorize: root.ink; image-fit: contain;
         source:
+            root.name == "subtitle" ? @image-url("../../assets/icons/captions.svg") :
+            root.name == "tvbox" ? @image-url("../../assets/icons/tv.svg") :
             root.name == "new" ? @image-url("../../assets/icons/plus.svg") :
             root.name == "more" ? @image-url("../../assets/icons/ellipsis.svg") :
             root.name == "search" ? @image-url("../../assets/icons/search.svg") :
             root.name == "close" ? @image-url("../../assets/icons/x.svg") :
             root.name == "sun" ? @image-url("../../assets/icons/sun.svg") :
             root.name == "network" ? @image-url("../../assets/icons/globe.svg") :
+            root.name == "connections" ? @image-url("../../assets/icons/network.svg") :
             root.name == "security" ? @image-url("../../assets/icons/shield-check.svg") :
-            root.name == "subtitle" ? @image-url("../../assets/icons/captions.svg") :
-            root.name == "torrent" ? @image-url("../../assets/icons/network.svg") :
             root.name == "notices" ? @image-url("../../assets/icons/bell.svg") :
             root.name == "info" ? @image-url("../../assets/icons/info.svg") :
             root.name == "save" ? @image-url("../../assets/icons/save.svg") :
@@ -133,6 +157,10 @@ export component WorkbenchIcon inherits Rectangle {
             root.name == "chevron-right" ? @image-url("../../assets/icons/chevron-right.svg") :
             root.name == "arrow-up" ? @image-url("../../assets/icons/arrow-up.svg") :
             root.name == "arrow-down" ? @image-url("../../assets/icons/arrow-down.svg") :
+            root.name == "to-top" ? @image-url("../../assets/icons/arrow-up-to-line.svg") :
+            root.name == "to-bottom" ? @image-url("../../assets/icons/arrow-down-to-line.svg") :
+            root.name == "copy" ? @image-url("../../assets/icons/copy.svg") :
+            root.name == "play-circle" ? @image-url("../../assets/icons/circle-play.svg") :
             root.name == "running" ? @image-url("../../assets/icons/download.svg") :
             root.name == "queued" ? @image-url("../../assets/icons/clock.svg") :
             root.name == "paused" ? @image-url("../../assets/icons/circle-pause.svg") :
@@ -145,7 +173,6 @@ export component WorkbenchIcon inherits Rectangle {
             root.name == "file" ? @image-url("../../assets/icons/file.svg") :
             root.name == "queue" ? @image-url("../../assets/icons/list-video.svg") :
             root.name == "cast" ? @image-url("../../assets/icons/cast.svg") :
-            root.name == "tvbox" ? @image-url("../../assets/icons/tv.svg") :
             root.name == "import" ? @image-url("../../assets/icons/import.svg") :
             root.name == "export" ? @image-url("../../assets/icons/upload.svg") :
             root.name == "delete" ? @image-url("../../assets/icons/trash-2.svg") :
@@ -156,7 +183,6 @@ export component WorkbenchIcon inherits Rectangle {
             root.name == "details" ? @image-url("../../assets/icons/list.svg") :
             root.name == "link" ? @image-url("../../assets/icons/link.svg") :
             root.name == "folder" ? @image-url("../../assets/icons/folder.svg") :
-            root.name == "paste" ? @image-url("../../assets/icons/clipboard-paste.svg") :
             root.name == "play" ? @image-url("../../assets/icons/play.svg") :
             root.name == "pause" ? @image-url("../../assets/icons/pause.svg") :
             root.name == "refresh" ? @image-url("../../assets/icons/refresh-cw.svg") :
@@ -174,122 +200,311 @@ export component FocusRing inherits Rectangle {
     in property <bool> shown;
     in property <length> radius: Tokens.control-radius;
     border-radius: root.radius + 3px;
-    border-width: 2px;
-    border-color: Tokens.focus-ring;
+    border-width: 3px;
+    border-color: Tokens.focus-ring.with-alpha(0.5);
     opacity: root.shown ? 1 : 0;
     animate opacity { duration: Tokens.motion-fast; easing: ease-out; }
 }
 
-export component BusyDots inherits HorizontalLayout {
-    in property <color> ink: Tokens.on-accent;
-    private property <float> phase: Tokens.reduce-motion ? 0 : mod(animation-tick() / 1ms, 900) / 300;
-    spacing: 3px;
-    alignment: center;
-    for i in 3: Rectangle {
-        width: 4px; height: 4px; y: (parent.height - self.height) / 2;
-        border-radius: 2px;
-        background: root.ink;
-        opacity: Tokens.reduce-motion ? 0.85 : (Math.floor(root.phase) == i ? 1 : 0.38);
+// 按下下沉：可点击元素的可见底板。pressed 时四边各内收 1px（看起来像被按下去），
+// 松开时用回弹曲线弹回。AppButton 之外的自绘可点击元素（分段选项、侧栏项、播放器按钮、列表行）都用它。
+export component PressSurface inherits Rectangle {
+    // 自身铺满父元素；可见底板是内部的 body，按下时内收。
+    in property <bool> pressed;
+    in property <length> depth: 1px;
+    in property <brush> fill: transparent;
+    in property <length> radius: Tokens.control-radius;
+    in property <brush> stroke: transparent;
+    in property <length> stroke-width: 0px;
+    in property <length> shadow-y: 0px;
+    in property <length> shadow-blur: 0px;
+    in property <color> shadow-color: Tokens.shadow;
+    private property <length> inset: root.pressed ? root.depth : 0px;
+    Rectangle {
+        x: root.inset; y: root.inset;
+        width: root.width - 2 * root.inset; height: root.height - 2 * root.inset;
+        animate x, y, width, height { duration: root.pressed ? 60ms : Tokens.motion-slow; easing: root.pressed ? ease-out : cubic-bezier(0.34, 1.56, 0.64, 1); }
+        border-radius: root.radius;
+        background: root.fill;
+        border-color: root.stroke;
+        border-width: root.stroke-width;
+        drop-shadow-offset-y: root.shadow-y;
+        drop-shadow-blur: root.shadow-blur;
+        drop-shadow-color: root.shadow-color;
+        animate background { duration: Tokens.motion-fast; easing: cubic-bezier(0.32, 0.72, 0, 1); }
     }
 }
 
-export component HotButton inherits Rectangle {
+// 全项目唯一的按钮，外观对齐 macOS：
+// 标准 = 白底细边 + 轻阴影；primary = 强调色填充白字；subtle = 无底色（工具栏、行内、图标按钮）；
+// danger = 红字（与 primary 同用时为红色实心白字）；checked = 切换按钮选中；menu-item = 菜单行。
+// 交互：悬停变亮，按下时按钮体向内收 1px 并变暗，松开带回弹（cubic-bezier(0.34, 1.56, 0.64, 1)），颜色过渡 120ms。
+export component AppButton inherits Rectangle {
     in property <string> label;
     in property <string> icon;
-    in property <bool> primary: false;
-    in property <bool> danger: false;
+    in property <string> hint;
+    in property <bool> primary;
+    in property <bool> subtle;
+    in property <bool> danger;
+    in property <bool> icon-only;
+    in property <bool> menu-item;
+    in property <bool> checked;
+    in property <bool> open;
+    in property <bool> inverse;  // 放在强调色底（选中行）上：白色图标/文字
     in property <bool> enabled: true;
-    in property <bool> busy: false;
+    in property <bool> busy;  // 忙碌时显示 busy-label 和省略号图标，按钮不可点
     in property <string> busy-label: root.label;
     callback clicked;
-    private property <bool> active: root.enabled && !root.busy;
-    private property <bool> focus-visible: false;
-    private property <bool> down: touch.pressed && root.active;
-    forward-focus: key-focus;
+    private property <bool> live: root.enabled && !root.busy;
+    private property <bool> hover: touch.has-hover && root.live;
+    private property <bool> down: (touch.pressed && root.live) || root.open;
+    private property <bool> flat: root.subtle || root.menu-item;
+    private property <bool> focus-visible;
+    private property <length> inset: touch.pressed && root.live && !root.menu-item ? 1px : 0px;
+    private property <color> fg: root.primary || root.inverse ? Tokens.on-accent
+        : root.danger ? Tokens.fail
+        : root.checked ? Tokens.accent
+        : Tokens.ink;
+    forward-focus: focus;
     accessible-role: button;
     accessible-label: root.busy ? root.busy-label : root.label;
-    accessible-enabled: root.active;
-    accessible-action-default => { if root.active { root.clicked(); } }
-    min-width: max(72px, content.min-width);
-    preferred-width: content.min-width;
-    horizontal-stretch: 0;
+    accessible-enabled: root.live;
+    accessible-checkable: root.checked;
+    accessible-checked: root.checked;
+    accessible-action-default => { if root.live { root.clicked(); } }
     height: Tokens.control-height;
-    border-radius: Tokens.control-radius;
-    opacity: root.enabled || root.busy ? 1 : 0.58;
-    animate opacity { duration: Tokens.motion-fast; easing: ease-out; }
-    background: root.primary
-        ? (root.down ? Tokens.accent-pressed : touch.has-hover && root.active ? Tokens.accent-hover : Tokens.accent)
-        : root.danger && touch.has-hover && root.active
-            ? (root.down ? Tokens.fail-surface.darker(0.06) : Tokens.fail-surface)
-            : (root.down ? Tokens.control-pressed : touch.has-hover && root.active ? Tokens.control-hover : Tokens.surface);
-    border-width: 1px;
-    border-color: root.danger ? Tokens.fail.with-alpha(0.48) : root.primary ? Tokens.accent : touch.has-hover && root.active ? Tokens.border-strong : Tokens.line;
-    animate background, border-color { duration: Tokens.motion-fast; easing: ease-out; }
-    FocusRing { x: -3px; y: -3px; width: root.width + 6px; height: root.height + 6px; shown: root.focus-visible && key-focus.has-focus; }
+    min-width: root.icon-only ? Tokens.control-height : max(root.menu-item ? 0px : 60px, content.min-width);
+    preferred-width: root.icon-only ? Tokens.control-height : content.preferred-width;
+    horizontal-stretch: root.menu-item ? 1 : 0;
+    opacity: root.enabled || root.busy ? 1 : 0.4;
+    animate opacity { duration: Tokens.motion; easing: cubic-bezier(0.32, 0.72, 0, 1); }
+    if root.icon-only || root.hint != "": Tooltip { text: @markdown("\{root.hint != "" ? root.hint : root.label}"); }
+    FocusRing { x: -3px; y: -3px; width: root.width + 6px; height: root.height + 6px; shown: root.focus-visible && focus.has-focus; }
+    body := Rectangle {
+        x: root.inset; y: root.inset;
+        width: root.width - 2 * root.inset; height: root.height - 2 * root.inset;
+        animate x, y, width, height { duration: root.inset > 0 ? 60ms : Tokens.motion-slow; easing: root.inset > 0 ? ease-out : cubic-bezier(0.34, 1.56, 0.64, 1); }
+        border-radius: root.menu-item ? Tokens.small-radius + 1px : Tokens.control-radius;
+        background: root.primary && root.danger ? (root.down ? Tokens.fail-fill.darker(0.15) : root.hover ? Tokens.fail-fill.brighter(0.08) : Tokens.fail-fill)
+            : root.primary ? (root.down ? Tokens.accent-pressed.darker(0.12) : root.hover ? Tokens.accent-hover : Tokens.accent-fill)
+            : root.checked ? (root.down ? Tokens.accent-soft.darker(0.15) : Tokens.accent-soft)
+            : root.flat ? (root.down ? (root.inverse ? Tokens.on-accent-pressed : Tokens.control-pressed) : root.hover ? (root.inverse ? Tokens.on-accent-hover : Tokens.control-hover) : transparent)
+            : (root.down ? Tokens.control-fill-pressed : root.hover ? Tokens.control-fill-hover : Tokens.control-fill);
+        border-width: root.flat || root.primary || root.checked ? 0px : 1px;
+        border-color: Tokens.control-stroke;
+        drop-shadow-offset-y: root.flat || root.checked || root.down ? 0px : 1px;
+        drop-shadow-blur: root.flat || root.checked || root.down ? 0px : 2px;
+        drop-shadow-color: root.primary ? (root.danger ? Tokens.fail-fill : Tokens.accent-fill).with-alpha(0.35) : Tokens.shadow;
+        animate background { duration: Tokens.motion-fast; easing: cubic-bezier(0.32, 0.72, 0, 1); }
+    }
+    // 内容不随按钮体内收（否则文字宽度少 2px 会被截断）；子元素不用 if：每个 if 在 Slint 生成代码里都会为每个使用处生成独立子组件。
     content := HorizontalLayout {
-        padding-left: root.primary ? 16px : 12px;
-        padding-right: root.primary ? 16px : 12px;
-        spacing: 6px;
-        alignment: center;
-        if root.busy: BusyDots { ink: root.primary ? Tokens.on-accent : Tokens.accent; }
-        if root.icon != "" && !root.busy: WorkbenchIcon {
-            name: root.icon;
-            ink: root.primary ? Tokens.on-accent : root.danger ? Tokens.fail : touch.has-hover && root.active ? Tokens.ink : Tokens.muted;
+        padding-left: root.icon-only ? 0px : 12px;
+        padding-right: root.icon-only ? 0px : 12px;
+        spacing: 0px;
+        alignment: root.menu-item ? start : center;
+        WorkbenchIcon {
+            name: root.busy ? "more" : root.icon;
+            visible: root.icon != "" || root.busy;
+            ink: root.primary || root.danger || root.checked || root.inverse ? root.fg : root.hover || root.down ? Tokens.ink : Tokens.muted;
+            width: self.visible ? 15px : 0px; height: 15px;
             y: (parent.height - self.height) / 2;
         }
+        Rectangle { width: (root.icon != "" || root.busy) && !root.icon-only ? 6px : 0px; }
         Text {
-            text: root.busy ? root.busy-label : root.label;
-            color: root.primary ? Tokens.on-accent : (root.danger ? Tokens.fail : Tokens.ink);
-            font-size: 13px;
-            font-weight: root.primary ? 600 : 500;
+            text: root.icon-only ? "" : root.busy ? root.busy-label : root.label;
+            color: root.fg;
+            font-size: Tokens.text-body;
+            font-weight: root.primary ? 600 : 400;
             vertical-alignment: center;
-            horizontal-alignment: center;
+            horizontal-alignment: root.menu-item ? left : center;
+            overflow: elide;
         }
     }
-    key-focus := FocusScope {
-        enabled: root.active;
+    focus := FocusScope {
+        enabled: root.live;
         focus-gained(reason) => { root.focus-visible = reason == FocusReason.tab-navigation; }
         focus-lost(reason) => { root.focus-visible = false; }
         key-pressed(event) => {
-            if !root.active { return reject; }
-            if event.text == Key.Return || event.text == " " { root.focus-visible = true; root.clicked(); return accept; }
+            if event.text == Key.Return || event.text == " " {
+                if root.live { root.focus-visible = true; root.clicked(); }
+                return accept;
+            }
             return reject;
         }
     }
-    touch := TouchArea { enabled: root.active; mouse-cursor: root.active ? pointer : root.busy ? progress : default; clicked => { key-focus.focus(); root.clicked(); } }
+    touch := TouchArea {
+        enabled: root.live;
+        mouse-cursor: root.live ? pointer : root.busy ? progress : default;
+        clicked => { focus.focus(); root.clicked(); }
+    }
 }
 
-export component HotCloseButton inherits Rectangle {
+// macOS 一体式分段控件：一个圆角凹槽，选中段浮起，未选中段透明，相邻未选段之间有细分隔线。
+// 浮起的选中块是一块独立的滑块，切换时平滑滑到新位置（iOS UISegmentedControl）；左右方向键切换；每段按下下沉。
+export component SegmentedControl inherits Rectangle {
+    in property <[string]> labels;
+    in property <int> current: 0;
     in property <bool> enabled: true;
-    in property <string> accessible-name: "关闭";
-    callback clicked;
-    width: 28px;
-    height: 28px;
+    in property <string> a11y-label;
+    callback selected(int);
+    private property <bool> focus-visible;
+    height: Tokens.control-height;
+    min-width: root.labels.length * 48px;
     border-radius: Tokens.control-radius;
-    private property <bool> focus-visible: false;
-    opacity: enabled ? 1 : 0.56;
-    background: touch.pressed && enabled ? Tokens.control-pressed : touch.has-hover && enabled ? Tokens.surface-3 : transparent;
-    animate background { duration: Tokens.motion-fast; easing: ease-out; }
-    accessible-role: button;
-    accessible-label: root.accessible-name;
-    accessible-enabled: root.enabled;
-    accessible-action-default => { if root.enabled { root.clicked(); } }
-    FocusRing { x: -3px; y: -3px; width: root.width + 6px; height: root.height + 6px; shown: root.focus-visible && focus.has-focus; }
-    WorkbenchIcon {
-        name: "close"; ink: touch.has-hover && root.enabled ? Tokens.ink : Tokens.muted;
-        width: 15px; height: 15px;
-        x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
-    }
-    forward-focus: focus;
-    focus := FocusScope {
+    background: Tokens.segment-track;
+    opacity: root.enabled ? 1 : 0.5;
+    accessible-role: tab-list;
+    accessible-label: root.a11y-label;
+    forward-focus: keys;
+    FocusRing { x: -3px; y: -3px; width: root.width + 6px; height: root.height + 6px; shown: root.focus-visible && keys.has-focus; }
+    keys := FocusScope {
         enabled: root.enabled;
         focus-gained(reason) => { root.focus-visible = reason == FocusReason.tab-navigation; }
         focus-lost(reason) => { root.focus-visible = false; }
-        key-pressed(event) => { if event.text == Key.Return || event.text == " " { if root.enabled { root.clicked(); } return accept; } return reject; }
+        key-pressed(event) => {
+            if event.text == Key.RightArrow && root.current < root.labels.length - 1 { root.selected(root.current + 1); return accept; }
+            if event.text == Key.LeftArrow && root.current > 0 { root.selected(root.current - 1); return accept; }
+            return reject;
+        }
+    }
+    private property <length> segment-width: (root.width - 4px) / max(1, root.labels.length);
+    Rectangle {
+        x: 2px + root.segment-width * Math.clamp(root.current, 0, max(0, root.labels.length - 1));
+        y: 2px;
+        width: root.segment-width;
+        height: root.height - 4px;
+        visible: root.current >= 0 && root.current < root.labels.length;
+        border-radius: Tokens.control-radius - 2px;
+        background: Tokens.segment-selected;
+        drop-shadow-offset-y: 1px;
+        drop-shadow-blur: 2px;
+        drop-shadow-color: Tokens.shadow;
+        animate x { duration: Tokens.motion; easing: cubic-bezier(0.32, 0.72, 0, 1); }
+    }
+    HorizontalLayout {
+        padding: 2px;
+        spacing: 0px;
+        for label[index] in root.labels: Rectangle {
+            horizontal-stretch: 1;
+            accessible-role: tab;
+            accessible-label: label;
+            accessible-item-selectable: true;
+            accessible-item-selected: index == root.current;
+            accessible-action-default => { if root.enabled { root.selected(index); } }
+            // 分隔线不用 if：靠透明度随选中块淡入淡出。
+            Rectangle {
+                x: 0px; y: (parent.height - self.height) / 2; width: 1px; height: parent.height - 10px;
+                background: Tokens.line;
+                opacity: index > 0 && index != root.current && index - 1 != root.current ? 1 : 0;
+                animate opacity { duration: Tokens.motion; easing: cubic-bezier(0.32, 0.72, 0, 1); }
+            }
+            PressSurface {
+                pressed: touch.pressed && root.enabled && index != root.current;
+                radius: Tokens.control-radius - 2px;
+                fill: index != root.current && root.enabled && (touch.pressed || touch.has-hover) ? (touch.pressed ? Tokens.control-pressed : Tokens.control-hover) : transparent;
+            }
+            Text {
+                text: label;
+                color: Tokens.ink;
+                font-size: Tokens.text-body;
+                font-weight: index == root.current ? 600 : 400;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+            touch := TouchArea {
+                enabled: root.enabled;
+                mouse-cursor: root.enabled ? pointer : default;
+                clicked => { keys.focus(); root.selected(index); }
+            }
+        }
+    }
+}
+
+// 中间省略的文件名：head 放不下时在末尾省略，tail（集数、扩展名）始终完整显示；Rust 的 split_name_tail 负责切分。
+export component MiddleElideText inherits HorizontalLayout {
+    in property <string> head;
+    in property <string> tail;
+    in property <color> color: Tokens.ink;
+    in property <length> font-size: Tokens.text-body;
+    in property <int> font-weight: 400;
+    spacing: 0px;
+    min-width: 0px;
+    head-text := Text { text: root.head; color: root.color; font-size: root.font-size; font-weight: root.font-weight; overflow: elide; vertical-alignment: center; min-width: 0px; max-width: self.preferred-width; horizontal-stretch: 1; }
+    if root.tail != "": Text { text: root.tail; color: root.color; font-size: root.font-size; font-weight: root.font-weight; vertical-alignment: center; min-width: self.preferred-width; horizontal-stretch: 0; }
+    Rectangle { horizontal-stretch: 1; min-width: 0px; }
+}
+
+// 圆形图标按钮（进度浮窗里进度条旁的暂停/继续、取消）：浅灰圆底，按下下沉，忙碌时显示省略号。
+// 两态按钮给 alt-icon：alternate 切换时两枚图标交叉淡入，换出的一枚同时缩小（暂停 ⇄ 继续）。
+export component RoundButton inherits Rectangle {
+    in property <string> icon;
+    in property <string> alt-icon;
+    in property <bool> alternate;
+    in property <string> label;
+    in property <bool> enabled: true;
+    in property <bool> busy;
+    callback clicked;
+    private property <bool> live: root.enabled && !root.busy;
+    private property <bool> focus-visible;
+    width: Tokens.control-height;
+    height: Tokens.control-height;
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-enabled: root.live;
+    accessible-action-default => { if root.live { root.clicked(); } }
+    opacity: root.enabled || root.busy ? 1 : 0.4;
+    animate opacity { duration: Tokens.motion; easing: cubic-bezier(0.32, 0.72, 0, 1); }
+    Tooltip { text: @markdown("\{root.label}"); }
+    FocusRing { x: -3px; y: -3px; width: root.width + 6px; height: root.height + 6px; radius: root.height / 2; shown: root.focus-visible && focus.has-focus; }
+    PressSurface {
+        pressed: touch.pressed && root.live;
+        radius: root.height / 2;
+        fill: touch.pressed && root.live ? Tokens.control-fill-pressed : touch.has-hover && root.live ? Tokens.control-fill-hover : Tokens.control-fill;
+        stroke: Tokens.control-stroke;
+        stroke-width: 1px;
+        shadow-y: touch.pressed ? 0px : 1px;
+        shadow-blur: touch.pressed ? 0px : 2px;
+    }
+    private property <bool> show-alt: root.alternate && root.alt-icon != "" && !root.busy;
+    WorkbenchIcon {
+        x: (root.width - self.width) / 2;
+        y: (root.height - self.height) / 2;
+        width: root.show-alt ? 6px : 14px;
+        height: self.width;
+        opacity: root.show-alt ? 0 : 1;
+        animate width { duration: Tokens.motion-slow; easing: cubic-bezier(0.34, 1.56, 0.64, 1); }
+        animate opacity { duration: Tokens.motion-fast; easing: cubic-bezier(0.32, 0.72, 0, 1); }
+        name: root.busy ? "more" : root.icon;
+        ink: Tokens.ink;
+    }
+    WorkbenchIcon {
+        x: (root.width - self.width) / 2;
+        y: (root.height - self.height) / 2;
+        width: root.show-alt ? 14px : 6px;
+        height: self.width;
+        opacity: root.show-alt ? 1 : 0;
+        animate width { duration: Tokens.motion-slow; easing: cubic-bezier(0.34, 1.56, 0.64, 1); }
+        animate opacity { duration: Tokens.motion-fast; easing: cubic-bezier(0.32, 0.72, 0, 1); }
+        name: root.alt-icon;
+        ink: Tokens.ink;
+    }
+    focus := FocusScope {
+        enabled: root.live;
+        focus-gained(reason) => { root.focus-visible = reason == FocusReason.tab-navigation; }
+        focus-lost(reason) => { root.focus-visible = false; }
+        key-pressed(event) => {
+            if event.text == Key.Return || event.text == " " {
+                if root.live { root.focus-visible = true; root.clicked(); }
+                return accept;
+            }
+            return reject;
+        }
     }
     touch := TouchArea {
-        enabled: root.enabled;
-        mouse-cursor: root.enabled ? pointer : default;
+        enabled: root.live;
+        mouse-cursor: root.live ? pointer : root.busy ? progress : default;
         clicked => { focus.focus(); root.clicked(); }
     }
 }
@@ -308,21 +523,27 @@ export component ChoiceButton inherits Rectangle {
     accessible-item-selectable: true;
     accessible-item-selected: root.selected;
     accessible-action-default => { if root.enabled { root.clicked(); } }
-    border-radius: Tokens.control-radius;
-    border-width: 1px;
-    border-color: selected ? Tokens.accent-border : touch.has-hover && root.enabled ? Tokens.border-strong : Tokens.line;
-    background: selected ? (touch.pressed && root.enabled ? Tokens.selected.mix(Tokens.accent, 0.80) : touch.has-hover && root.enabled ? Tokens.selected.mix(Tokens.accent, 0.90) : Tokens.selected) : (touch.pressed && root.enabled ? Tokens.control-pressed : touch.has-hover && root.enabled ? Tokens.control-hover : Tokens.surface);
-    animate background, border-color { duration: Tokens.motion-fast; easing: ease-out; }
     min-width: choice-content.min-width;
     preferred-width: choice-content.preferred-width;
+    // 选中：强调色浅底 + 强调色字；未选中：白底细边（macOS 分段控件的单段）。按下下沉。
+    PressSurface {
+        pressed: touch.pressed && root.enabled;
+        radius: Tokens.control-radius;
+        stroke-width: root.selected ? 0px : 1px;
+        stroke: Tokens.control-stroke;
+        fill: root.selected ? (touch.pressed ? Tokens.accent-soft.darker(0.15) : Tokens.accent-soft) : (touch.pressed && root.enabled ? Tokens.control-fill-pressed : touch.has-hover && root.enabled ? Tokens.control-fill-hover : Tokens.control-fill);
+        shadow-y: root.selected || touch.pressed ? 0px : 1px;
+        shadow-blur: root.selected || touch.pressed ? 0px : 2px;
+        shadow-color: Tokens.shadow;
+    }
     choice-content := HorizontalLayout {
         padding-left: 12px; padding-right: 12px; spacing: 8px; alignment: root.align-start ? stretch : center;
         if root.icon != "": WorkbenchIcon { name: root.icon; ink: root.selected ? Tokens.accent : Tokens.muted; y: (parent.height - self.height) / 2; }
         Text {
             text: root.label;
             color: root.selected ? Tokens.accent : Tokens.ink;
-            font-size: root.align-start ? 13px : 12px;
-            font-weight: 500;
+            font-size: Tokens.text-body;
+            font-weight: 400;
             horizontal-alignment: root.align-start ? left : center;
             vertical-alignment: center;
             overflow: elide;
@@ -347,21 +568,21 @@ export component FieldLabel inherits Text {
     in property <string> label;
     text: label;
     color: Tokens.muted;
-    font-size: 12px;
-    font-weight: 500;
+    font-size: Tokens.text-caption;
+    font-weight: 400;
     vertical-alignment: center;
 }
 
 export component HotLineEdit inherits LineEdit {
     height: Tokens.control-height;
-    font-size: 13px;
 }
 
 export component HotCheckBox inherits Rectangle {
     in property <string> text;
     in property <bool> enabled: true;
     in property <bool> indeterminate: false;
-    in property <length> font-size: 13px;
+    in property <length> font-size: Tokens.text-body;
+    in property <bool> inverse;  // 放在强调色底上：选中时白底蓝勾
     in-out property <bool> checked: false;
     out property <bool> has-focus: focus.has-focus;
     callback toggled;
@@ -383,19 +604,32 @@ export component HotCheckBox inherits Rectangle {
         spacing: 10px;
         alignment: start;
         Rectangle {
-            width: 18px; height: 18px; y: (parent.height - self.height) / 2;
-            border-radius: 5px;
-            background: !root.enabled ? (root.checked || root.indeterminate ? Tokens.faint : Tokens.surface-2) : root.checked || root.indeterminate ? (touch.pressed ? Tokens.accent-pressed : touch.has-hover ? Tokens.accent-hover : Tokens.accent) : (touch.pressed ? Tokens.control-pressed : touch.has-hover ? Tokens.control-hover : Tokens.surface);
-            border-width: (root.checked || root.indeterminate) && !root.ring ? 0px : root.ring ? 2px : 1px;
-            border-color: root.ring ? (root.checked || root.indeterminate ? Tokens.accent-hover : Tokens.accent) : touch.has-hover && root.enabled ? Tokens.muted : Tokens.control-border;
-            animate background, border-color { duration: Tokens.motion-fast; easing: ease-out; }
-            if root.indeterminate: Rectangle {
-                x: 4px; y: 8px; width: 10px; height: 2px;
-                border-radius: 1px; background: Tokens.on-accent;
+            width: 16px; height: 16px; y: (parent.height - self.height) / 2;
+            border-radius: Tokens.small-radius;
+            background: !root.enabled ? (root.checked || root.indeterminate ? Tokens.faint : Tokens.surface-2)
+                : root.checked || root.indeterminate ? (root.inverse ? Tokens.on-accent : touch.pressed ? Tokens.accent-pressed.darker(0.12) : Tokens.accent-fill)
+                : (touch.pressed ? Tokens.control-fill-pressed : Tokens.control-fill);
+            border-width: root.checked || root.indeterminate ? 0px : 1px;
+            border-color: touch.has-hover && root.enabled ? Tokens.faint : Tokens.control-border;
+            drop-shadow-offset-y: 0.5px; drop-shadow-blur: 1px; drop-shadow-color: Tokens.shadow;
+            animate background { duration: Tokens.motion-fast; easing: cubic-bezier(0.32, 0.72, 0, 1); }
+            FocusRing { x: -3px; y: -3px; width: parent.width + 6px; height: parent.height + 6px; radius: Tokens.small-radius; shown: root.ring; }
+            // 勾和横线不用 if：随选中态淡入淡出，勾同时从小放大（改宽高即缩放路径）。
+            Rectangle {
+                x: 4px; y: 7px; width: 8px; height: 2px;
+                border-radius: self.height / 2; background: root.inverse ? Tokens.accent-fill : Tokens.on-accent;
+                opacity: root.indeterminate ? 1 : 0;
+                animate opacity { duration: Tokens.motion-fast; easing: cubic-bezier(0.32, 0.72, 0, 1); }
             }
-            if root.checked && !root.indeterminate: Path {
-                x: 3px; y: 3px; width: 12px; height: 12px; viewbox-width: 24; viewbox-height: 24;
-                fill: transparent; stroke: Tokens.on-accent; stroke-width: 2.2px; stroke-line-cap: round; stroke-line-join: round;
+            Path {
+                private property <bool> on: root.checked && !root.indeterminate;
+                width: self.on ? 12px : 6px; height: self.width;
+                x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
+                opacity: self.on ? 1 : 0;
+                animate width { duration: Tokens.motion; easing: cubic-bezier(0.34, 1.56, 0.64, 1); }
+                animate opacity { duration: Tokens.motion-fast; easing: cubic-bezier(0.32, 0.72, 0, 1); }
+                viewbox-width: 24; viewbox-height: 24;
+                fill: transparent; stroke: root.inverse ? Tokens.accent-fill : Tokens.on-accent; stroke-width: 2.2px; stroke-line-cap: round; stroke-line-join: round;
                 commands: "M4 12.5L9.5 18L20 6.5";
             }
         }
@@ -435,47 +669,49 @@ export component CheckRow inherits Rectangle {
         text: root.label;
         checked <=> root.checked;
         enabled: root.enabled;
-        font-size: 12px;
+        font-size: Tokens.text-caption;
         toggled => { root.toggled(self.checked); }
     }
 }
 
+// macOS 开关：关 = 灰色轨道，开 = 强调色轨道；白色圆钮带阴影，切换时弹簧滑动，按住时圆钮拉宽。
 export component HotSwitch inherits Rectangle {
     in property <string> label;
     in property <bool> enabled: true;
     in-out property <bool> checked;
     callback toggled;
-    width: 42px; height: 24px;
-    horizontal-stretch: 0;
-    border-radius: 12px;
-    background: root.checked ? Tokens.accent : Tokens.surface-3;
-    border-width: 1px;
-    border-color: root.checked ? Tokens.accent : Tokens.control-border;
-    opacity: root.enabled ? 1 : 0.5;
-    animate background, border-color { duration: Tokens.motion; }
-    accessible-role: checkbox;
+    width: 38px; height: 22px;
+    horizontal-stretch: 0; vertical-stretch: 0;
+    border-radius: self.height / 2;
+    background: root.checked ? Tokens.accent-fill : Tokens.switch-off;
+    opacity: root.enabled ? 1 : 0.4;
+    animate background { duration: Tokens.motion; easing: cubic-bezier(0.32, 0.72, 0, 1); }
+    accessible-role: switch;
     accessible-label: root.label;
     accessible-checkable: true;
     accessible-checked: root.checked;
     accessible-enabled: root.enabled;
     accessible-action-default => { if root.enabled { root.checked = !root.checked; root.toggled(); } }
-    private property <bool> focus-visible: false;
+    private property <bool> focus-visible;
     forward-focus: focus;
-    FocusRing { x: -3px; y: -3px; width: root.width + 6px; height: root.height + 6px; radius: 12px; shown: root.focus-visible && focus.has-focus; }
+    FocusRing { x: -3px; y: -3px; width: root.width + 6px; height: root.height + 6px; radius: root.height / 2; shown: root.focus-visible && focus.has-focus; }
     Rectangle {
-        width: 18px; height: 18px; y: 3px;
-        x: root.checked ? root.width - self.width - 3px : 3px;
-        border-radius: 9px;
-        background: root.checked ? Tokens.on-accent : Tokens.muted;
-        animate x { duration: Tokens.motion; easing: ease-out; }
+        private property <length> knob-w: touch.pressed ? 23px : 18px;
+        width: self.knob-w; height: root.height - 4px; border-radius: self.height / 2; y: 2px;
+        x: root.checked ? root.width - self.width - 2px : 2px;
+        background: Tokens.switch-knob;
+        drop-shadow-offset-y: 1px; drop-shadow-blur: 3px; drop-shadow-color: Tokens.knob-shadow;
+        animate x, width { duration: Tokens.motion-slow; easing: cubic-bezier(0.34, 1.56, 0.64, 1); }
     }
     focus := FocusScope {
         enabled: root.enabled;
         focus-gained(reason) => { root.focus-visible = reason == FocusReason.tab-navigation; }
         focus-lost(reason) => { root.focus-visible = false; }
         key-pressed(event) => {
-            if !root.enabled { return reject; }
-            if event.text == " " || event.text == Key.Return { root.checked = !root.checked; root.toggled(); return accept; }
+            if event.text == " " || event.text == Key.Return {
+                if root.enabled { root.checked = !root.checked; root.toggled(); }
+                return accept;
+            }
             return reject;
         }
     }
@@ -485,8 +721,10 @@ export component HotSwitch inherits Rectangle {
     }
 }
 
+// 淡入面板：init / enter() / 换 page 时从透明淡入；rise > 0 时内容同时从下方 rise 处升起（弹窗打开）。
 export component FadePanel inherits Rectangle {
     in property <string> page;
+    in property <length> rise: 0px;
     private property <bool> entered: false;
     public function enter() {
         if Tokens.reduce-motion {
@@ -502,14 +740,22 @@ export component FadePanel inherits Rectangle {
     opacity: Tokens.reduce-motion || entered ? 1 : 0.01;
     animate opacity { duration: entered ? Tokens.motion : 0ms; easing: ease-out; }
     reveal := Timer { interval: 16ms; running: !Tokens.reduce-motion && !root.entered; triggered => { root.entered = true; } }
-    @children
+    Rectangle {
+        x: 0px;
+        y: Tokens.reduce-motion || root.entered ? 0px : root.rise;
+        width: root.width;
+        height: root.height;
+        animate y { duration: root.entered ? Tokens.motion-slow : 0ms; easing: cubic-bezier(0.32, 0.72, 0, 1); }
+        @children
+    }
 }
 
+// 白色圆角卡片，放在 Tokens.dialog 灰底上（苹果分组样式）；只留极淡的描边，保证浮层窗口边缘可见。
 export component Panel inherits Rectangle {
-    border-radius: Tokens.panel-radius;
+    border-radius: Tokens.card-radius;
     background: Tokens.surface;
     border-width: 1px;
-    border-color: Tokens.line;
+    border-color: Tokens.hairline;
     @children
 }
 
@@ -531,7 +777,7 @@ export struct SegmentBlock {
 export component SegmentMapBar inherits Rectangle {
     in property <[SegmentBlock]> segments;
     height: 8px;
-    border-radius: 4px;
+    border-radius: Tokens.small-radius;
     background: Tokens.surface-3;
     border-width: 1px;
     border-color: Tokens.line;
@@ -657,6 +903,6 @@ export component HotComboBox {
     }
     if !root.enabled: Rectangle {
         x: 0px; y: 0px; width: root.width; height: root.height;
-        border-radius: 4px; border-width: 1px; border-color: Tokens.line;
+        border-radius: Tokens.small-radius; border-width: 1px; border-color: Tokens.line;
     }
 }

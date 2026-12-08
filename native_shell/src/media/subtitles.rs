@@ -1,6 +1,6 @@
 //! Merge segmented WebVTT into one sidecar, matching Python `subtitles.py`.
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::sync::Arc;
 
 const MPEGTS_CLOCK: f64 = 90_000.0;
@@ -41,14 +41,26 @@ struct ResolvedTimestampMap {
 }
 
 impl ResolvedTimestampMap {
-    fn resolve(map: ParsedTimestampMap, anchor: Option<u128>) -> Self {
+    /// Shifts cues so `MPEGTS` lands at its distance from `start`, the media's
+    /// first presentation time: the remuxed output starts at zero, not at the
+    /// absolute MPEG-TS clock.
+    fn resolve(map: ParsedTimestampMap, anchor: Option<u128>, start: &mut Option<u128>) -> Self {
         let ParsedTimestampMap::Valid(map) = map else {
             return Self::default();
         };
         let ticks = map.mpegts.map(|raw| unwrap_mpegts(raw, anchor));
+        let mpegts = match ticks {
+            Some(ticks) => {
+                // Without the media's own start, the first mapped subtitle segment
+                // marks it.
+                let origin = *start.get_or_insert(ticks);
+                (ticks as f64 - origin as f64) / MPEGTS_CLOCK
+            }
+            None => 0.0,
+        };
         Self {
             ticks,
-            offset: ticks.unwrap_or_default() as f64 / MPEGTS_CLOCK - map.local,
+            offset: mpegts - map.local,
         }
     }
 }
@@ -68,6 +80,7 @@ fn unwrap_mpegts(raw: u64, anchor: Option<u128>) -> u128 {
     }
 }
 
+/// Merges standalone WebVTT documents that carry no media clock reference.
 pub fn merge_webvtt_segments(texts: &[String]) -> String {
     let entries: Vec<WebVttSegment> = texts
         .iter()
@@ -77,13 +90,18 @@ pub fn merge_webvtt_segments(texts: &[String]) -> String {
             discontinuity: false,
         })
         .collect();
-    merge_webvtt_entries(&entries)
+    merge_webvtt_entries(&entries, None)
 }
 
-pub fn merge_webvtt_entries(segments: &[WebVttSegment]) -> String {
+/// Merges segmented WebVTT into one document on the output's timeline.
+/// `media_start` is the first media segment's presentation time in 33-bit
+/// 90 kHz ticks (see `start_time::media_start_ticks`).
+pub fn merge_webvtt_entries(segments: &[WebVttSegment], media_start: Option<u64>) -> String {
     let mut merged = Vec::new();
     let mut seen = HashSet::new();
-    let mut anchor = None;
+    let mut start = media_start.map(u128::from);
+    // The media start anchors the first unwrap; a discontinuity starts a new clock.
+    let mut anchor = start;
     let mut active_init: Option<(&Arc<str>, Option<ResolvedTimestampMap>)> = None;
 
     for segment in segments {
@@ -103,11 +121,15 @@ pub fn merge_webvtt_entries(segments: &[WebVttSegment]) -> String {
                 ResolvedTimestampMap::default,
                 |(header, resolved)| {
                     *resolved.get_or_insert_with(|| {
-                        ResolvedTimestampMap::resolve(parse_timestamp_map(header), anchor)
+                        ResolvedTimestampMap::resolve(
+                            parse_timestamp_map(header),
+                            anchor,
+                            &mut start,
+                        )
                     })
                 },
             ),
-            inline => ResolvedTimestampMap::resolve(inline, anchor),
+            inline => ResolvedTimestampMap::resolve(inline, anchor, &mut start),
         };
         anchor = map.ticks.or(anchor);
         for cue in parse_cues(&segment.text) {
@@ -157,6 +179,45 @@ pub fn merge_webvtt_entries(segments: &[WebVttSegment]) -> String {
     lines.join("\n")
 }
 
+/// A label made safe for a file name: ASCII letters, digits, `-` and `_`;
+/// anything else becomes `_`, and leading/trailing separators are dropped.
+pub(crate) fn sanitize_label(raw: &str, fallback: &str) -> String {
+    let mapped: String = raw
+        .chars()
+        .map(|ch| {
+            if ch.is_ascii_alphanumeric() || ch == '-' || ch == '_' {
+                ch
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let trimmed = mapped.trim_matches(|ch| ch == '_' || ch == '.' || ch == '-');
+    if trimmed.is_empty() {
+        fallback.to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+/// The sidecar label for one subtitle track: the first candidate (language,
+/// then name, then id) that survives [`sanitize_label`], else `und`, made
+/// unique among `used` (case-insensitively) with a `-2`, `-3`… suffix.
+pub(crate) fn unique_subtitle_label(candidates: &[&str], used: &mut BTreeSet<String>) -> String {
+    let base = candidates
+        .iter()
+        .map(|raw| sanitize_label(raw, ""))
+        .find(|label| !label.is_empty())
+        .unwrap_or_else(|| "und".to_string());
+    let mut label = base.clone();
+    let mut suffix = 2;
+    while !used.insert(label.to_ascii_lowercase()) {
+        label = format!("{base}-{suffix}");
+        suffix += 1;
+    }
+    label
+}
+
 pub fn webvtt_to_srt(vtt_text: &str) -> String {
     let mut lines = Vec::new();
     for (number, cue) in parse_cues(vtt_text).into_iter().enumerate() {
@@ -174,14 +235,6 @@ pub fn webvtt_to_srt(vtt_text: &str) -> String {
 
 pub fn has_cues(vtt_text: &str) -> bool {
     !parse_cues(vtt_text).is_empty()
-}
-
-#[cfg(test)]
-fn timestamp_offset(text: &str) -> f64 {
-    match parse_timestamp_map(text) {
-        ParsedTimestampMap::Valid(map) => map.mpegts.unwrap_or(0) as f64 / MPEGTS_CLOCK - map.local,
-        ParsedTimestampMap::Absent | ParsedTimestampMap::Invalid => 0.0,
-    }
 }
 
 fn parse_timestamp_map(text: &str) -> ParsedTimestampMap {
@@ -393,22 +446,81 @@ mod tests {
 
     use super::*;
 
+    /// Merges on the absolute MPEG-TS clock (media start at tick 0).
+    fn merge_absolute(texts: &[String]) -> String {
+        let entries: Vec<WebVttSegment> = texts
+            .iter()
+            .map(|text| WebVttSegment {
+                text: text.clone(),
+                ..WebVttSegment::default()
+            })
+            .collect();
+        merge_webvtt_entries(&entries, Some(0))
+    }
+
+    fn timestamp_offset(text: &str) -> f64 {
+        match parse_timestamp_map(text) {
+            ParsedTimestampMap::Valid(map) => {
+                map.mpegts.unwrap_or(0) as f64 / MPEGTS_CLOCK - map.local
+            }
+            ParsedTimestampMap::Absent | ParsedTimestampMap::Invalid => 0.0,
+        }
+    }
+
     #[test]
     fn merge_applies_timestamp_map_offset_and_dedupes_boundary_cues() {
         let first = "WEBVTT\nX-TIMESTAMP-MAP=LOCAL:00:00:00.000,MPEGTS:900000\n\n00:00.000 --> 00:02.000\n第一句\n\n00:02.000 --> 00:04.000\n第二句\n";
         let second = "WEBVTT\nX-TIMESTAMP-MAP=LOCAL:00:00:00.000,MPEGTS:900000\n\n00:02.000 --> 00:04.000\n第二句\n\n00:04.000 --> 00:06.000\n第三句\n";
         let merged = merge_webvtt_segments(&[first.into(), second.into()]);
         assert!(merged.starts_with("WEBVTT"));
-        assert!(merged.contains("00:00:10.000 --> 00:00:12.000"));
-        assert!(merged.contains("00:00:14.000 --> 00:00:16.000"));
+        // Without the media start, the first mapping is the output's zero.
+        assert!(merged.contains("00:00:00.000 --> 00:00:02.000"));
+        assert!(merged.contains("00:00:04.000 --> 00:00:06.000"));
         assert_eq!(merged.matches("第二句").count(), 1);
         assert!(has_cues(&merged));
     }
 
     #[test]
+    fn merge_aligns_mpegts_to_the_first_media_presentation_time() {
+        let segment = |text: &str| WebVttSegment {
+            text: text.into(),
+            init_header: None,
+            discontinuity: false,
+        };
+        // Video starts at 9 s on the MPEG-TS clock; the cue mapped to 10 s sits at 1 s.
+        let merged = merge_webvtt_entries(
+            &[segment("WEBVTT\nX-TIMESTAMP-MAP=LOCAL:00:00:00.000,MPEGTS:900000\n\n00:00.000 --> 00:01.000\none\n")],
+            Some(810_000),
+        );
+        assert!(merged.contains("00:00:01.000 --> 00:00:02.000"), "{merged}");
+        // LOCAL is subtracted, and a clock that wrapped after the media start stays ahead of it.
+        let merged = merge_webvtt_entries(
+            &[segment("WEBVTT\nX-TIMESTAMP-MAP=LOCAL:00:00:05.000,MPEGTS:90000\n\n00:05.000 --> 00:06.000\ntwo\n")],
+            Some((1u64 << 33) - 90_000),
+        );
+        assert!(merged.contains("00:00:02.000 --> 00:00:03.000"), "{merged}");
+    }
+
+    #[test]
+    fn subtitle_labels_are_sanitized_and_deduplicated_with_a_dash_suffix() {
+        assert_eq!(sanitize_label("../Startup/pwn", "und"), "Startup_pwn");
+        assert_eq!(sanitize_label("..\\..\\Windows", "und"), "Windows");
+        assert_eq!(sanitize_label("en-US", "und"), "en-US");
+        assert_eq!(sanitize_label("...", "und"), "und");
+        let mut used = BTreeSet::new();
+        assert_eq!(unique_subtitle_label(&["en", "English"], &mut used), "en");
+        assert_eq!(unique_subtitle_label(&["EN"], &mut used), "EN-2");
+        assert_eq!(
+            unique_subtitle_label(&["", "...", "sub1"], &mut used),
+            "sub1"
+        );
+        assert_eq!(unique_subtitle_label(&["", "中文"], &mut used), "und");
+        assert_eq!(unique_subtitle_label(&[], &mut used), "und-2");
+    }
+
+    #[test]
     fn merge_without_timestamp_map_keeps_original_times() {
-        let merged =
-            merge_webvtt_segments(&["WEBVTT\n\n00:00:01.500 --> 00:00:03.000\nhello\n".into()]);
+        let merged = merge_absolute(&["WEBVTT\n\n00:00:01.500 --> 00:00:03.000\nhello\n".into()]);
         assert!(merged.contains("00:00:01.500 --> 00:00:03.000"));
     }
 
@@ -435,7 +547,7 @@ mod tests {
     fn cue_payload_timestamp_map_does_not_shift_segment() {
         let vtt = "WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nX-TIMESTAMP-MAP=LOCAL:00:00:00.000,MPEGTS:900000\n";
         assert_eq!(timestamp_offset(vtt), 0.0);
-        let merged = merge_webvtt_segments(&[vtt.into()]);
+        let merged = merge_absolute(&[vtt.into()]);
         assert!(merged.contains("00:00:01.000 --> 00:00:02.000"));
         assert!(!merged.contains("00:00:11.000 --> 00:00:12.000"));
     }
@@ -488,7 +600,7 @@ mod tests {
             segments[0].init_header.as_ref().unwrap(),
             segments[1].init_header.as_ref().unwrap(),
         ));
-        let merged = merge_webvtt_entries(&segments);
+        let merged = merge_webvtt_entries(&segments, Some(0));
         assert!(
             merged.contains("00:00:11.000 --> 00:00:13.000\nfrom map A"),
             "{merged}"
@@ -537,7 +649,7 @@ mod tests {
                 text: "WEBVTT\nX-TIMESTAMP-MAP=LOCAL:00:00:00.000,MPEGTS:11070000\n\n00:00:00.000 --> 00:00:01.000\nnext map\n".into(),
                 ..WebVttSegment::default()
             },
-        ]);
+        ], Some(0));
         assert!(
             merged.contains("26:32:45.718 --> 26:32:46.718\ninit fallback"),
             "{merged}"
@@ -567,7 +679,7 @@ mod tests {
                 text: "WEBVTT\nX-TIMESTAMP-MAP=LOCAL:00:00:00.000,MPEGTS:90000\n\n00:00:00.000 --> 00:00:01.000\nafter rollover\n".into(),
                 ..WebVttSegment::default()
             },
-        ]);
+        ], Some(0));
         assert!(
             merged.contains("26:30:44.718 --> 26:30:45.718\nafter rollover"),
             "{merged}"
@@ -578,7 +690,7 @@ mod tests {
     fn merge_unwraps_mpegts_across_a_long_gap() {
         for before_wrap in [MPEGTS_MODULO - 5 * 90_000, 3 * MPEGTS_MODULO / 4 - 90_000] {
             let after_wrap = 125 * 90_000;
-            let merged = merge_webvtt_segments(&[
+            let merged = merge_absolute(&[
                 format!("WEBVTT\nX-TIMESTAMP-MAP=LOCAL:00:00:00.000,MPEGTS:{before_wrap}\n\n00:00:00.000 --> 00:00:01.000\nbefore the gap\n"),
                 format!("WEBVTT\nX-TIMESTAMP-MAP=LOCAL:00:00:00.000,MPEGTS:{after_wrap}\n\n00:00:00.000 --> 00:00:01.000\nafter the gap\n"),
             ]);
@@ -596,7 +708,7 @@ mod tests {
                 "WEBVTT\nX-TIMESTAMP-MAP=LOCAL:00:00:00.000,MPEGTS:{ticks}\n\n00:00:00.000 --> 00:00:01.000\n{cue}\n"
             )
         };
-        let merged = merge_webvtt_segments(&[
+        let merged = merge_absolute(&[
             segment(7_000_000_000, "first reference"),
             segment(4_000_000_000, "earlier reference"),
             segment(1_000_000_000, "oldest reference"),
@@ -618,12 +730,15 @@ mod tests {
             discontinuity,
         }
         };
-        let merged = merge_webvtt_entries(&[
-            segment(MPEGTS_MODULO - 90_000, "before wrap", false),
-            segment(90_000, "after wrap", false),
-            segment(6_000_000_000, "before reset", false),
-            segment(180_000, "after reset", true),
-        ]);
+        let merged = merge_webvtt_entries(
+            &[
+                segment(MPEGTS_MODULO - 90_000, "before wrap", false),
+                segment(90_000, "after wrap", false),
+                segment(6_000_000_000, "before reset", false),
+                segment(180_000, "after reset", true),
+            ],
+            Some(0),
+        );
         assert!(
             merged.contains("26:30:44.718 --> 26:30:45.718\nafter wrap"),
             "{merged}"
@@ -651,7 +766,7 @@ mod tests {
         );
 
         // Continuous timeline (no discontinuity): unwraps across 2^33 without jumping back ~26.5h.
-        let unwrapped = merge_webvtt_segments(&[seg0.clone(), seg1.clone(), seg2.clone()]);
+        let unwrapped = merge_absolute(&[seg0.clone(), seg1.clone(), seg2.clone()]);
         let pos_before = unwrapped.find("before wrap").unwrap();
         let pos_after = unwrapped.find("after wrap").unwrap();
         let pos_later = unwrapped.find("later after wrap").unwrap();
@@ -673,23 +788,26 @@ mod tests {
         );
 
         // Contrast with EXT-X-DISCONTINUITY: clock reset must NOT be unwrapped by +2^33.
-        let reset = merge_webvtt_entries(&[
-            WebVttSegment {
-                text: seg0,
-                init_header: None,
-                discontinuity: false,
-            },
-            WebVttSegment {
-                text: seg1,
-                init_header: None,
-                discontinuity: true,
-            },
-            WebVttSegment {
-                text: seg2,
-                init_header: None,
-                discontinuity: false,
-            },
-        ]);
+        let reset = merge_webvtt_entries(
+            &[
+                WebVttSegment {
+                    text: seg0,
+                    init_header: None,
+                    discontinuity: false,
+                },
+                WebVttSegment {
+                    text: seg1,
+                    init_header: None,
+                    discontinuity: true,
+                },
+                WebVttSegment {
+                    text: seg2,
+                    init_header: None,
+                    discontinuity: false,
+                },
+            ],
+            Some(0),
+        );
         assert!(
             reset.contains("00:00:01.000 --> 00:00:02.000\nafter wrap"),
             "discontinuity must reset 33-bit unwrap state:\n{reset}"

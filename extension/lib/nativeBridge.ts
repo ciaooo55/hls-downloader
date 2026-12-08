@@ -117,13 +117,7 @@ export class NativeBridgeError extends Error {
 }
 
 export function isDefiniteUnsentNativeError(error: unknown): error is NativeBridgeError {
-  if (error instanceof NativeBridgeError) return error.definiteUnsent === true
-  return Boolean(
-    error
-    && typeof error === 'object'
-    && (error as { name?: unknown }).name === 'NativeBridgeError'
-    && (error as { definiteUnsent?: unknown }).definiteUnsent === true,
-  )
+  return error instanceof NativeBridgeError && error.definiteUnsent === true
 }
 
 export function nativeDisconnectError(detail: string): NativeHostError {

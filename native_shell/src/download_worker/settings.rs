@@ -5,12 +5,12 @@ use super::{
     CoreCoordinator,
 };
 use crate::output_path::reject_path_escape;
-use crate::QueueProfile;
+use crate::{PersistentCore, QueueProfile};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashSet};
 use std::ffi::OsString;
 use std::path::Path;
-use std::sync::atomic::Ordering;
+use std::sync::{atomic::Ordering, Arc, Mutex};
 
 #[derive(Clone)]
 pub(super) struct CachedSettings {
@@ -40,8 +40,6 @@ pub struct CoreSettings {
     pub site_rules: String,
     pub av_scan_enabled: bool,
     pub av_scan_command: String,
-    pub torrent_watch: String,
-    pub torrent_watch_enabled: bool,
     pub download_dir: String,
     pub temp_dir: String,
     pub default_concurrency: u64,
@@ -51,6 +49,7 @@ pub struct CoreSettings {
     pub completion_sound_enabled: bool,
     pub progress_window_enabled: bool,
     pub complete_popup_enabled: bool,
+    pub open_folder_on_complete: bool,
     pub resume_interrupted: bool,
     pub auto_retry_max: u64,
     pub existing_file_policy: String,
@@ -80,9 +79,6 @@ pub struct CoreSettings {
     pub reduce_motion: bool,
     pub harvest_minimum_bytes: u64,
     pub av_scan_fail_on_threat: bool,
-    pub bt_upload_limit_kib: u64,
-    pub bt_max_connections: u64,
-    pub bt_enable_dht: bool,
     pub preferred_cast_device_id: String,
     pub task_sort: String,
 }
@@ -163,8 +159,6 @@ impl CoreCoordinator {
             site_rules: core.store().setting_string("site_rules", "")?,
             av_scan_enabled: core.store().setting_bool("av_scan_enabled", false)?,
             av_scan_command: core.store().setting_string("av_scan_command", "")?,
-            torrent_watch: core.store().setting_string("torrent_watch_dir", "")?,
-            torrent_watch_enabled: core.store().setting_bool("watch_torrents", false)?,
             download_dir,
             temp_dir: core.store().setting_string("temp_dir", "")?,
             default_concurrency: core
@@ -183,6 +177,9 @@ impl CoreCoordinator {
             complete_popup_enabled: core
                 .store()
                 .setting_bool("download_complete_popup_enabled", true)?,
+            open_folder_on_complete: core
+                .store()
+                .setting_bool("open_folder_on_complete", false)?,
             resume_interrupted: core
                 .store()
                 .setting_bool("resume_interrupted_on_startup", false)?,
@@ -194,7 +191,7 @@ impl CoreCoordinator {
             download_subtitles: core.store().setting_bool("download_subtitles", true)?,
             skip_ad_segments: core.store().setting_bool("skip_ad_segments", true)?,
             hls_remux_ts_to_mp4: core.store().setting_bool("hls_remux_ts_to_mp4", true)?,
-            keep_temp_files: core.store().setting_bool("keep_temp_files", false)?,
+            keep_temp_files: keep_temp_files_setting(&core)?,
             default_user_agent: core.store().setting_string("default_user_agent", "")?,
             tvbox_endpoint: core.store().setting_string("tvbox_endpoint", "")?,
             theme_mode: core.store().theme_mode()?,
@@ -233,12 +230,6 @@ impl CoreCoordinator {
             reduce_motion: core.store().setting_bool("reduce_motion", false)?,
             harvest_minimum_bytes: core.store().setting_u64("harvest_minimum_bytes", 0)?,
             av_scan_fail_on_threat: core.store().setting_bool("av_scan_fail_on_threat", true)?,
-            bt_upload_limit_kib: core.store().setting_u64("bt_upload_limit_kib", 1024)?,
-            bt_max_connections: core
-                .store()
-                .setting_u64("bt_max_connections", 200)?
-                .clamp(10, 1000),
-            bt_enable_dht: core.store().setting_bool("bt_enable_dht", true)?,
             preferred_cast_device_id: core
                 .store()
                 .setting_string("preferred_cast_device_id", "")?,
@@ -531,11 +522,11 @@ impl CoreCoordinator {
             | "download_speed_schedule_enabled"
             | "auto_category_dirs"
             | "av_scan_enabled"
-            | "watch_torrents"
             | "clipboard_watch"
             | "completion_sound_enabled"
             | "download_progress_window_enabled"
             | "download_complete_popup_enabled"
+            | "open_folder_on_complete"
             | "resume_interrupted_on_startup"
             | "download_subtitles"
             | "skip_ad_segments"
@@ -547,7 +538,6 @@ impl CoreCoordinator {
             | "start_on_login"
             | "reduce_motion"
             | "av_scan_fail_on_threat"
-            | "bt_enable_dht"
                 if !value.is_boolean() =>
             {
                 return Err(format!("设置项 {key} 必须是布尔值"))
@@ -575,7 +565,6 @@ impl CoreCoordinator {
                 | "av_scan_command"
                 | "download_dir"
                 | "temp_dir"
-                | "torrent_watch_dir"
                 | "proxy_url"
                 | "tvbox_endpoint"
                 | "default_referer"
@@ -637,7 +626,7 @@ impl CoreCoordinator {
                 reject_scan_shell(command)?;
             }
         }
-        if key == "download_dir" || key == "temp_dir" || key == "torrent_watch_dir" {
+        if key == "download_dir" || key == "temp_dir" {
             if let Some(path) = value.as_str() {
                 if !path.trim().is_empty() {
                     reject_path_escape(path)?;
@@ -689,7 +678,6 @@ impl CoreCoordinator {
                 | "tvbox_endpoint"
                 | "download_dir"
                 | "temp_dir"
-                | "torrent_watch_dir"
                 | "ffmpeg_path"
                 | "av_scan_command"
                 | "proxy_mode"
@@ -708,22 +696,6 @@ impl CoreCoordinator {
                 if !matches!(mode, "direct" | "manual" | "system" | "") {
                     return Err("代理模式无效".into());
                 }
-            }
-        }
-        if key == "bt_max_connections" {
-            let value = value
-                .as_u64()
-                .ok_or_else(|| "BT 最大连接数必须是整数".to_string())?;
-            if !(10..=1000).contains(&value) {
-                return Err("BT 最大连接数必须在 10 到 1000 之间".into());
-            }
-        }
-        if key == "bt_upload_limit_kib" {
-            let value = value
-                .as_u64()
-                .ok_or_else(|| "BT 上传限制必须是整数".to_string())?;
-            if value > 1_048_576 {
-                return Err("BT 上传限制不能超过 1048576 KiB/s".into());
             }
         }
         if key == "download_hourly_quota_mib" {
@@ -779,6 +751,21 @@ impl CoreCoordinator {
         }
         Ok(())
     }
+}
+
+pub(super) const KEEP_TEMP_FILES_DEFAULT: bool = false;
+
+pub(super) fn keep_temp_files_setting(core: &PersistentCore) -> Result<bool, String> {
+    core.store()
+        .setting_bool("keep_temp_files", KEEP_TEMP_FILES_DEFAULT)
+}
+
+pub(super) fn keep_temp_files(core: &Arc<Mutex<PersistentCore>>) -> bool {
+    // Preserve recovery data when the user's cleanup preference cannot be read.
+    core.lock()
+        .ok()
+        .and_then(|guard| keep_temp_files_setting(&guard).ok())
+        .unwrap_or(true)
 }
 
 pub(super) fn validate_queue_profiles(value: &Value) -> Result<(), String> {
@@ -882,8 +869,6 @@ pub const PUBLIC_SETTING_KEYS: &[&str] = &[
     "site_rules",
     "av_scan_enabled",
     "av_scan_command",
-    "torrent_watch_dir",
-    "watch_torrents",
     "download_dir",
     "temp_dir",
     "default_concurrency",
@@ -921,9 +906,6 @@ pub const PUBLIC_SETTING_KEYS: &[&str] = &[
     "reduce_motion",
     "harvest_minimum_bytes",
     "av_scan_fail_on_threat",
-    "bt_upload_limit_kib",
-    "bt_max_connections",
-    "bt_enable_dht",
     "preferred_cast_device_id",
     "task_sort",
 ];

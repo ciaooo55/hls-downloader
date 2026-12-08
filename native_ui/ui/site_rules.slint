@@ -1,6 +1,6 @@
 import { LineEdit } from "std-widgets.slint";
-import { Tokens, HotButton, FieldLabel, HotCheckBox, HotComboBox } from "theme.slint";
-import { WorkbenchButton, WorkbenchIcon } from "workbench_components.slint";
+import { Tokens, AppButton, FieldLabel, HotCheckBox, HotComboBox } from "theme.slint";
+import { WorkbenchIcon } from "workbench_components.slint";
 
 export struct SiteRuleRow {
     host: string, enabled: bool, concurrency: string, speed: string,
@@ -16,15 +16,15 @@ export component SiteRulesEditor inherits VerticalLayout {
     callback action(int, string);
     spacing: 12px;
     HorizontalLayout {
-        Text { text: "按站点下载规则"; color: Tokens.ink; font-size: 15px; font-weight: 600; vertical-alignment: center; horizontal-stretch: 1; }
-        WorkbenchButton { label: "添加规则"; icon: "new"; outlined: true; enabled: root.enabled && root.rows.length < 100;
+        Text { text: "按站点下载规则"; color: Tokens.ink; font-size: Tokens.text-subtitle; font-weight: 600; vertical-alignment: center; horizontal-stretch: 1; }
+        AppButton { label: "添加规则"; icon: "new"; enabled: root.enabled && root.rows.length < 100;
             clicked => { root.expanded = root.rows.length; root.action(-1, "add"); }
         }
     }
-    Text { text: "从上到下第一条匹配规则生效；浏览器任务优先沿用实际页面请求。"; color: Tokens.faint; font-size: 12px; wrap: word-wrap; }
+    Text { text: "从上到下第一条匹配规则生效；浏览器任务优先沿用实际页面请求。"; color: Tokens.faint; font-size: Tokens.text-caption; wrap: word-wrap; }
     if root.rows.length == 0: Rectangle {
         height: 78px; background: Tokens.surface; border-radius: Tokens.card-radius; border-width: 1px; border-color: Tokens.line;
-        Text { text: "尚无站点规则，使用全局下载设置"; color: Tokens.faint; font-size: 13px; horizontal-alignment: center; vertical-alignment: center; }
+        Text { text: "尚无站点规则，使用全局下载设置"; color: Tokens.faint; font-size: Tokens.text-body; horizontal-alignment: center; vertical-alignment: center; }
     }
     for rule[index] in root.rows: Rectangle {
         background: Tokens.surface; border-radius: Tokens.card-radius; border-width: 1px;
@@ -35,11 +35,11 @@ export component SiteRulesEditor inherits VerticalLayout {
             HorizontalLayout {
                 spacing: 6px;
                 HotCheckBox { width: 20px; checked <=> rule.enabled; enabled: root.enabled; accessible-label: "启用站点规则"; toggled => { root.edited(index, "enabled", self.checked ? "true" : "false"); } }
-                Text { text: rule.host == "" ? "新站点规则" : rule.host; color: Tokens.ink; font-size: 13px; font-weight: 600; overflow: elide; vertical-alignment: center; horizontal-stretch: 1; }
-                WorkbenchButton { label: root.expanded == index ? "收起规则" : "编辑规则"; icon: root.expanded == index ? "up" : "down"; icon-only: true; enabled: root.enabled; clicked => { root.expanded = root.expanded == index ? -1 : index; } }
-                WorkbenchButton { label: "规则上移"; icon: "arrow-up"; icon-only: true; enabled: root.enabled && index > 0; clicked => { root.expanded = index - 1; root.action(index, "up"); } }
-                WorkbenchButton { label: "规则下移"; icon: "arrow-down"; icon-only: true; enabled: root.enabled && index + 1 < root.rows.length; clicked => { root.expanded = index + 1; root.action(index, "down"); } }
-                WorkbenchButton { label: "移除规则"; icon: "delete"; icon-only: true; danger: true; enabled: root.enabled; clicked => { root.action(index, "remove"); } }
+                Text { text: rule.host == "" ? "新站点规则" : rule.host; color: Tokens.ink; font-size: Tokens.text-body; font-weight: 600; overflow: elide; vertical-alignment: center; horizontal-stretch: 1; }
+                AppButton { subtle: true; label: root.expanded == index ? "收起规则" : "编辑规则"; icon: root.expanded == index ? "up" : "down"; icon-only: true; enabled: root.enabled; clicked => { root.expanded = root.expanded == index ? -1 : index; } }
+                AppButton { subtle: true; label: "规则上移"; icon: "arrow-up"; icon-only: true; enabled: root.enabled && index > 0; clicked => { root.expanded = index - 1; root.action(index, "up"); } }
+                AppButton { subtle: true; label: "规则下移"; icon: "arrow-down"; icon-only: true; enabled: root.enabled && index + 1 < root.rows.length; clicked => { root.expanded = index + 1; root.action(index, "down"); } }
+                AppButton { subtle: true; label: "移除规则"; icon: "delete"; icon-only: true; danger: true; enabled: root.enabled; clicked => { root.action(index, "remove"); } }
             }
             // 与其它表单一致：标签与控件成组 6px，组间 12px。
             Rectangle {
@@ -72,14 +72,14 @@ export component SiteRulesEditor inherits VerticalLayout {
                     current-index: rule.proxy-mode == "manual" ? 3 : rule.proxy-mode == "system" ? 2 : rule.proxy-mode == "direct" ? 1 : 0;
                     changed bound => { self.current-index = rule.proxy-mode == "manual" ? 3 : rule.proxy-mode == "system" ? 2 : rule.proxy-mode == "direct" ? 1 : 0; }
                     height: Tokens.control-height; enabled: root.enabled && root.expanded == index;
-                    selected(value) => { root.edited(index, "proxy_mode", self.current-index == 3 ? "manual" : self.current-index == 2 ? "system" : self.current-index == 1 ? "direct" : ""); }
+                    selected(value) => { root.edited(index, "proxy_mode", self.current-index == 3 ? "manual" : self.current-index == 2 ? "system" : self.current-index == 1 ? "direct" : "inherit"); }
                 }
                 if rule.proxy-mode == "manual": LineEdit { text <=> rule.proxy; height: Tokens.control-height; placeholder-text: "http://… 或 socks5://…"; accessible-label: "规则代理地址"; enabled: root.enabled && root.expanded == index; edited(value) => { root.edited(index, "proxy", value); } } }
                 VerticalLayout { spacing: 6px; FieldLabel { label: "保存目录（留空跟随分类）"; }
                 HorizontalLayout {
                     spacing: 8px;
                     LineEdit { text <=> rule.directory; height: Tokens.control-height; accessible-label: "规则保存目录"; enabled: root.enabled && root.expanded == index; edited(value) => { root.edited(index, "directory", value); } }
-                    HotButton { label: "浏览…"; icon: "folder"; enabled: root.enabled && root.expanded == index; clicked => { root.action(index, "folder"); } }
+                    AppButton { label: "浏览…"; icon: "folder"; enabled: root.enabled && root.expanded == index; clicked => { root.action(index, "folder"); } }
                 } }
                 VerticalLayout { spacing: 6px; FieldLabel { label: "Referer"; }
                 LineEdit { text <=> rule.referer; height: Tokens.control-height; enabled: root.enabled && root.expanded == index; accessible-label: "规则 Referer"; edited(value) => { root.edited(index, "referer", value); } } }
@@ -90,8 +90,8 @@ export component SiteRulesEditor inherits VerticalLayout {
                 HorizontalLayout {
                     spacing: 8px;
                     WorkbenchIcon { name: rule.has-credential ? "security" : "info"; ink: rule.has-credential ? Tokens.done : Tokens.faint; width: 16px; height: 16px; y: (parent.height - self.height) / 2; }
-                    Text { text: rule.has-credential ? "已安全保存登录信息" : "尚未保存登录信息"; color: rule.has-credential ? Tokens.muted : Tokens.faint; font-size: 12px; vertical-alignment: center; horizontal-stretch: 1; }
-                    HotButton { label: "管理登录信息"; icon: "security"; enabled: root.enabled && root.expanded == index; clicked => { root.action(index, "credentials"); } }
+                    Text { text: rule.has-credential ? "已安全保存登录信息" : "尚未保存登录信息"; color: rule.has-credential ? Tokens.muted : Tokens.faint; font-size: Tokens.text-caption; vertical-alignment: center; horizontal-stretch: 1; }
+                    AppButton { label: "管理登录信息"; icon: "security"; enabled: root.enabled && root.expanded == index; clicked => { root.action(index, "credentials"); } }
                 }
             }
             }

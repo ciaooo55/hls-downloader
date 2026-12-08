@@ -1,12 +1,12 @@
 import { LineEdit, SpinBox, TextEdit } from "std-widgets.slint";
-import { Tokens, HotButton, FieldLabel, Panel, SegmentBlock, SegmentMapBar, WorkbenchIcon, HotScrollView } from "theme.slint";
+import { Tokens, AppButton, FieldLabel, Panel, SegmentBlock, SegmentMapBar, WorkbenchIcon, HotScrollView } from "theme.slint";
 import { DialogHeader, DialogFooter } from "dialog_components.slint";
 
 export component DetailsWindow inherits Window {
     icon: @image-url("../../assets/app-icon.png");
     title: "任务详情与日志";
-    default-font-family: Tokens.type-face; default-font-size: 13px;
-    background: Tokens.canvas;
+    default-font-family: Tokens.type-face; default-font-size: Tokens.text-body;
+    background: Tokens.dialog;
     preferred-width: 800px; preferred-height: 650px; min-width: 600px; min-height: 360px;
     in property <string> filename;
     in property <string> status;
@@ -17,7 +17,6 @@ export component DetailsWindow inherits Window {
     in property <float> progress;
     in property <[SegmentBlock]> segments;
     in property <string> connections;
-    in property <string> bt-telemetry;
     in property <string> mirror-telemetry;
     in property <string> checksum-badge;
     in property <string> checksum-tone;
@@ -28,7 +27,6 @@ export component DetailsWindow inherits Window {
     in property <string> diagnostic;
     in property <string> logs;
     in property <[float]> speed-history;
-    in property <bool> can-select-torrent-files;
     in property <bool> can-open-folder: false;
     in property <string> footer-status;
     in property <string> footer-tone: "info";
@@ -46,7 +44,7 @@ export component DetailsWindow inherits Window {
         padding: 20px; padding-left: 24px; padding-right: 24px; spacing: 14px;
         Panel {
             height: 132px; clip: true;
-            Text { x: 14px; y: 10px; text: "传输速度"; color: Tokens.ink; font-size: 12px; font-weight: 600; }
+            Text { x: 14px; y: 10px; text: "传输速度"; color: Tokens.ink; font-size: Tokens.text-caption; font-weight: 600; }
             // 速度柱放在内缩的绘图区里，不碰卡片圆角。
             Rectangle {
                 x: 14px; y: 32px; width: parent.width - 28px; height: parent.height - 68px;
@@ -55,7 +53,7 @@ export component DetailsWindow inherits Window {
                 for sample[index] in root.speed-history: Rectangle {
                     width: max(2px, parent.width / max(root.speed-history.length, 1) - 1.5px);
                     x: index * (parent.width / max(root.speed-history.length, 1)); height: max(2px, parent.height * sample); y: parent.height - self.height;
-                    border-top-left-radius: 2px; border-top-right-radius: 2px;
+                    border-top-left-radius: min(self.width / 2, 2px); border-top-right-radius: self.border-top-left-radius;
                     background: Tokens.accent; opacity: 0.82;
                     animate height { duration: Tokens.motion-fast; easing: ease-out; }
                 }
@@ -64,18 +62,18 @@ export component DetailsWindow inherits Window {
                 x: 14px; y: parent.height - 28px; width: parent.width - 28px; height: 20px; spacing: 16px;
                 HorizontalLayout {
                     spacing: 5px;
-                    Text { text: "当前"; color: Tokens.faint; font-size: 11px; vertical-alignment: center; }
-                    Text { text: root.current-speed; color: Tokens.ink; font-size: 11px; font-weight: 600; vertical-alignment: center; }
+                    Text { text: "当前"; color: Tokens.faint; font-size: Tokens.text-caption; vertical-alignment: center; }
+                    Text { text: root.current-speed; color: Tokens.ink; font-size: Tokens.text-caption; font-weight: 600; vertical-alignment: center; }
                 }
                 HorizontalLayout {
                     spacing: 5px;
-                    Text { text: "峰值"; color: Tokens.faint; font-size: 11px; vertical-alignment: center; }
-                    Text { text: root.peak-speed; color: Tokens.ink; font-size: 11px; font-weight: 600; vertical-alignment: center; }
+                    Text { text: "峰值"; color: Tokens.faint; font-size: Tokens.text-caption; vertical-alignment: center; }
+                    Text { text: root.peak-speed; color: Tokens.ink; font-size: Tokens.text-caption; font-weight: 600; vertical-alignment: center; }
                 }
                 HorizontalLayout {
                     spacing: 5px;
-                    Text { text: "平均"; color: Tokens.faint; font-size: 11px; vertical-alignment: center; }
-                    Text { text: root.average-speed; color: Tokens.ink; font-size: 11px; font-weight: 600; vertical-alignment: center; }
+                    Text { text: "平均"; color: Tokens.faint; font-size: Tokens.text-caption; vertical-alignment: center; }
+                    Text { text: root.average-speed; color: Tokens.ink; font-size: Tokens.text-caption; font-weight: 600; vertical-alignment: center; }
                 }
             }
         }
@@ -83,15 +81,15 @@ export component DetailsWindow inherits Window {
             VerticalLayout {
                 padding: 14px; spacing: 10px;
                 HorizontalLayout {
-                    Text { text: "连接与动态分段视图"; color: Tokens.ink; font-size: 12px; font-weight: 600; vertical-alignment: center; horizontal-stretch: 1; }
-                    Text { text: Math.round(Math.clamp(root.progress, 0, 1) * 100) + "%"; color: root.progress >= 1 ? Tokens.done : Tokens.accent; font-size: 12px; font-weight: 700; vertical-alignment: center; }
+                    Text { text: "连接与动态分段视图"; color: Tokens.ink; font-size: Tokens.text-caption; font-weight: 600; vertical-alignment: center; horizontal-stretch: 1; }
+                    Text { text: Math.round(Math.clamp(root.progress, 0, 1) * 100) + "%"; color: root.progress >= 1 ? Tokens.done : Tokens.accent; font-size: Tokens.text-caption; font-weight: 600; vertical-alignment: center; }
                 }
                 Rectangle {
-                    height: 6px; border-radius: 3px; background: Tokens.surface-3; clip: true;
+                    height: 6px; border-radius: self.height / 2; background: Tokens.surface-3; clip: true;
                     Rectangle {
                         x: 0px; y: 0px; height: parent.height;
                         width: parent.width * Math.clamp(root.progress, 0, 1);
-                        border-radius: 3px;
+                        border-radius: self.height / 2;
                         background: root.progress >= 1 ? Tokens.done : Tokens.accent;
                         animate width { duration: Tokens.motion; easing: ease-out; }
                         animate background { duration: Tokens.motion-fast; }
@@ -100,59 +98,49 @@ export component DetailsWindow inherits Window {
                 if root.segments.length > 0: SegmentMapBar {
                     segments: root.segments;
                 }
-                Text { text: root.connections; color: Tokens.muted; font-size: 12px; wrap: word-wrap; }
-                if root.bt-telemetry != "" || root.mirror-telemetry != "" || root.checksum-badge != "" || root.av-badge != "": HorizontalLayout {
+                Text { text: root.connections; color: Tokens.muted; font-size: Tokens.text-caption; wrap: word-wrap; }
+                if root.mirror-telemetry != "" || root.checksum-badge != "" || root.av-badge != "": HorizontalLayout {
                     spacing: 8px;
                     alignment: start;
-                    if root.bt-telemetry != "": Rectangle {
-                        height: 24px;
-                        width: bt-lbl.preferred-width + 16px;
-                        border-radius: 12px;
-                        background: Tokens.info-surface;
-                        border-width: 1px;
-                        border-color: Tokens.accent-border;
-                        bt-lbl := Text { text: root.bt-telemetry; color: Tokens.accent; font-size: 11px; font-weight: 600; horizontal-alignment: center; vertical-alignment: center; }
-                    }
                     if root.mirror-telemetry != "": Rectangle {
                         height: 24px;
                         width: mirror-lbl.preferred-width + 16px;
-                        border-radius: 12px;
+                        border-radius: Tokens.panel-radius;
                         background: Tokens.surface-2;
                         border-width: 1px;
                         border-color: Tokens.line;
-                        mirror-lbl := Text { text: root.mirror-telemetry; color: Tokens.muted; font-size: 11px; font-weight: 600; horizontal-alignment: center; vertical-alignment: center; }
+                        mirror-lbl := Text { text: root.mirror-telemetry; color: Tokens.muted; font-size: Tokens.text-caption; font-weight: 600; horizontal-alignment: center; vertical-alignment: center; }
                     }
                     if root.checksum-badge != "": Rectangle {
                         height: 24px;
                         width: chk-lbl.preferred-width + 16px;
-                        border-radius: 12px;
+                        border-radius: Tokens.panel-radius;
                         background: root.checksum-tone == "success" ? Tokens.success-surface : Tokens.fail-surface;
                         border-width: 1px;
                         border-color: (root.checksum-tone == "success" ? Tokens.done : Tokens.fail).with-alpha(Tokens.dark ? 0.38 : 0.28);
-                        chk-lbl := Text { text: root.checksum-badge; color: root.checksum-tone == "success" ? Tokens.done : Tokens.fail; font-size: 11px; font-weight: 600; horizontal-alignment: center; vertical-alignment: center; }
+                        chk-lbl := Text { text: root.checksum-badge; color: root.checksum-tone == "success" ? Tokens.done : Tokens.fail; font-size: Tokens.text-caption; font-weight: 600; horizontal-alignment: center; vertical-alignment: center; }
                     }
                     if root.av-badge != "": Rectangle {
                         height: 24px;
                         width: av-lbl.preferred-width + 16px;
-                        border-radius: 12px;
+                        border-radius: Tokens.panel-radius;
                         background: root.av-tone == "success" ? Tokens.success-surface : root.av-tone == "fail" ? Tokens.fail-surface : root.av-tone == "warn" ? Tokens.warn-surface : Tokens.surface-2;
                         border-width: 1px;
                         border-color: (root.av-tone == "success" ? Tokens.done : root.av-tone == "fail" ? Tokens.fail : root.av-tone == "warn" ? Tokens.warn : Tokens.line).with-alpha(Tokens.dark ? 0.42 : 0.32);
-                        av-lbl := Text { text: root.av-badge; color: root.av-tone == "success" ? Tokens.done : root.av-tone == "fail" ? Tokens.fail : root.av-tone == "warn" ? Tokens.warn : Tokens.muted; font-size: 11px; font-weight: 600; horizontal-alignment: center; vertical-alignment: center; }
+                        av-lbl := Text { text: root.av-badge; color: root.av-tone == "success" ? Tokens.done : root.av-tone == "fail" ? Tokens.fail : root.av-tone == "warn" ? Tokens.warn : Tokens.muted; font-size: Tokens.text-caption; font-weight: 600; horizontal-alignment: center; vertical-alignment: center; }
                     }
                 }
-                if root.av-detail != "": Text { text: "扫描详情：" + root.av-detail; color: Tokens.faint; font-size: 11px; wrap: word-wrap; }
+                if root.av-detail != "": Text { text: "扫描详情：" + root.av-detail; color: Tokens.faint; font-size: Tokens.text-caption; wrap: word-wrap; }
             }
         }
-        // 诊断信息与确认窗的重名提示一致：琥珀底色横幅 + 左侧色条 + 图标。
+        // 诊断信息与确认窗的提示一致：琥珀浅底 + 同色细边 + 图标，不加左侧色条。
         if root.diagnostic != "": Rectangle {
             background: Tokens.warn-surface; border-radius: Tokens.card-radius; clip: true;
             border-width: 1px; border-color: Tokens.warn.with-alpha(Tokens.dark ? 0.34 : 0.24);
-            Rectangle { x: 0px; y: 0px; width: 3px; height: parent.height; border-top-left-radius: Tokens.card-radius; border-bottom-left-radius: Tokens.card-radius; background: Tokens.warn; }
             HorizontalLayout {
-                padding: 12px; padding-left: 15px; spacing: 10px;
+                padding: 12px; spacing: 10px;
                 WorkbenchIcon { name: "failed"; ink: Tokens.warn; width: 16px; height: 16px; y: 13px; }
-                Text { text: root.diagnostic; color: Tokens.ink; font-size: 12px; wrap: word-wrap; vertical-alignment: center; horizontal-stretch: 1; }
+                Text { text: root.diagnostic; color: Tokens.ink; font-size: Tokens.text-caption; wrap: word-wrap; vertical-alignment: center; horizontal-stretch: 1; }
             }
         }
         // 三个可编辑字段收拢进统一卡片，与上方遥测卡片形成一致层级。
@@ -164,24 +152,23 @@ export component DetailsWindow inherits Window {
                     spacing: 8px;
                     FieldLabel { label: "来源页面"; width: 80px; }
                     LineEdit { text: root.source-page-url; read-only: true; height: Tokens.control-height; accessible-label: "来源页面"; }
-                    HotButton { label: "打开"; icon: "network"; width: 76px; clicked => { root.action("open_source_page"); } }
-                    HotButton { label: "复制"; icon: "link"; width: 76px; clicked => { root.action("copy_source_page"); } }
+                    AppButton { label: "打开"; icon: "network"; width: 76px; clicked => { root.action("open_source_page"); } }
+                    AppButton { label: "复制"; icon: "link"; width: 76px; clicked => { root.action("copy_source_page"); } }
                 }
-                HorizontalLayout { spacing: 8px; FieldLabel { label: "请求身份"; width: 80px; } LineEdit { text <=> root.cookie; height: Tokens.control-height; input-type: password; placeholder-text: "新 Cookie（可选）"; accessible-label: "新 Cookie"; } HotButton { label: "更新并继续"; icon: "retry"; width: 116px; clicked => { root.action("refresh_url"); } } }
-                HorizontalLayout { spacing: 8px; FieldLabel { label: "限速 KiB/s"; width: 80px; } SpinBox { value <=> root.speed-limit; minimum: 0; maximum: 1000000; height: Tokens.control-height; } HotButton { label: "应用"; icon: "check"; width: 116px; clicked => { root.action("speed"); } } }
+                HorizontalLayout { spacing: 8px; FieldLabel { label: "请求身份"; width: 80px; } LineEdit { text <=> root.cookie; height: Tokens.control-height; input-type: password; placeholder-text: "新 Cookie（可选）"; accessible-label: "新 Cookie"; } AppButton { label: "更新并继续"; icon: "retry"; width: 116px; clicked => { root.action("refresh_url"); } } }
+                HorizontalLayout { spacing: 8px; FieldLabel { label: "限速 KiB/s"; width: 80px; } SpinBox { value <=> root.speed-limit; minimum: 0; maximum: 1000000; height: Tokens.control-height; } AppButton { label: "应用"; icon: "check"; width: 116px; clicked => { root.action("speed"); } } }
             }
         }
-        HorizontalLayout { Text { text: "任务日志"; color: Tokens.ink; font-size: 15px; font-weight: 600; vertical-alignment: center; horizontal-stretch: 1; } HotButton { label: "刷新日志"; icon: "refresh"; clicked => { root.action("logs"); } } }
+        HorizontalLayout { Text { text: "任务日志"; color: Tokens.ink; font-size: Tokens.text-caption; font-weight: 600; vertical-alignment: center; horizontal-stretch: 1; } AppButton { label: "刷新日志"; icon: "refresh"; clicked => { root.action("logs"); } } }
         TextEdit { text: root.logs; read-only: true; min-height: 160px; preferred-height: 200px; accessible-label: "任务日志"; }
         }
         }
         DialogFooter {
             status: root.footer-status;
             tone: root.footer-tone;
-            HotButton { label: "打开位置"; icon: "folder"; enabled: root.can-open-folder; clicked => { root.action("folder"); } }
-            if root.can-select-torrent-files: HotButton { label: "种子文件"; icon: "torrent"; clicked => { root.action("torrent"); } }
-            HotButton { label: "保存站点配置"; icon: "save"; clicked => { root.action("profile"); } }
-            HotButton { label: "关闭"; clicked => { root.action("close"); } }
+            AppButton { label: "打开位置"; icon: "folder"; enabled: root.can-open-folder; clicked => { root.action("folder"); } }
+            AppButton { label: "保存站点配置"; icon: "save"; clicked => { root.action("profile"); } }
+            AppButton { label: "关闭"; clicked => { root.action("close"); } }
         }
     }
 }

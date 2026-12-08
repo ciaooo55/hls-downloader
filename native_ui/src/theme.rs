@@ -242,14 +242,14 @@ mod tests {
 
             for (label, fg, bg) in [
                 (
-                    "on-accent/accent",
+                    "on-accent/accent-fill",
                     tokens.get_on_accent(),
-                    tokens.get_accent(),
+                    tokens.get_accent_fill(),
                 ),
                 ("accent/surface", tokens.get_accent(), tokens.get_surface()),
                 (
-                    "accent/selected",
-                    tokens.get_accent(),
+                    "on-accent/selected",
+                    tokens.get_on_accent(),
                     tokens.get_selected(),
                 ),
                 (
@@ -273,29 +273,24 @@ mod tests {
                 ("info/info-bg", tokens.get_info(), tokens.get_info_bg()),
                 ("info/surface", tokens.get_info(), tokens.get_surface()),
                 (
-                    "media-ink/media-bg",
+                    "media-ink/surface",
                     tokens.get_media_ink(),
-                    tokens.get_media_bg(),
+                    tokens.get_surface(),
                 ),
                 (
-                    "archive-ink/archive-bg",
+                    "archive-ink/surface",
                     tokens.get_archive_ink(),
-                    tokens.get_archive_bg(),
+                    tokens.get_surface(),
                 ),
                 (
-                    "program-ink/program-bg",
+                    "program-ink/surface",
                     tokens.get_program_ink(),
-                    tokens.get_program_bg(),
+                    tokens.get_surface(),
                 ),
                 (
-                    "document-ink/document-bg",
+                    "document-ink/surface",
                     tokens.get_document_ink(),
-                    tokens.get_document_bg(),
-                ),
-                (
-                    "torrent-ink/torrent-bg",
-                    tokens.get_torrent_ink(),
-                    tokens.get_torrent_bg(),
+                    tokens.get_surface(),
                 ),
             ] {
                 let ratio = contrast_ratio(fg, bg);
