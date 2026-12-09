@@ -206,7 +206,6 @@ $canonicalFeatureIds = @(
     'media.lan_share',
     'media.tvbox_push',
     'media.cast_and_player_concurrency',
-    'torrent.multi_file_selection',
     'settings.current',
     'updates.confirmed_download',
     'browser.request_context_replay',

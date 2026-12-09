@@ -2,6 +2,8 @@
 
 从仓库根目录执行命令。脚本按职责分组，不复制源码、不创建额外分支或 worktree。构建依赖默认放在 `.tool-cache`，生成包和当次验收输出放在 `artifacts`；这些目录不属于源码。
 
+界面和耐久性脚本的 `seeded_tasks` 只在隔离数据库中准备暂停任务，不再通过 IPC 注入内部进度。旧进度注入性能比较脚本已删除；`smoke_v7_resource_boundaries.py --engine ... --media ... --report ...` 保留真实播放器故障恢复检查。
+
 ## 常用入口
 
 | 入口 | 用途 |

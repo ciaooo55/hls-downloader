@@ -19,10 +19,7 @@ struct MediaConnectionSlot(Arc<AtomicUsize>);
 
 impl MediaConnectionSlot {
     fn claim(active: &Arc<AtomicUsize>) -> Option<Self> {
-        // `fetch_update` is deprecated in favour of `try_update` on newer
-        // toolchains; keep the older name for MSRV compatibility.
-        #[allow(deprecated)]
-        let claimed = active.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |count| {
+        let claimed = active.try_update(Ordering::Relaxed, Ordering::Relaxed, |count| {
             (count < MAX_MEDIA_CONNECTIONS).then_some(count + 1)
         });
         claimed.ok().map(|_| Self(Arc::clone(active)))
@@ -60,15 +57,16 @@ struct MediaState {
 #[derive(Clone)]
 enum Mount {
     File(PathBuf, Arc<AtomicBool>),
-    Dir(PathBuf, Arc<AtomicBool>),
     Downloading {
         dir: PathBuf,
+        retain_cache: bool,
         revoked: Arc<AtomicBool>,
     },
     Growing {
         root: PathBuf,
         file: PathBuf,
         total: u64,
+        published: Arc<Mutex<Option<PathBuf>>>,
         revoked: Arc<AtomicBool>,
     },
     Proxy(Arc<crate::media_proxy::MediaProxy>),
@@ -80,8 +78,7 @@ impl Mount {
             Self::Proxy(proxy) => &proxy.canceled,
             Self::Downloading { revoked, .. }
             | Self::Growing { revoked, .. }
-            | Self::File(_, revoked)
-            | Self::Dir(_, revoked) => revoked,
+            | Self::File(_, revoked) => revoked,
         }
     }
 
@@ -155,15 +152,12 @@ impl MediaServer {
         self.store(token, Mount::File(path, Arc::new(AtomicBool::new(false))));
     }
 
-    pub fn mount_dir(&self, token: &str, path: PathBuf) {
-        self.store(token, Mount::Dir(path, Arc::new(AtomicBool::new(false))));
-    }
-
     pub fn mount_downloading(&self, token: &str, path: PathBuf) {
         self.store(
             token,
             Mount::Downloading {
                 dir: path,
+                retain_cache: false,
                 revoked: Arc::new(AtomicBool::new(false)),
             },
         );
@@ -176,6 +170,7 @@ impl MediaServer {
                 root,
                 file,
                 total,
+                published: Arc::new(Mutex::new(None)),
                 revoked: Arc::new(AtomicBool::new(false)),
             },
         );
@@ -194,20 +189,73 @@ impl MediaServer {
         Ok(())
     }
 
-    pub fn unmount(&self, token: &str) -> bool {
+    pub(crate) fn complete_download(&self, root: &Path, file: &Path) -> bool {
         let Ok(mut state) = self.inner.lock() else {
-            return false;
+            return true;
         };
-        let before = state.mounts.len();
-        state.mounts.retain(|(name, mount)| {
-            if name == token {
-                mount.revoke();
-                false
-            } else {
-                true
+        let mut retained = false;
+        for (_, mount) in &mut state.mounts {
+            match mount {
+                Mount::Downloading {
+                    dir, retain_cache, ..
+                } if dir == root => {
+                    *retain_cache = true;
+                    retained = true;
+                }
+                Mount::Growing {
+                    root: mounted,
+                    published,
+                    ..
+                } if mounted == root => {
+                    if let Ok(mut path) = published.lock() {
+                        *path = Some(file.to_path_buf());
+                    } else {
+                        retained = true;
+                    }
+                }
+                _ => {}
             }
-        });
-        state.mounts.len() != before
+        }
+        retained
+    }
+
+    pub(crate) fn uses_download_cache(&self, root: &Path) -> bool {
+        let Ok(state) = self.inner.lock() else {
+            return true;
+        };
+        state.mounts.iter().any(|(_, mount)| match mount {
+            Mount::Downloading { dir, .. } => dir == root,
+            Mount::Growing {
+                root: mounted,
+                published,
+                ..
+            } => mounted == root && published.lock().map_or(true, |path| path.is_none()),
+            _ => false,
+        })
+    }
+
+    pub fn unmount(&self, token: &str) -> bool {
+        self.take_mount(token).is_some()
+    }
+
+    /// Transfer cleanup of a completed segment cache to the releasing caller.
+    pub(crate) fn release_download_cache(&self, token: &str) -> Option<PathBuf> {
+        match self.take_mount(token)? {
+            Mount::Downloading {
+                dir,
+                retain_cache: true,
+                ..
+            } => Some(dir),
+            _ => None,
+        }
+    }
+
+    fn take_mount(&self, token: &str) -> Option<Mount> {
+        let mut state = self.inner.lock().ok()?;
+        let index = state.mounts.iter().position(|(name, _)| name == token)?;
+        let mount = state.mounts.remove(index).1;
+        mount.revoke();
+        Some(mount)
     }
 
     pub fn enable_lan(&self) {
@@ -230,7 +278,6 @@ impl MediaServer {
                     .find(|(name, _)| name == token)
                     .and_then(|(_, mount)| match mount {
                         Mount::File(path, _) => file_cast_name(path).map(|name| format!("/{name}")),
-                        Mount::Dir(..) => Some("/local.m3u8".into()),
                         Mount::Downloading { .. } => Some("/preview.m3u8".into()),
                         Mount::Growing { .. } => None,
                         Mount::Proxy(proxy) => Some(format!("/{}", proxy.cast_name())),
@@ -268,9 +315,7 @@ impl MediaServer {
 
 pub fn random_mount_token() -> String {
     let mut bytes = [0u8; 16];
-    rustls::crypto::ring::default_provider()
-        .secure_random
-        .fill(&mut bytes)
+    getrandom::getrandom(&mut bytes)
         .expect("operating system randomness unavailable for playback token");
     let mut out = String::from("m");
     for byte in bytes {
@@ -396,6 +441,7 @@ fn handle_client(
             root,
             file,
             total,
+            published,
             revoked,
         } => {
             if !sub.is_empty() {
@@ -407,6 +453,7 @@ fn handle_client(
                 root,
                 file,
                 *total,
+                published,
                 lifetime,
                 revoked,
             );
@@ -418,20 +465,7 @@ fn handle_client(
             }
             path.clone()
         }
-        Mount::Dir(dir, _) => {
-            let name = if sub.is_empty() { "local.m3u8" } else { sub };
-            let Ok(root) = dir.canonicalize() else {
-                return write_status(&mut stream, 404, b"not found", head);
-            };
-            match safe_join(&root, name).and_then(|path| path.canonicalize().ok()) {
-                Some(path) if path.starts_with(&root) && path.is_file() => path,
-                _ => {
-                    write_status(&mut stream, 404, b"not found", head)?;
-                    return Ok(());
-                }
-            }
-        }
-        Mount::Downloading { dir, revoked } => {
+        Mount::Downloading { dir, revoked, .. } => {
             let name = if sub.is_empty() { "preview.m3u8" } else { sub };
             let Some(file) = safe_join(dir, name) else {
                 return write_status(&mut stream, 404, b"not found", head);
@@ -637,6 +671,7 @@ fn serve_growing_file(
     root: &Path,
     path: &Path,
     total: u64,
+    published: &Mutex<Option<PathBuf>>,
     lifetime: &Weak<Mutex<MediaState>>,
     revoked: &Arc<AtomicBool>,
 ) -> Result<(), String> {
@@ -652,11 +687,25 @@ fn serve_growing_file(
     let length = end - start + 1;
     let mut cursor = start;
     let mut headers_sent = false;
-    loop {
+    'serve: loop {
         if lifetime.strong_count() == 0 || revoked.load(Ordering::SeqCst) {
             return Err("media server stopped".into());
         }
-        let available = downloaded_range_end(root, cursor, total);
+        let completed = published.lock().map_err(|_| "media source lock")?.clone();
+        let source = completed.as_deref().unwrap_or(path);
+        if completed.is_some() && !source.is_file() {
+            if !headers_sent {
+                return write_status(stream, 404, b"published file not found", head);
+            }
+            return Err("published file no longer exists".into());
+        }
+        let available = if !source.is_file() {
+            None
+        } else if completed.is_some() {
+            total.checked_sub(1)
+        } else {
+            downloaded_range_end(root, cursor, total)
+        };
         if head {
             if !headers_sent {
                 let content_range = if range.is_some() {
@@ -676,7 +725,22 @@ fn serve_growing_file(
             // Open only for the ready slice (and before sending 200/206 headers)
             // so Windows never holds a file handle across wait loops and missing
             // files never emit misleading 200/206 headers followed by 0-byte EOF.
-            let mut file = File::open(path).map_err(|error| error.to_string())?;
+            let mut file = match File::open(source) {
+                Ok(file) => file,
+                // Publishing can rename the payload before Core records the final path.
+                Err(error)
+                    if error.kind() == std::io::ErrorKind::NotFound
+                        && completed.is_none()
+                        && root.is_dir() =>
+                {
+                    if peer_disconnected(stream) {
+                        return Ok(());
+                    }
+                    thread::sleep(std::time::Duration::from_millis(50));
+                    continue;
+                }
+                Err(error) => return Err(error.to_string()),
+            };
             if !headers_sent {
                 let content_range = if range.is_some() {
                     format!("Content-Range: bytes {start}-{end}/{total}\r\n")
@@ -699,15 +763,28 @@ fn serve_growing_file(
                 return Ok(());
             }
         } else {
+            if published.lock().map_err(|_| "media source lock")?.is_some() {
+                continue;
+            }
             if thumbnail_request(request) {
                 if !headers_sent {
                     return write_status(stream, 503, b"thumbnail range not downloaded", head);
                 }
                 return Err("thumbnail reached undownloaded bytes".into());
             }
-            crate::media::preview::request_byte_priority(root, cursor)?;
+            {
+                // Publication waits for an in-flight priority write before cache cleanup.
+                let completed = published.lock().map_err(|_| "media source lock")?;
+                if completed.is_some() {
+                    continue;
+                }
+                crate::media::preview::request_byte_priority(root, cursor)?;
+            }
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(45);
-            while downloaded_range_end(root, cursor, total).is_none() {
+            while !path.is_file() || downloaded_range_end(root, cursor, total).is_none() {
+                if published.lock().map_err(|_| "media source lock")?.is_some() {
+                    continue 'serve;
+                }
                 let control = std::fs::read_to_string(root.join("control")).unwrap_or_default();
                 if lifetime.strong_count() == 0
                     || revoked.load(Ordering::SeqCst)
@@ -715,6 +792,10 @@ fn serve_growing_file(
                     || control.trim() != "run"
                     || std::time::Instant::now() >= deadline
                 {
+                    // Completion publishes the new source before removing control/checkpoints.
+                    if published.lock().map_err(|_| "media source lock")?.is_some() {
+                        continue 'serve;
+                    }
                     if !headers_sent {
                         return write_status(
                             stream,
@@ -885,597 +966,4 @@ fn write_response(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn slow_readers_fill_connection_limit_then_time_out_and_release_slots() {
-        let root = std::env::temp_dir().join(format!(
-            "hls-slow-readers-{}-{}",
-            std::process::id(),
-            random_mount_token()
-        ));
-        std::fs::create_dir_all(&root).unwrap();
-        let file = root.join("large.bin");
-        File::create(&file)
-            .unwrap()
-            .set_len(32 * 1024 * 1024)
-            .unwrap();
-        let server = MediaServer::start_local().unwrap();
-        server.mount("large", file);
-        let address = ("127.0.0.1", server.bound_port());
-        let mut clients = Vec::new();
-        for _ in 0..MAX_MEDIA_CONNECTIONS {
-            let mut client = TcpStream::connect(address).unwrap();
-            client
-                .set_read_timeout(Some(std::time::Duration::from_secs(2)))
-                .unwrap();
-            client
-                .write_all(b"GET /media/large HTTP/1.1\r\n\r\n")
-                .unwrap();
-            let mut header = Vec::new();
-            while !header.ends_with(b"\r\n\r\n") {
-                let mut byte = [0u8];
-                assert_eq!(client.read(&mut byte).unwrap(), 1);
-                header.push(byte[0]);
-                assert!(header.len() < REQUEST_HEADER_LIMIT);
-            }
-            assert!(header.starts_with(b"HTTP/1.1 200"));
-            clients.push(client);
-        }
-        let request = b"GET /media/large HTTP/1.1\r\nRange: bytes=0-0\r\n\r\n";
-        let mut rejected = TcpStream::connect(address).unwrap();
-        rejected
-            .set_read_timeout(Some(std::time::Duration::from_secs(1)))
-            .unwrap();
-        let _ = rejected.write_all(request);
-        match rejected.read(&mut [0u8; 1]) {
-            Ok(0) => {}
-            Err(error)
-                if matches!(
-                    error.kind(),
-                    std::io::ErrorKind::ConnectionReset | std::io::ErrorKind::ConnectionAborted
-                ) => {}
-            other => panic!("over-limit connection was not rejected: {other:?}"),
-        }
-        // 保持所有慢读取连接打开；必须由服务端写超时归还槽位。
-        let deadline =
-            std::time::Instant::now() + WRITE_TIMEOUT + std::time::Duration::from_secs(4);
-        loop {
-            let mut probe = TcpStream::connect(address).unwrap();
-            probe
-                .set_read_timeout(Some(std::time::Duration::from_secs(1)))
-                .unwrap();
-            let _ = probe.write_all(request);
-            let mut response = Vec::new();
-            if probe.read_to_end(&mut response).is_ok() && response.starts_with(b"HTTP/1.1 206") {
-                break;
-            }
-            assert!(
-                std::time::Instant::now() < deadline,
-                "slow readers retained every connection slot"
-            );
-            thread::sleep(std::time::Duration::from_millis(25));
-        }
-        drop(server);
-        drop(clients);
-        std::fs::remove_dir_all(root).unwrap();
-    }
-
-    #[test]
-    fn trickled_headers_cannot_extend_the_absolute_deadline() {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
-        let (finished, result) = std::sync::mpsc::channel();
-        let worker = thread::spawn(move || {
-            let (mut stream, _) = listener.accept().unwrap();
-            finished.send(read_request_headers(&mut stream)).unwrap();
-        });
-        let started = std::time::Instant::now();
-        client.write_all(b"GET / HTTP/1.1\r\nX-Slow: ").unwrap();
-        loop {
-            match result.recv_timeout(std::time::Duration::from_millis(200)) {
-                Ok(value) => {
-                    assert!(value.unwrap_err().contains("timed out"));
-                    break;
-                }
-                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
-                    assert!(started.elapsed() < std::time::Duration::from_secs(4));
-                    let _ = client.write_all(b"x");
-                }
-                Err(error) => panic!("header worker disconnected: {error}"),
-            }
-        }
-        worker.join().unwrap();
-    }
-
-    #[test]
-    fn dropping_server_closes_pending_download_clients_and_listener() {
-        let root = std::env::temp_dir().join(format!(
-            "hls-server-drop-{}-{}",
-            std::process::id(),
-            random_mount_token()
-        ));
-        std::fs::create_dir_all(root.join("segments")).unwrap();
-        std::fs::write(root.join("control"), "run").unwrap();
-        let server = MediaServer::start_local().unwrap();
-        server.mount_downloading("pending", root.clone());
-        let address = ("127.0.0.1", server.bound_port());
-        let mut client = TcpStream::connect(address).unwrap();
-        client
-            .set_read_timeout(Some(std::time::Duration::from_secs(2)))
-            .unwrap();
-        client
-            .write_all(b"GET /media/pending/segments/000042.ts HTTP/1.1\r\n\r\n")
-            .unwrap();
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
-        while crate::media::preview::priority_file(&root).is_none() {
-            assert!(
-                std::time::Instant::now() < deadline,
-                "pending request never entered handler"
-            );
-            thread::yield_now();
-        }
-        drop(server);
-        let mut response = Vec::new();
-        client.read_to_end(&mut response).unwrap();
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
-        while TcpStream::connect(address).is_ok() {
-            assert!(
-                std::time::Instant::now() < deadline,
-                "media listener survived its owner"
-            );
-            thread::yield_now();
-        }
-        std::fs::remove_dir_all(root).unwrap();
-    }
-
-    #[test]
-    fn media_connections_are_bounded_and_release_slots_after_concurrent_use() {
-        let active = Arc::new(AtomicUsize::new(0));
-        let entered = Arc::new(std::sync::Barrier::new(MAX_MEDIA_CONNECTIONS + 1));
-        let release = Arc::new(std::sync::Barrier::new(MAX_MEDIA_CONNECTIONS + 1));
-        let workers: Vec<_> = (0..MAX_MEDIA_CONNECTIONS)
-            .map(|_| {
-                let active = Arc::clone(&active);
-                let entered = Arc::clone(&entered);
-                let release = Arc::clone(&release);
-                thread::spawn(move || {
-                    let _slot = MediaConnectionSlot::claim(&active).unwrap();
-                    entered.wait();
-                    release.wait();
-                })
-            })
-            .collect();
-        entered.wait();
-        let full = MediaConnectionSlot::claim(&active).is_none();
-        release.wait();
-        for worker in workers {
-            worker.join().unwrap();
-        }
-        assert!(full);
-        assert_eq!(active.load(Ordering::Relaxed), 0);
-        assert!(MediaConnectionSlot::claim(&active).is_some());
-    }
-
-    #[test]
-    fn thumbnails_do_not_download_missing_segments_or_sparse_ranges() {
-        let root = std::env::temp_dir().join(format!(
-            "hls-thumbnail-readonly-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        std::fs::create_dir_all(root.join("segments")).unwrap();
-        std::fs::write(root.join("control"), "run").unwrap();
-        let payload = root.join("payload.downloading");
-        std::fs::write(&payload, b"AB\0\0\0\0\0\0").unwrap();
-        std::fs::write(
-            root.join("native-engine.ranges.json"),
-            r#"{"total":8,"ranges":[[0,1]]}"#,
-        )
-        .unwrap();
-        let server = MediaServer::start_local().unwrap();
-        server.mount_downloading("segments", root.clone());
-        server.mount_growing("bytes", root.clone(), payload, 8);
-        for (path, range) in [("segments/segments/000042.jpeg", "0-7"), ("bytes", "4-7")] {
-            let mut client = TcpStream::connect(("127.0.0.1", server.bound_port())).unwrap();
-            client
-                .set_read_timeout(Some(std::time::Duration::from_secs(3)))
-                .unwrap();
-            write!(
-                client,
-                "GET /media/{path} HTTP/1.1\r\nX-HLS-Thumbnail: 1\r\nRange: bytes={range}\r\n\r\n"
-            )
-            .unwrap();
-            let mut response = Vec::new();
-            client.read_to_end(&mut response).unwrap();
-            assert!(response.starts_with(b"HTTP/1.1 503"));
-        }
-        assert!(!root.join("playback-priority").exists());
-        assert!(!root.join("playback-byte-priority").exists());
-        server.unmount("segments");
-        server.unmount("bytes");
-        std::fs::remove_dir_all(root).unwrap();
-    }
-
-    #[test]
-    fn downloading_segment_waits_for_verified_completion_and_requests_priority() {
-        let root = std::env::temp_dir().join(format!(
-            "hls-pending-fragment-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        std::fs::create_dir_all(root.join("segments")).unwrap();
-        std::fs::write(root.join("control"), "run").unwrap();
-        let file = root.join("segments/000042.jpeg");
-        std::fs::write(&file, b"partial").unwrap();
-        let server = MediaServer::start_local().unwrap();
-        server.mount_downloading("pending", root.clone());
-        let mut client = TcpStream::connect(("127.0.0.1", server.bound_port())).unwrap();
-        client
-            .write_all(
-                b"GET /media/pending/segments/000042.jpeg HTTP/1.1\r\nRange: bytes=0-7\r\n\r\n",
-            )
-            .unwrap();
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        while crate::media::preview::priority_file(&root).as_ref() != Some(&file) {
-            assert!(
-                std::time::Instant::now() < deadline,
-                "player did not request the missing fragment"
-            );
-            thread::yield_now();
-        }
-        client.set_nonblocking(true).unwrap();
-        assert_eq!(
-            client.peek(&mut [0u8; 1]).unwrap_err().kind(),
-            std::io::ErrorKind::WouldBlock
-        );
-        client.set_nonblocking(false).unwrap();
-        client
-            .set_read_timeout(Some(std::time::Duration::from_secs(5)))
-            .unwrap();
-        std::fs::write(&file, b"complete fragment").unwrap();
-        crate::media::preview::mark_ready(&root, &file).unwrap();
-        let mut response = Vec::new();
-        client.read_to_end(&mut response).unwrap();
-        assert!(String::from_utf8_lossy(&response).starts_with("HTTP/1.1 206"));
-        assert!(response.ends_with(b"complete"));
-        server.unmount("pending");
-        std::fs::remove_dir_all(root).unwrap();
-    }
-
-    #[test]
-    fn sparse_file_playback_never_returns_undownloaded_holes() {
-        let root = std::env::temp_dir().join(format!(
-            "hls-sparse-playback-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        std::fs::create_dir_all(&root).unwrap();
-        let path = root.join("payload.downloading");
-        std::fs::write(&path, b"AB\0\0\0\0\0\0").unwrap();
-        std::fs::write(root.join("control"), "run").unwrap();
-        std::fs::write(
-            root.join("native-engine.ranges.json"),
-            r#"{"total":8,"ranges":[[0,1]]}"#,
-        )
-        .unwrap();
-        let server = MediaServer::start_local().unwrap();
-        server.mount_growing("growing", root.clone(), path.clone(), 8);
-        let mut client = TcpStream::connect(("127.0.0.1", server.bound_port())).unwrap();
-        client
-            .write_all(b"GET /media/growing HTTP/1.1\r\nRange: bytes=4-7\r\n\r\n")
-            .unwrap();
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        while std::fs::read_to_string(root.join("playback-byte-priority"))
-            .ok()
-            .as_deref()
-            != Some("4")
-        {
-            assert!(
-                std::time::Instant::now() < deadline,
-                "player did not request the missing byte range"
-            );
-            thread::yield_now();
-        }
-        client.set_nonblocking(true).unwrap();
-        assert_eq!(
-            client.peek(&mut [0u8; 1]).unwrap_err().kind(),
-            std::io::ErrorKind::WouldBlock
-        );
-        client.set_nonblocking(false).unwrap();
-        client
-            .set_read_timeout(Some(std::time::Duration::from_secs(5)))
-            .unwrap();
-        let mut file = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
-        file.seek(SeekFrom::Start(4)).unwrap();
-        file.write_all(b"WXYZ").unwrap();
-        file.sync_all().unwrap();
-        drop(file);
-        std::fs::write(
-            root.join("native-engine.ranges.json"),
-            r#"{"total":8,"ranges":[[0,1],[4,7]]}"#,
-        )
-        .unwrap();
-        let mut response = Vec::new();
-        client.read_to_end(&mut response).unwrap();
-        assert!(String::from_utf8_lossy(&response).contains("Content-Range: bytes 4-7/8"));
-        assert!(response.ends_with(b"WXYZ"));
-        server.unmount("growing");
-        std::fs::remove_dir_all(root).unwrap();
-    }
-    use std::io::{Read, Write};
-
-    #[test]
-    fn serves_range_from_local_file() {
-        let server = MediaServer::start().unwrap();
-        let dir = std::env::temp_dir().join(format!("hls-play-{}", std::process::id()));
-        fs_create(&dir);
-        let file = dir.join("a.bin");
-        std::fs::write(&file, b"0123456789").unwrap();
-        server.mount("task-1", file);
-        let mut stream = TcpStream::connect(("127.0.0.1", server.bound_port())).unwrap();
-        stream
-            .write_all(b"GET /media/task-1?cache=1 HTTP/1.1\r\nrange: bytes=2-5\r\n\r\n")
-            .unwrap();
-        let mut buf = Vec::new();
-        stream.read_to_end(&mut buf).unwrap();
-        let text = String::from_utf8_lossy(&buf);
-        assert!(text.contains("206"));
-        assert!(text.contains("2345"));
-        assert!(server
-            .cast_url_for("task-1", "192.168.2.6")
-            .ends_with("/media/task-1/file.bin"));
-        let mut cast_stream = TcpStream::connect(("127.0.0.1", server.bound_port())).unwrap();
-        cast_stream
-            .write_all(b"GET /media/task-1/file.bin HTTP/1.1\r\n\r\n")
-            .unwrap();
-        let mut cast_body = Vec::new();
-        cast_stream.read_to_end(&mut cast_body).unwrap();
-        assert!(String::from_utf8_lossy(&cast_body).contains("0123456789"));
-        let _ = std::fs::remove_dir_all(dir);
-    }
-
-    #[test]
-    fn fragmented_mixed_case_range_is_served() {
-        let server = MediaServer::start().unwrap();
-        let dir = std::env::temp_dir().join(format!("hls-play-split-range-{}", std::process::id()));
-        fs_create(&dir);
-        let file = dir.join("a.bin");
-        std::fs::write(&file, b"0123456789").unwrap();
-        server.mount("task-split", file);
-        let mut stream = TcpStream::connect(("127.0.0.1", server.bound_port())).unwrap();
-        std::thread::sleep(std::time::Duration::from_millis(50));
-        stream
-            .write_all(b"GET /media/task-split HTTP/1.1\r\nHost: localhost\r\n")
-            .unwrap();
-        stream.flush().unwrap();
-        std::thread::sleep(std::time::Duration::from_millis(50));
-        stream.write_all(b"Range: Bytes=2-5\r\n\r\n").unwrap();
-        let mut buf = Vec::new();
-        stream.read_to_end(&mut buf).unwrap();
-        let text = String::from_utf8_lossy(&buf);
-        assert!(text.contains("206"));
-        assert!(text.contains("2345"));
-        let _ = std::fs::remove_dir_all(dir);
-    }
-
-    #[test]
-    fn unmount_revokes_media_url() {
-        let server = MediaServer::start().unwrap();
-        let dir = std::env::temp_dir().join(format!("hls-play-unmount-{}", std::process::id()));
-        fs_create(&dir);
-        let file = dir.join("a.bin");
-        std::fs::write(&file, b"0123456789").unwrap();
-        server.mount("temporary", file);
-        assert!(server.unmount("temporary"));
-        assert!(!server.unmount("temporary"));
-        let mut stream = TcpStream::connect(("127.0.0.1", server.bound_port())).unwrap();
-        stream
-            .write_all(b"GET /media/temporary HTTP/1.1\r\nRange: bytes=0-1\r\n\r\n")
-            .unwrap();
-        let mut buf = Vec::new();
-        stream.read_to_end(&mut buf).unwrap();
-        assert!(String::from_utf8_lossy(&buf).starts_with("HTTP/1.1 404"));
-        let _ = std::fs::remove_dir_all(dir);
-    }
-
-    #[test]
-    fn path_components_reject_windows_aliases() {
-        for relative in [
-            "segments/.. /file",
-            "audio/NUL.ts",
-            "segments/COM1",
-            "audio/track.",
-        ] {
-            assert!(safe_join(Path::new("root"), relative).is_none());
-        }
-    }
-
-    #[test]
-    fn ranges_require_unsigned_decimal_bounds() {
-        assert_eq!(parse_range("+1-3", 10), None);
-        assert_eq!(parse_range("1-3/10", 10), None);
-        assert_eq!(parse_range("1-18446744073709551616", 10), None);
-        assert_eq!(parse_range("-2", 10), Some((8, 9)));
-    }
-
-    #[test]
-    fn unsatisfiable_range_is_416() {
-        let server = MediaServer::start().unwrap();
-        let dir = std::env::temp_dir().join(format!("hls-play-416-{}", std::process::id()));
-        fs_create(&dir);
-        let file = dir.join("a.bin");
-        std::fs::write(&file, b"0123456789").unwrap();
-        server.mount("task-1", file);
-        let mut stream = TcpStream::connect(("127.0.0.1", server.bound_port())).unwrap();
-        stream
-            .write_all(b"GET /media/task-1 HTTP/1.1\r\nRange: bytes=99-200\r\n\r\n")
-            .unwrap();
-        let mut buf = Vec::new();
-        stream.read_to_end(&mut buf).unwrap();
-        assert!(String::from_utf8_lossy(&buf).contains("416"));
-        let _ = std::fs::remove_dir_all(dir);
-    }
-
-    #[test]
-    fn serves_playlist_siblings_and_rejects_traversal() {
-        let server = MediaServer::start().unwrap();
-        let dir = std::env::temp_dir().join(format!("hls-play-dir-{}", std::process::id()));
-        fs_create(&dir);
-        std::fs::write(dir.join("local.m3u8"), b"#EXTM3U\nseg-0000.m4s\n").unwrap();
-        std::fs::write(dir.join("seg-0000.m4s"), b"frag").unwrap();
-        server.mount_dir("dash-1", dir.clone());
-        let mut playlist = TcpStream::connect(("127.0.0.1", server.bound_port())).unwrap();
-        playlist
-            .write_all(b"GET /media/dash-1/local.m3u8 HTTP/1.1\r\n\r\n")
-            .unwrap();
-        let mut buf = Vec::new();
-        playlist.read_to_end(&mut buf).unwrap();
-        assert!(String::from_utf8_lossy(&buf).contains("#EXTM3U"));
-        let mut head = TcpStream::connect(("127.0.0.1", server.bound_port())).unwrap();
-        head.write_all(b"HEAD /media/dash-1/seg-0000.m4s HTTP/1.1\r\nRange: bytes=1-2\r\n\r\n")
-            .unwrap();
-        buf.clear();
-        head.read_to_end(&mut buf).unwrap();
-        assert!(buf.starts_with(b"HTTP/1.1 206"));
-        assert!(String::from_utf8_lossy(&buf).contains("Content-Length: 2\r\n"));
-        assert!(buf.ends_with(b"\r\n\r\n"));
-        let mut segment = TcpStream::connect(("127.0.0.1", server.bound_port())).unwrap();
-        segment
-            .write_all(b"GET /media/dash-1/seg-0000.m4s?cache=1 HTTP/1.1\r\n\r\n")
-            .unwrap();
-        buf.clear();
-        segment.read_to_end(&mut buf).unwrap();
-        assert!(String::from_utf8_lossy(&buf).contains("frag"));
-        let mut traversal = TcpStream::connect(("127.0.0.1", server.bound_port())).unwrap();
-        traversal
-            .write_all(b"GET /media/dash-1/../secret HTTP/1.1\r\n\r\n")
-            .unwrap();
-        buf.clear();
-        traversal.read_to_end(&mut buf).unwrap();
-        assert!(String::from_utf8_lossy(&buf).contains("404"));
-        let mut tvbox = TcpStream::connect(("127.0.0.1", server.bound_port())).unwrap();
-        tvbox
-            .write_all(b"GET /tvbox/dash-1?cache=1 HTTP/1.1\r\nHost: evil.example\r\n\r\n")
-            .unwrap();
-        buf.clear();
-        tvbox.read_to_end(&mut buf).unwrap();
-        let tvbox_body = String::from_utf8_lossy(&buf);
-        assert!(tvbox_body.contains("\"url\""));
-        assert!(!tvbox_body.contains("evil.example"));
-        assert!(tvbox_body.contains("127.0.0.1"));
-        let _ = std::fs::remove_dir_all(dir);
-    }
-
-    #[test]
-    fn mount_tokens_are_not_sequential_task_ids() {
-        let first = random_mount_token();
-        let second = random_mount_token();
-        assert_ne!(first, second);
-        assert!(first.starts_with('m'));
-        assert!(!first.starts_with("task-"));
-        assert_eq!(first.len(), 33);
-    }
-
-    #[test]
-    fn downloading_mount_allows_audio_preview_and_multi_period_init_and_unblocks_on_unmount() {
-        let server = MediaServer::start_local().unwrap();
-        let dir = std::env::temp_dir().join(format!("hls-play-downloading-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        fs_create(&dir.join("audio"));
-        std::fs::write(dir.join("control"), "run").unwrap();
-        std::fs::write(
-            dir.join("audio/preview-audio.m3u8"),
-            "#EXTM3U\n#EXT-X-ENDLIST\n",
-        )
-        .unwrap();
-        let init_seg = dir.join("seg-0002-init.mp4");
-        std::fs::write(&init_seg, b"ftypmoov").unwrap();
-        crate::media::preview::mark_ready(&dir, &init_seg).unwrap();
-        server.mount_downloading("dl-1", dir.clone());
-
-        let mut audio_pl = TcpStream::connect(("127.0.0.1", server.bound_port())).unwrap();
-        audio_pl
-            .write_all(b"GET /media/dl-1/audio/preview-audio.m3u8 HTTP/1.1\r\n\r\n")
-            .unwrap();
-        let mut buf = Vec::new();
-        audio_pl.read_to_end(&mut buf).unwrap();
-        assert!(String::from_utf8_lossy(&buf).starts_with("HTTP/1.1 200"));
-
-        let mut init_req = TcpStream::connect(("127.0.0.1", server.bound_port())).unwrap();
-        init_req
-            .write_all(b"GET /media/dl-1/seg-0002-init.mp4 HTTP/1.1\r\n\r\n")
-            .unwrap();
-        buf.clear();
-        init_req.read_to_end(&mut buf).unwrap();
-        assert!(String::from_utf8_lossy(&buf).starts_with("HTTP/1.1 200"));
-        assert!(buf.ends_with(b"ftypmoov"));
-
-        // Request an unready segment and verify unmount interrupts the 45s wait immediately.
-        let port = server.bound_port();
-        let started = std::time::Instant::now();
-        let client = thread::spawn(move || {
-            let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
-            stream
-                .set_read_timeout(Some(std::time::Duration::from_secs(3)))
-                .unwrap();
-            stream
-                .write_all(b"GET /media/dl-1/segments/000099.ts HTTP/1.1\r\n\r\n")
-                .unwrap();
-            let mut out = Vec::new();
-            let _ = stream.read_to_end(&mut out);
-            String::from_utf8_lossy(&out).into_owned()
-        });
-        thread::sleep(std::time::Duration::from_millis(120));
-        assert!(server.unmount("dl-1"));
-        let response = client.join().unwrap();
-        assert!(
-            started.elapsed() < std::time::Duration::from_secs(2),
-            "unmount must abort downloading wait promptly: {:?}",
-            started.elapsed()
-        );
-        assert!(response.starts_with("HTTP/1.1 503"), "{response}");
-
-        // Growing mount must also abort wait promptly on unmount without holding the file handle.
-        let growing_file = dir.join("growing.bin");
-        std::fs::write(&growing_file, b"").unwrap();
-        server.mount_growing("grow-1", dir.clone(), growing_file.clone(), 4096);
-        let started = std::time::Instant::now();
-        let client = thread::spawn(move || {
-            let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
-            stream
-                .set_read_timeout(Some(std::time::Duration::from_secs(3)))
-                .unwrap();
-            stream
-                .write_all(b"GET /media/grow-1 HTTP/1.1\r\nRange: bytes=0-63\r\n\r\n")
-                .unwrap();
-            let mut out = Vec::new();
-            let _ = stream.read_to_end(&mut out);
-            String::from_utf8_lossy(&out).into_owned()
-        });
-        thread::sleep(std::time::Duration::from_millis(120));
-        assert!(server.unmount("grow-1"));
-        let response = client.join().unwrap();
-        assert!(
-            started.elapsed() < std::time::Duration::from_secs(2),
-            "unmount must abort growing wait promptly: {:?}",
-            started.elapsed()
-        );
-        assert!(response.starts_with("HTTP/1.1 503"), "{response}");
-        let _ = std::fs::remove_dir_all(dir);
-    }
-
-    fn fs_create(path: &Path) {
-        std::fs::create_dir_all(path).unwrap();
-    }
-}
+mod tests;

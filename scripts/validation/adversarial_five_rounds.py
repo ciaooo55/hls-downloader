@@ -143,7 +143,7 @@ def run(args):
         result['fixture_error'] = fixture.stderr.decode(errors='replace')
     else:
         case('player-fault-resource', 'smoke_v7_resource_boundaries.py', [
-            '--baseline', engine, '--candidate', engine, '--media', media], 300)
+            '--engine', engine, '--media', media], 300)
     # LAN sharing intentionally opens an external listener and may prompt Windows.
     # Run it after UI acceptance; each round uses a fresh Sandbox.
     case('protocols', 'smoke_v7_protocol_features.py', ['--engine', engine, '--no-firewall-rule'], 600)

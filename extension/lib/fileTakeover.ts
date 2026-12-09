@@ -1,9 +1,6 @@
 import { isAuthenticationNavigation } from './clickIntent'
 import { isConcreteDownloadMime, looksLikeDownloadFile, type ResourceKind } from './resources'
 
-/** Historical reference constant; `minimumBytes` defaults to `0` so Core accelerates or streams HTTP(S) GET directly. */
-export const ACCELERATED_TAKEOVER_MIN_BYTES = 1 * 1024 * 1024
-
 export interface AcceleratedTakeoverInput {
   kind?: ResourceKind | null
   url?: string
@@ -143,7 +140,7 @@ export function canAccelerateBrowserDownload(input: AcceleratedTakeoverInput): b
 }
 
 export function isOrdinaryFileKind(kind?: ResourceKind | null): boolean {
-  return kind === 'file' || kind === 'magnet'
+  return kind === 'file'
 }
 
 /**

@@ -295,6 +295,35 @@ fn strings(tokens: &[String]) -> Vec<String> {
 
 fn emitted(source: &str) -> BTreeSet<String> {
     let tokens = tokens(source);
+    let mut loops: Vec<(&str, Option<(usize, usize)>, usize)> = Vec::new();
+    for index in 0..tokens.len().saturating_sub(3) {
+        if tokens[index] == "for" {
+            let var = tokens[index + 1].as_str();
+            if tokens.get(index + 3).is_some_and(|s| s == "[") {
+                let start = index + 4;
+                if let Some(rel_end) = tokens[start..].iter().position(|s| s == "]") {
+                    loops.push((var, Some((start, start + rel_end)), start + rel_end));
+                }
+            } else {
+                loops.push((var, None, index));
+            }
+        }
+    }
+    let find_loop = |var: &str, pos: usize| -> Option<(usize, usize)> {
+        loops
+            .iter()
+            .rev()
+            .find(|&&(name, _, end)| name == var && end < pos)
+            .and_then(|&(_, range, _)| range)
+    };
+    let field_strings = |slice: &[String], field: &str| -> Vec<String> {
+        slice
+            .windows(3)
+            .filter(|w| w[0] == field && w[1] == ":")
+            .filter_map(|w| syn::parse_str::<syn::LitStr>(&w[2]).ok().map(|s| s.value()))
+            .filter(|v| !v.is_empty())
+            .collect()
+    };
     let mut result = BTreeSet::new();
     for index in 0..tokens.len().saturating_sub(1) {
         if matches!(tokens[index].as_str(), "action" | "command") && tokens[index + 1] == "(" {
@@ -310,24 +339,33 @@ fn emitted(source: &str) -> BTreeSet<String> {
                 end += 1;
             }
             let arguments = &tokens[start..end - 1];
+            if arguments.len() == 1 {
+                if let Some((lstart, lend)) = find_loop(&arguments[0], index) {
+                    result.extend(strings(&tokens[lstart..lend]));
+                    continue;
+                }
+            } else if arguments.len() == 3 && arguments[1] == "." {
+                if let Some((lstart, lend)) = find_loop(&arguments[0], index) {
+                    result.extend(field_strings(&tokens[lstart..lend], &arguments[2]));
+                    continue;
+                }
+            } else if arguments.len() == 5 && arguments[1] == "+" && arguments[3] == "." {
+                if let (Ok(prefix), Some((lstart, lend))) = (
+                    syn::parse_str::<syn::LitStr>(&arguments[0]),
+                    find_loop(&arguments[2], index),
+                ) {
+                    for value in field_strings(&tokens[lstart..lend], &arguments[4]) {
+                        result.insert(format!("{}{value}", prefix.value()));
+                    }
+                    continue;
+                }
+            }
             let values = if arguments.get(1).is_some_and(|s| s == "+") {
                 strings(&arguments[..1])
             } else {
                 strings(arguments)
             };
             result.extend(values.into_iter().filter(|value| !value.is_empty()));
-        }
-        if tokens[index] == "for" && tokens.get(index + 3).is_some_and(|s| s == "[") {
-            let start = index + 4;
-            let end = start + tokens[start..].iter().position(|s| s == "]").unwrap();
-            let variable = &tokens[index + 1];
-            let body = &tokens[end..];
-            if body
-                .windows(3)
-                .any(|w| w[0] == "action" && w[1] == "(" && &w[2] == variable)
-            {
-                result.extend(strings(&tokens[start..end]));
-            }
         }
     }
     result
@@ -346,10 +384,32 @@ fn check(label: &str, slint: &str, actions: &Actions) {
     );
 }
 
+fn combined_sources(sources: &[&str]) -> String {
+    sources
+        .iter()
+        .flat_map(|source| source.lines())
+        .filter(|line| !line.trim_start().starts_with("//!"))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 #[test]
 fn slint_actions_reach_rust_dispatchers() {
-    let workbench = include_str!("workbench.rs");
-    let main = include_str!("hot_main.rs");
+    let workbench_source = combined_sources(&[
+        include_str!("workbench.rs"),
+        include_str!("workbench/actions.rs"),
+        include_str!("workbench/editor.rs"),
+        include_str!("workbench/dialogs.rs"),
+        include_str!("workbench/details.rs"),
+        include_str!("workbench/rendering.rs"),
+    ]);
+    let workbench = workbench_source.as_str();
+    let main_source = combined_sources(&[
+        include_str!("hot_main.rs"),
+        include_str!("presenter/confirmation_commands.rs"),
+        include_str!("presenter/completion.rs"),
+    ]);
+    let main = main_source.as_str();
     let hot = include_str!("../ui/hot.slint");
     let settings = method_callback_dispatcher(workbench, "open_settings", "on_action");
     assert!(!settings.handles("credentials"));
@@ -363,13 +423,18 @@ fn slint_actions_reach_rust_dispatchers() {
     queues.extend(dispatcher(workbench, &["open_queues"]));
     let mut media = dispatcher(include_str!("media_controller.rs"), &["action"]);
     media.extend(dispatcher(
-        include_str!("../../native_shell/src/download_worker.rs"),
+        include_str!("../../native_shell/src/download_worker/player_session.rs"),
         &["player_control"],
     ));
     for (label, source, actions) in [
         (
             "workbench",
             include_str!("../ui/workbench.slint"),
+            dispatcher(workbench, &["action"]),
+        ),
+        (
+            "task row",
+            include_str!("../ui/task_row.slint"),
             dispatcher(workbench, &["action"]),
         ),
         ("settings", include_str!("../ui/settings.slint"), settings),
@@ -421,16 +486,14 @@ fn slint_actions_reach_rust_dispatchers() {
         );
     }
     let actions = dispatcher(workbench, &["action"]);
-    for (name, index) in [("render_toolbar", 0), ("render_menu", 1)] {
-        for action in model_actions(workbench, name, Some(index)) {
-            assert!(
-                actions.handles(&action),
-                "{name}: unhandled model action {action}"
-            );
-        }
+    for action in model_actions(workbench, "render_menu", Some(1)) {
+        assert!(
+            actions.handles(&action),
+            "render_menu: unhandled model action {action}"
+        );
     }
     let controls = model_actions(
-        include_str!("../../native_shell/src/cast.rs"),
+        include_str!("../../native_shell/src/cast/session.rs"),
         "supported_actions",
         None,
     );
@@ -448,6 +511,7 @@ fn slint_actions_reach_rust_dispatchers() {
 fn every_slint_action_surface_is_audited() {
     let audited = [
         "workbench",
+        "task_row",
         "settings",
         "site_rules",
         "task_editor",
@@ -490,6 +554,10 @@ fn scanner_rejects_unknown_actions_and_ignores_comments_and_forwarders() {
     assert_eq!(
         emitted("root.action(ok ? \"save\" : \"close\"); root.action(\"task:\" + item);"),
         BTreeSet::from(["save".into(), "close".into(), "task:".into()])
+    );
+    assert_eq!(
+        emitted("for item in [{ id: \"save\", label: \"保存\", icon: \"check\" }]: Button { clicked => { root.action(item.id); } }"),
+        BTreeSet::from(["save".into()])
     );
 }
 
@@ -852,7 +920,7 @@ fn task_editor_advanced_panel_can_collapse_even_with_values() {
     };
     // Focus the audio field immediately before the disclosure, without activating
     // unrelated buttons or inserting spaces while searching for a tab stop.
-    let position = slint::LogicalPosition::new(250., 237.);
+    let position = slint::LogicalPosition::new(250., 210.);
     for event in [
         WindowEvent::PointerPressed {
             position,
@@ -1010,10 +1078,9 @@ mod form_interaction {
         use std::{cell::RefCell, rc::Rc};
         crate::offscreen::OffscreenPlatform::init_test();
         for (group, expected) in [
-            ("网络", "default_cookie"),
-            ("字幕翻译", "subtitle"),
-            ("安全", "update"),
+            ("高级", "default_cookie"),
             ("浏览器", "extension"),
+            ("媒体", "subtitle"),
         ] {
             let window = crate::SettingsWindow::new().unwrap();
             window.global::<crate::Tokens>().set_reduce_motion(true);
@@ -1114,58 +1181,6 @@ mod form_interaction {
     }
 
     #[test]
-    fn subtitle_read_and_save_freeze_preferences_until_ready() {
-        crate::offscreen::OffscreenPlatform::init_test();
-        let window = crate::ServiceSettingsWindow::new().unwrap();
-        window.global::<crate::Tokens>().set_reduce_motion(true);
-        window.set_mode("subtitle".into());
-        window.set_loaded(true);
-        window.show().unwrap();
-        prepare(window.window(), 650., 1100.);
-        for _ in 0..24 {
-            press(window.window(), Key::Tab.into());
-            press(window.window(), " ".into());
-            if !window.get_show_source() {
-                break;
-            }
-        }
-        assert!(
-            !window.get_show_source(),
-            "Tab must reach subtitle preference checkbox"
-        );
-        window.set_busy(true);
-        press(window.window(), " ".into());
-        assert!(!window.get_show_source());
-        window.set_busy(false);
-        window.set_loaded(false);
-        press(window.window(), " ".into());
-        assert!(!window.get_show_source());
-        window.set_loaded(true);
-        press(window.window(), " ".into());
-        assert!(window.get_show_source());
-        for _ in 0..24 {
-            press(window.window(), Key::Tab.into());
-            press(window.window(), Key::DownArrow.into());
-            if window.get_target() != "zh" {
-                break;
-            }
-        }
-        let target = window.get_target();
-        assert_ne!(target, "zh", "Tab must reach target-language dropdown");
-        window.set_busy(true);
-        press(window.window(), Key::DownArrow.into());
-        assert_eq!(window.get_target(), target);
-        window.set_busy(false);
-        window.set_loaded(false);
-        press(window.window(), Key::DownArrow.into());
-        assert_eq!(window.get_target(), target);
-        window.set_loaded(true);
-        press(window.window(), Key::DownArrow.into());
-        assert_ne!(window.get_target(), target);
-        window.hide().unwrap();
-    }
-
-    #[test]
     fn credential_save_freezes_host_and_recovers_after_response() {
         crate::offscreen::OffscreenPlatform::init_test();
         let window = crate::ServiceSettingsWindow::new().unwrap();
@@ -1221,30 +1236,6 @@ mod form_interaction {
             window.hide().unwrap();
         }
     }
-
-    #[test]
-    fn crawl_creation_freezes_focused_options() {
-        crate::offscreen::OffscreenPlatform::init_test();
-        let window = crate::ResourceToolsWindow::new().unwrap();
-        window.set_mode("crawl".into());
-        window.show().unwrap();
-        prepare(window.window(), 880., 1000.);
-        for _ in 0..24 {
-            press(window.window(), Key::Tab.into());
-            press(window.window(), " ".into());
-            if !window.get_same_origin() {
-                break;
-            }
-        }
-        assert!(!window.get_same_origin(), "Tab must reach crawl options");
-        window.set_busy(true);
-        press(window.window(), " ".into());
-        assert!(!window.get_same_origin());
-        window.set_busy(false);
-        press(window.window(), " ".into());
-        assert!(window.get_same_origin());
-        window.hide().unwrap();
-    }
 }
 
 mod control_interaction {
@@ -1255,8 +1246,7 @@ mod control_interaction {
     use std::{cell::RefCell, rc::Rc};
 
     slint::slint! {
-        import { HotCloseButton, ChoiceButton, HotCheckBox, HotComboBox } from "../ui/theme.slint";
-        import { WorkbenchButton } from "../ui/workbench_components.slint";
+        import { AppButton, ChoiceButton, HotCheckBox, HotComboBox } from "../ui/theme.slint";
         export component ControlsWindow inherits Window {
             width: 300px; height: 280px;
             in property <bool> controls-enabled: true;
@@ -1273,10 +1263,10 @@ mod control_interaction {
                     if event.text == " " || event.text == Key.Return { root.fired("parent"); return accept; }
                     return reject;
                 }
-                HotCloseButton { x: 20px; y: 20px; enabled: root.controls-enabled; clicked => { root.fired("close"); } }
+                AppButton { x: 20px; y: 20px; icon: "close"; icon-only: true; subtle: true; label: "关闭"; enabled: root.controls-enabled; clicked => { root.fired("close"); } }
                 ChoiceButton { x: 20px; y: 70px; width: 200px; label: "选择设备"; enabled: root.controls-enabled; clicked => { root.fired("choice"); } }
                 checkbox := HotCheckBox { x: 20px; y: 120px; text: "选择任务"; enabled: root.controls-enabled; toggled => { root.fired("check"); } }
-                WorkbenchButton { x: 20px; y: 170px; width: 200px; icon: "pause"; label: "暂停"; enabled: root.controls-enabled; clicked => { root.fired("workbench"); } }
+                AppButton { x: 20px; y: 170px; width: 200px; subtle: true; icon: "pause"; label: "暂停"; enabled: root.controls-enabled; clicked => { root.fired("workbench"); } }
                 combo := HotComboBox {
                     x: 20px; y: 220px; width: 200px; height: 34px;
                     model: ["默认队列", "视频队列", "归档队列"];

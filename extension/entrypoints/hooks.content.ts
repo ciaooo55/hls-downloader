@@ -3,6 +3,7 @@ import { detectManifestKind, isMediaResponseStatus, manifestMimeType, shouldInsp
 import { hlsWorkerChunkKey, hlsWorkerOutputBuffers } from '../lib/hlsWorkerOwnership'
 import { inspectHlsResource } from '../lib/hlsInspection'
 import { inspectDashResource } from '../lib/dashInspection'
+import { startMainBridge } from '../lib/pageBridge'
 import type { MediaResource } from '../lib/resources'
 import { SITE_RESPONSE_LIMIT, bilibiliPlayinfoCandidates, sameSiteVideoIdentity, shouldInspectSiteResponse, siteManifestCandidates } from '../lib/siteManifest'
 import { responseIdentity } from '../lib/requestChain'
@@ -15,6 +16,7 @@ export default defineContentScript({
   world: 'MAIN',
   runAt: 'document_start',
   main() {
+    const bridge = startMainBridge()
     // Exact byte-for-byte ownership is used only for Blob/File download replay.
     // Partial/transformed MSE buffers live in mseBufferSources below so media
     // correlation can stay permissive without making unsafe download claims.
@@ -94,7 +96,7 @@ export default defineContentScript({
       }
       pendingResources.push(detail)
       if (pendingResources.length > 200) pendingResources.shift()
-      window.dispatchEvent(new CustomEvent('__hls_downloader_resource__', { detail: JSON.stringify(detail) }))
+      bridge.dispatch(window, bridge.events.resource, { detail: JSON.stringify(detail) })
     }
     const reportMse = (blobUrl: string, mediaUrl: string, purpose: MediaOwnershipPurpose = 'mse') => {
       if (!blobUrl.startsWith('blob:') || !/^https?:/i.test(mediaUrl)) return
@@ -114,9 +116,7 @@ export default defineContentScript({
       const detail = { blobUrl, mediaUrl, purpose, sourcePageUrl: sourcePageUrl() }
       pendingMse.push(detail)
       if (pendingMse.length > 48) pendingMse.shift()
-      window.dispatchEvent(new CustomEvent('__hls_downloader_mse__', {
-        detail: JSON.stringify(detail),
-      }))
+      bridge.dispatch(window, bridge.events.mse, { detail: JSON.stringify(detail) })
     }
     const reportSiteManifests = (url: string, body: unknown, pageUrl: string) => {
       if (!matchesActivePage(pageUrl, true)) return
@@ -310,25 +310,25 @@ export default defineContentScript({
     } catch {
       // Frozen URL.createObjectURL only disables blob: download correlation.
     }
-    window.addEventListener('__hls_downloader_replay__', () => {
+    window.addEventListener(bridge.events.replay, () => {
       const activePage = sourcePageUrl()
       scanPageSiteMetadata()
       pendingResources.filter(event => event.sourcePageUrl === activePage || sameSiteVideoIdentity(event.sourcePageUrl, activePage))
         .forEach(event => {
           const normalized = event.sourcePageUrl === activePage ? event : { ...event, sourcePageUrl: activePage }
-          window.dispatchEvent(new CustomEvent('__hls_downloader_resource__', { detail: JSON.stringify(normalized) }))
+          bridge.dispatch(window, bridge.events.resource, { detail: JSON.stringify(normalized) })
         })
       pendingMse.filter(event => event.sourcePageUrl === activePage || sameSiteVideoIdentity(event.sourcePageUrl, activePage))
         .forEach(event => {
           const normalized = event.sourcePageUrl === activePage ? event : { ...event, sourcePageUrl: activePage }
-          window.dispatchEvent(new CustomEvent('__hls_downloader_mse__', { detail: JSON.stringify(normalized) }))
+          bridge.dispatch(window, bridge.events.mse, { detail: JSON.stringify(normalized) })
         })
     })
     if (typeof document !== 'undefined') {
       document.addEventListener('DOMContentLoaded', scanPageSiteMetadata)
       scanPageSiteMetadata()
     }
-    for (const event of ['__hls_downloader_navigation__', 'popstate', 'hashchange']) {
+    for (const event of [bridge.events.navigation, 'popstate', 'hashchange']) {
       window.addEventListener(event, () => {
         const nextPage = sourcePageUrl()
         const preserved = migrateSameVideoBuffers(lastObservedPageUrl, nextPage)
@@ -345,7 +345,7 @@ export default defineContentScript({
         const nextPage = sourcePageUrl()
         migrateSameVideoBuffers(previousPage, nextPage)
         lastObservedPageUrl = nextPage
-        window.dispatchEvent(new Event('__hls_downloader_navigation__'))
+        bridge.dispatch(window, bridge.events.navigation)
       })
       for (const method of ['pushState', 'replaceState'] as const) {
         const original = history[method]
@@ -371,10 +371,7 @@ export default defineContentScript({
         // completed its initial DOM scan. Signal on the host itself so the
         // other world can recover it through composedPath without passing DOM
         // objects in CustomEvent.detail.
-        this.dispatchEvent(new CustomEvent('__hls_downloader_shadow__', {
-          bubbles: true,
-          composed: true,
-        }))
+        bridge.dispatch(this, bridge.events.shadow, { bubbles: true, composed: true })
         return root
       }
     } catch {

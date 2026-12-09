@@ -1,13 +1,13 @@
 import { LineEdit, TextEdit, SpinBox } from "std-widgets.slint";
-import { Tokens, HotButton, FieldLabel, HotCheckBox, HotScrollView, HotComboBox, Panel, WorkbenchIcon, FocusRing } from "theme.slint";
+import { Tokens, AppButton, FieldLabel, HotCheckBox, HotScrollView, HotComboBox, Panel, WorkbenchIcon, FocusRing, PressSurface } from "theme.slint";
 import { DialogFooter } from "dialog_components.slint";
 
 export component TaskEditorWindow inherits Window {
     icon: @image-url("../../assets/app-icon.png");
     title: root.mode == "batch" ? "批量添加" : root.mode == "curl" ? "导入 cURL" : "新建下载";
     default-font-family: Tokens.type-face;
-    default-font-size: 13px;
-    background: Tokens.canvas;
+    default-font-size: Tokens.text-body;
+    background: Tokens.dialog;
     preferred-width: 720px; preferred-height: 580px;
     min-width: 460px; min-height: 360px;
     in-out property <string> mode: "new";
@@ -35,7 +35,6 @@ export component TaskEditorWindow inherits Window {
     in-out property <string> audio;
     in-out property <bool> start-paused: false;
     in-out property <bool> allow-duplicate: false;
-    in-out property <bool> legal-accepted: true;
     in property <string> batch-preview: "支持通配符：[001-050]、[1-100:2]、[a-z]";
     in property <bool> batch-preview-active: false;
     in property <bool> batch-preview-warning: false;
@@ -61,7 +60,7 @@ export component TaskEditorWindow inherits Window {
                     VerticalLayout {
                         padding: 16px; spacing: 12px;
                         // 所有字段统一“左侧 80px 标签列 + 右侧控件”，多行输入的标签与首行对齐。
-                        if root.mode == "new": HorizontalLayout { spacing: Tokens.control-gap; FieldLabel { label: "下载地址"; width: 80px; } LineEdit { enabled: !root.busy; height: Tokens.control-height; text <=> root.url; accessible-label: "下载地址"; placeholder-text: "HTTP、HLS、DASH、FTP、SFTP 或磁力链接"; } }
+                        if root.mode == "new": HorizontalLayout { spacing: Tokens.control-gap; FieldLabel { label: "下载地址"; width: 80px; } LineEdit { enabled: !root.busy; height: Tokens.control-height; text <=> root.url; accessible-label: "下载地址"; placeholder-text: "HTTP、HLS、DASH、FTP 或 SFTP 下载链接"; } }
                         if root.mode != "new": HorizontalLayout {
                             spacing: Tokens.control-gap;
                             FieldLabel { label: root.mode == "curl" ? "cURL 命令" : "下载地址"; width: 80px; height: Tokens.control-height; vertical-alignment: center; y: 0px; }
@@ -74,8 +73,9 @@ export component TaskEditorWindow inherits Window {
                                     preferred-height: 132px;
                                     edited(value) => { root.url-edited(value); }
                                 }
+                                // 批量预览只占一行（省略 + 悬停看全文），窄窗口下不被裁成半行。
                                 if root.mode == "batch": Rectangle {
-                                    min-height: 26px;
+                                    height: Tokens.control-height;
                                     border-radius: Tokens.control-radius;
                                     background: root.batch-preview-warning ? Tokens.warn-surface : root.batch-preview-active ? Tokens.info-surface : Tokens.surface-2;
                                     border-width: 1px;
@@ -97,13 +97,14 @@ export component TaskEditorWindow inherits Window {
                                         Text {
                                             text: root.batch-preview;
                                             color: root.batch-preview-warning ? Tokens.warn : root.batch-preview-active ? Tokens.accent : Tokens.faint;
-                                            font-size: 11px;
+                                            font-size: Tokens.text-caption;
                                             font-weight: root.batch-preview-active || root.batch-preview-warning ? 600 : 400;
                                             vertical-alignment: center;
-                                            wrap: word-wrap;
+                                            overflow: elide;
                                             horizontal-stretch: 1;
                                         }
                                     }
+                                    Tooltip { text: @markdown("\{root.batch-preview}"); }
                                 }
                             }
                         }
@@ -111,7 +112,7 @@ export component TaskEditorWindow inherits Window {
                             spacing: Tokens.control-gap;
                             FieldLabel { label: "保存位置"; width: 80px; }
                             LineEdit { enabled: !root.busy; height: Tokens.control-height; text <=> root.download-dir; accessible-label: "保存位置"; }
-                            HotButton { label: "浏览…"; icon: "folder"; enabled: !root.busy; clicked => { root.action("folder"); } }
+                            AppButton { label: "浏览…"; icon: "folder"; enabled: !root.busy; clicked => { root.action("folder"); } }
                         }
                         if root.mode == "new": HorizontalLayout { spacing: Tokens.control-gap; FieldLabel { label: "文件名"; width: 80px; } LineEdit { enabled: !root.busy; height: Tokens.control-height; text <=> root.filename; accessible-label: "文件名"; placeholder-text: "留空自动确定"; } }
                         if root.mode != "batch": HorizontalLayout {
@@ -119,13 +120,13 @@ export component TaskEditorWindow inherits Window {
                             FieldLabel { label: "类型"; width: 80px; }
                             HotComboBox { enabled: !root.busy;
                                 height: Tokens.control-height;
-                                model: ["自动识别", "普通文件", "HLS", "DASH", "直播", "种子 / 磁力"];
+                                model: ["自动识别", "普通文件", "HLS", "DASH", "直播"];
                                 property <string> bound: root.kind;
-                                current-index: root.kind == "种子 / 磁力" ? 5 : root.kind == "直播" ? 4 : root.kind == "DASH" ? 3 : root.kind == "HLS" ? 2 : root.kind == "普通文件" ? 1 : 0;
-                                changed bound => { self.current-index = root.kind == "种子 / 磁力" ? 5 : root.kind == "直播" ? 4 : root.kind == "DASH" ? 3 : root.kind == "HLS" ? 2 : root.kind == "普通文件" ? 1 : 0; }
+                                current-index: root.kind == "直播" ? 4 : root.kind == "DASH" ? 3 : root.kind == "HLS" ? 2 : root.kind == "普通文件" ? 1 : 0;
+                                changed bound => { self.current-index = root.kind == "直播" ? 4 : root.kind == "DASH" ? 3 : root.kind == "HLS" ? 2 : root.kind == "普通文件" ? 1 : 0; }
                                 selected(value) => { root.kind = value; }
                             }
-                            HotButton { label: "识别 / 探测"; icon: "search"; enabled: !root.busy && root.url != ""; clicked => { root.action("probe"); } }
+                            AppButton { label: "识别 / 探测"; icon: "search"; enabled: !root.busy && root.url != ""; clicked => { root.action("probe"); } }
                         }
                         if root.mode != "batch" && root.variants.length > 0: HorizontalLayout { spacing: Tokens.control-gap; FieldLabel { label: "清晰度"; width: 80px; } HotComboBox { enabled: !root.busy; height: Tokens.control-height; model: root.variants; current-index <=> root.variant-index; } }
                         if root.mode == "new": HorizontalLayout { spacing: Tokens.control-gap; FieldLabel { label: "音轨"; width: 80px; } LineEdit { enabled: !root.busy; height: Tokens.control-height; text <=> root.audio; accessible-label: "音轨标识"; placeholder-text: "语言或音轨标识，留空自动选择"; } }
@@ -138,9 +139,6 @@ export component TaskEditorWindow inherits Window {
                         adv-toggle := Rectangle {
                             private property <bool> focus-visible: false;
                             height: 44px;
-                            border-radius: Tokens.panel-radius;
-                            background: adv-touch.pressed ? Tokens.control-pressed : adv-touch.has-hover ? Tokens.surface-2 : transparent;
-                            animate background { duration: Tokens.motion-fast; }
                             forward-focus: adv-focus;
                             accessible-role: button;
                             accessible-label: "高级选项";
@@ -148,12 +146,18 @@ export component TaskEditorWindow inherits Window {
                             accessible-expanded: root.show-advanced;
                             accessible-action-default => { root.advanced-expanded = !root.advanced-expanded; }
                             accessible-action-expand => { root.advanced-expanded = true; }
-                            FocusRing { x: 2px; y: 2px; width: parent.width - 4px; height: parent.height - 4px; radius: Tokens.panel-radius; shown: adv-toggle.focus-visible && adv-focus.has-focus; }
+                            // 与外层 Panel 同为 card-radius，悬停底不再露出圆角错位。
+                            PressSurface {
+                                pressed: adv-touch.pressed;
+                                radius: Tokens.card-radius;
+                                fill: adv-touch.pressed ? Tokens.control-pressed : adv-touch.has-hover ? Tokens.control-hover : transparent;
+                            }
+                            FocusRing { x: 2px; y: 2px; width: parent.width - 4px; height: parent.height - 4px; radius: Tokens.card-radius - 2px; shown: adv-toggle.focus-visible && adv-focus.has-focus; }
                             HorizontalLayout {
                                 padding-left: 16px; padding-right: 16px; spacing: 8px;
                                 WorkbenchIcon { name: "settings"; ink: root.show-advanced ? Tokens.accent : Tokens.muted; width: 16px; height: 16px; y: (parent.height - self.height) / 2; }
-                                Text { text: "高级选项"; color: Tokens.ink; font-size: 13px; font-weight: 600; vertical-alignment: center; }
-                                Text { text: root.has-advanced-values ? "已填写自定义参数" : "请求头、Cookie、代理、限速、校验与计划"; color: root.has-advanced-values ? Tokens.accent : Tokens.faint; font-size: 11px; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
+                                Text { text: "高级选项"; color: Tokens.ink; font-size: Tokens.text-body; font-weight: 600; vertical-alignment: center; }
+                                Text { text: root.has-advanced-values ? "已填写自定义参数" : "请求头、Cookie、代理、限速、校验与计划"; color: root.has-advanced-values ? Tokens.accent : Tokens.faint; font-size: Tokens.text-caption; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
                                 WorkbenchIcon { name: root.show-advanced ? "chevron-up" : "chevron-down"; ink: Tokens.muted; width: 16px; height: 16px; y: (parent.height - self.height) / 2; }
                             }
                             adv-focus := FocusScope {
@@ -196,12 +200,13 @@ export component TaskEditorWindow inherits Window {
                                         }
                                         FieldLabel { label: "并发连接"; }
                                         SpinBox { enabled: !root.busy && root.show-advanced; value <=> root.concurrency; accessible-label: "并发连接"; height: Tokens.control-height; minimum: 0; maximum: 128; }
+                                        Text { text: "0 使用设置中的默认值"; color: Tokens.faint; font-size: Tokens.text-caption; vertical-alignment: center; }
                                     }
                                     HorizontalLayout {
                                         spacing: Tokens.control-gap;
                                         FieldLabel { label: "正文文件"; width: 80px; }
                                         LineEdit { enabled: !root.busy && root.show-advanced; height: Tokens.control-height; text <=> root.body-path; accessible-label: "正文文件"; placeholder-text: "POST 等请求的可重放正文文件"; }
-                                        HotButton { label: "浏览…"; icon: "folder"; enabled: !root.busy && root.show-advanced; clicked => { root.action("body_file"); } }
+                                        AppButton { label: "浏览…"; icon: "folder"; enabled: !root.busy && root.show-advanced; clicked => { root.action("body_file"); } }
                                     }
                                     HorizontalLayout {
                                         spacing: Tokens.control-gap;
@@ -209,14 +214,14 @@ export component TaskEditorWindow inherits Window {
                                         VerticalLayout {
                                             spacing: 4px;
                                             TextEdit { enabled: !root.busy && root.show-advanced; text <=> root.headers; accessible-label: "请求头"; min-height: 80px; preferred-height: 80px; }
-                                            Text { text: "每行一个，格式 Name: Value"; color: Tokens.faint; font-size: 11px; }
+                                            Text { text: "每行一个，格式 Name: Value"; color: Tokens.faint; font-size: Tokens.text-caption; }
                                         }
                                     }
                                     HorizontalLayout { spacing: Tokens.control-gap; FieldLabel { label: "Cookie"; width: 80px; } LineEdit { enabled: !root.busy && root.show-advanced; height: Tokens.control-height; text <=> root.cookie; accessible-label: "Cookie"; input-type: password; } }
                                     HorizontalLayout { spacing: Tokens.control-gap; FieldLabel { label: "代理"; width: 80px; } LineEdit { enabled: !root.busy && root.show-advanced; height: Tokens.control-height; text <=> root.proxy; accessible-label: "代理"; placeholder-text: "留空使用设置"; } }
                                     HorizontalLayout { spacing: Tokens.control-gap; FieldLabel { label: "校验值"; width: 80px; } LineEdit { enabled: !root.busy && root.show-advanced; height: Tokens.control-height; text <=> root.checksum; accessible-label: "校验值"; placeholder-text: "SHA-256、SHA-1 或 MD5"; } }
                                     HorizontalLayout { spacing: Tokens.control-gap; FieldLabel { label: "镜像地址"; width: 80px; } LineEdit { enabled: !root.busy && root.show-advanced; height: Tokens.control-height; text <=> root.mirrors; accessible-label: "镜像地址"; placeholder-text: "多个地址使用 | 分隔"; } }
-                                    HorizontalLayout { spacing: Tokens.control-gap; FieldLabel { label: "限速 KiB/s"; width: 80px; } SpinBox { enabled: !root.busy && root.show-advanced; value <=> root.speed-limit; accessible-label: "任务限速 KiB/s"; height: Tokens.control-height; minimum: 0; maximum: 1000000; } Text { text: "0 表示不限速"; color: Tokens.faint; font-size: 11px; vertical-alignment: center; } }
+                                    HorizontalLayout { spacing: Tokens.control-gap; FieldLabel { label: "限速 KiB/s"; width: 80px; } SpinBox { enabled: !root.busy && root.show-advanced; value <=> root.speed-limit; accessible-label: "任务限速 KiB/s"; height: Tokens.control-height; minimum: 0; maximum: 1000000; } Text { text: "0 表示不限速"; color: Tokens.faint; font-size: Tokens.text-caption; vertical-alignment: center; } }
                                     HorizontalLayout { spacing: Tokens.control-gap; FieldLabel { label: "计划开始"; width: 80px; } LineEdit { enabled: !root.busy && root.show-advanced; height: Tokens.control-height; text <=> root.start-at; accessible-label: "计划开始"; placeholder-text: "HH:mm 或 2026-01-01T22:00:00+08:00"; } }
                                     HorizontalLayout { spacing: Tokens.control-gap; FieldLabel { label: "计划停止"; width: 80px; } LineEdit { enabled: !root.busy && root.show-advanced; height: Tokens.control-height; text <=> root.stop-at; accessible-label: "计划停止"; placeholder-text: "HH:mm 或 2026-01-01T23:30:00+08:00"; } }
                                     HorizontalLayout {
@@ -251,8 +256,8 @@ export component TaskEditorWindow inherits Window {
         }
         DialogFooter {
             status: root.result; tone: root.result-tone;
-            HotButton { label: root.busy ? "关闭" : "取消"; clicked => { root.action("close"); } }
-            HotButton { label: root.busy ? "处理中…" : "添加任务"; icon: "new"; primary: true; enabled: !root.busy && root.url != ""; clicked => { root.action("create"); } }
+            AppButton { label: root.busy ? "关闭" : "取消"; clicked => { root.action("close"); } }
+            AppButton { label: "添加任务"; busy-label: "正在添加"; busy: root.busy; icon: "new"; primary: true; enabled: !root.busy && root.url != ""; clicked => { root.action("create"); } }
         }
     }
 }

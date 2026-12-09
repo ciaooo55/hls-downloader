@@ -218,18 +218,6 @@ pub struct DiskSpaceStatus {
     pub low_space: bool,
 }
 
-pub fn format_disk_bytes(bytes: u64) -> String {
-    if bytes >= 1024 * 1024 * 1024 {
-        format!("{:.1} GB", bytes as f64 / (1024.0 * 1024.0 * 1024.0))
-    } else if bytes >= 1024 * 1024 {
-        format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0))
-    } else if bytes >= 1024 {
-        format!("{:.1} KB", bytes as f64 / 1024.0)
-    } else {
-        format!("{bytes} B")
-    }
-}
-
 /// Formats free disk space for `ConfirmWindow`, raising `low_space = true` when
 /// `expected_size > 0 && free_bytes < expected_size`.
 pub fn format_disk_space_status(free_bytes: u64, expected_size: u64) -> DiskSpaceStatus {
@@ -237,14 +225,14 @@ pub fn format_disk_space_status(free_bytes: u64, expected_size: u64) -> DiskSpac
         DiskSpaceStatus {
             hint: format!(
                 "磁盘剩余空间不足（需 {}，剩余 {}）",
-                format_disk_bytes(expected_size),
-                format_disk_bytes(free_bytes)
+                crate::presenter::format_bytes(expected_size),
+                crate::presenter::format_bytes(free_bytes)
             ),
             low_space: true,
         }
     } else {
         DiskSpaceStatus {
-            hint: format!("磁盘可用 {}", format_disk_bytes(free_bytes)),
+            hint: format!("磁盘可用 {}", crate::presenter::format_bytes(free_bytes)),
             low_space: false,
         }
     }

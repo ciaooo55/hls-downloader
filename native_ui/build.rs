@@ -7,7 +7,7 @@ fn main() {
         .spawn(|| {
             slint_build::compile_with_config(
                 "ui/hot.slint",
-                slint_build::CompilerConfiguration::new().with_style("fluent".into()),
+                slint_build::CompilerConfiguration::new().with_style("cupertino".into()),
             )
             .expect("compile v7 hot presenter UI");
         })

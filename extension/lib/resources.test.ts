@@ -96,8 +96,8 @@ describe('resource rules', () => {
   it('filters HLS segments but retains manifests', () => {
     expect(classifyResource('https://cdn.test/a.m3u8')).toBe('hls')
     expect(classifyResource('https://cdn.test/0001.ts')).toBeNull()
-    expect(classifyResource('https://cdn.test/file.torrent?token=1')).toBe('file')
-    expect(classifyResource('https://cdn.test/get?id=1', 'application/x-bittorrent')).toBe('file')
+    expect(classifyResource('https://cdn.test/file.torrent?token=1')).toBeNull()
+    expect(classifyResource('https://cdn.test/get?id=1', 'application/x-bittorrent')).toBeNull()
     expect(classifyResource('https://mirror.test/pkg.meta4')).toBe('file')
     expect(classifyResource('https://mirror.test/pkg.metalink', 'application/metalink4+xml')).toBe('file')
     expect(classifyResource('https://rr1.googlevideo.test/videoplayback?expire=1&mime=video%2Fmp4&itag=18')).toBe('media')
@@ -1148,7 +1148,7 @@ describe('resource rules', () => {
     expect(shouldTakeover({
       url: 'magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567',
       size: 0, enabled: true, minimumBytes: 10, excludedHosts: [], explicitClick: true,
-    })).toBe(true)
+    })).toBe(false)
     expect(shouldTakeover({
       url: 'ftp://files.test/a.bin',
       size: 20, enabled: true, minimumBytes: 0, excludedHosts: [], explicitClick: true,
@@ -1221,11 +1221,19 @@ describe('resource rules', () => {
       Host: 'cdn.test',
       Range: 'bytes=0-1',
       'Accept-Encoding': 'gzip, br',
-    })).toEqual({
+    }, true)).toEqual({
       authorization: 'Bearer signed-token',
       'sec-ch-ua': '"Chromium";v="140"',
       'x-playback-token': 'abc',
     })
+  })
+  it('drops credential headers for sites the user has not authorized', () => {
+    expect(replayableRequestHeaders({
+      Authorization: 'Bearer signed-token',
+      'X-Playback-Token': 'abc',
+      'X-Api-Key': 'k',
+      'Sec-CH-UA': '"Chromium";v="140"',
+    }, false)).toEqual({ 'sec-ch-ua': '"Chromium";v="140"' })
   })
   it('uses the browser page URL as media Referer and Origin', () => {
     expect(resourceRequestIdentity({

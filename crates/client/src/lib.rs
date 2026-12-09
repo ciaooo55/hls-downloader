@@ -2,6 +2,7 @@
 #![cfg_attr(not(test), warn(clippy::undocumented_unsafe_blocks))]
 
 pub use hls_protocol::*;
+pub mod cached_ipc;
 pub mod core_ipc;
 pub mod core_spawn;
 pub mod credential_vault;
@@ -15,6 +16,7 @@ pub mod tray;
 pub mod update_install;
 pub mod url_credentials;
 pub mod window_util;
+pub use cached_ipc::CachedCoreIpcClient;
 pub use core_ipc::*;
 pub use core_spawn::*;
 pub use credential_vault::CredentialVault;

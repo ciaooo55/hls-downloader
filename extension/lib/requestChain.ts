@@ -65,6 +65,9 @@ const REPLAYABLE_POST_CONTENT_TYPES = new Set([
   'application/json',
   'application/x-www-form-urlencoded',
 ])
+// Field names that hold a password or another secret the user typed. A body
+// carrying one is never kept, not even in worker memory.
+const SECRET_FIELD_NAME = /pass(?:word|wd|phrase|code)|pwd|secret|cvv|cvc|security[_-]?code|card[_-]?number|(?:^|[^a-z])(?:pass|pin|otp|totp|ssn)(?:[^a-z]|$)/i
 const GET_BROWSER_CACHE_VALIDATORS = new Set([
   'if-none-match',
   'if-modified-since',
@@ -126,9 +129,33 @@ function base64(bytes: Uint8Array): string {
   return btoa(binary)
 }
 
+function hasSecretFieldName(names: Iterable<string>): boolean {
+  for (const name of names) if (SECRET_FIELD_NAME.test(name)) return true
+  return false
+}
+
+function jsonKeys(value: unknown, keys: string[] = [], depth = 0): string[] {
+  if (depth > 16 || !value || typeof value !== 'object') return keys
+  for (const [key, child] of Object.entries(value as Record<string, unknown>)) {
+    keys.push(key)
+    jsonKeys(child, keys, depth + 1)
+  }
+  return keys
+}
+
+/** True when a raw body, read as JSON or a urlencoded form, names a secret field. */
+function rawBodyHasSecretField(bytes: Uint8Array): boolean {
+  const text = new TextDecoder().decode(bytes)
+  try {
+    return hasSecretFieldName(jsonKeys(JSON.parse(text)))
+  } catch {}
+  return hasSecretFieldName(new URLSearchParams(text).keys())
+}
+
 /**
  * Keep a small exact request payload in the worker only. Every raw part must
  * expose its bytes; file references and multipart reconstruction are excluded.
+ * A body that names a password-like field is dropped entirely.
  */
 export function captureReplayableRequestBody(body?: RequestBodyLike): string {
   if (!body) return ''
@@ -149,11 +176,11 @@ export function captureReplayableRequestBody(body?: RequestBodyLike): string {
       bytes.set(chunk, offset)
       offset += chunk.byteLength
     }
-    return base64(bytes)
+    return rawBodyHasSecretField(bytes) ? '' : base64(bytes)
   }
   if (!body.formData) return ''
   const entries = Object.entries(body.formData)
-  if (entries.length > MAX_FORM_FIELDS) return ''
+  if (entries.length > MAX_FORM_FIELDS || hasSecretFieldName(entries.map(([name]) => name))) return ''
   const params = new URLSearchParams()
   let totalChars = 0
   for (const [name, values] of entries) {
@@ -295,6 +322,15 @@ export class RequestChainStore {
     this.chains.set(details.requestId, chain)
     this.trim()
     return chain
+  }
+
+  /** Drops the captured request headers and body of every chain `keep` rejects. */
+  forgetCaptured(keep: (chain: RequestChain) => boolean): void {
+    for (const chain of this.chains.values()) {
+      if (keep(chain)) continue
+      chain.requestHeaders = {}
+      chain.requestBody = ''
+    }
   }
 
   observeRedirect(details: RequestDetailsLike): RequestChain {

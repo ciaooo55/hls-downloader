@@ -5,31 +5,32 @@ edition = "2021"
 description = "HLS Downloader 10.1.0 Rust Core, download engines, IPC, and Native Messaging"
 publish = false
 
-[features]
-default = ["full-core"]
-full-core = [
-    "dep:rusqlite", "dep:tokio", "dep:tokio-tungstenite", "dep:rustls",
-    "dep:futures-util", "dep:base64", "dep:russh", "dep:russh-sftp", "dep:schannel", "dep:roxmltree",
-]
-
 [dependencies]
+aes = "0.9.2"
+sha1 = "0.11.0"
+sha2 = "0.11.0"
+md5 = "0.8.1"
+hex = "0.4.3"
 hls-client = { path = "../crates/client" }
 hls-protocol = { path = "../crates/protocol" }
-rusqlite = { version = "0.41.1", features = ["bundled", "backup"], optional = true }
+rusqlite = { version = "0.41.1", features = ["bundled", "backup"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-roxmltree = { version = "0.21.2", optional = true }
-tokio = { version = "1", features = ["rt", "rt-multi-thread", "net", "io-util", "macros", "time", "sync"], optional = true }
-tokio-tungstenite = { version = "0.30", features = ["rustls-tls-native-roots"], optional = true }
+percent-encoding = "2.3"
+http = "1"
+roxmltree = { version = "0.21.2" }
+tokio = { version = "1", features = ["rt", "rt-multi-thread", "net", "io-util", "macros", "time", "sync"] }
+tokio-tungstenite = { version = "0.30", features = ["rustls-tls-native-roots"] }
 # WebSocket 的 rustls 默认关闭加密提供者，必须显式启用，否则 wss 握手会 panic。
-rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"], optional = true }
-futures-util = { version = "0.3", features = ["sink"], optional = true }
-base64 = { version = "0.23", optional = true }
-russh = { version = "0.65", default-features = false, features = ["flate2", "ring", "rsa"], optional = true }
-russh-sftp = { version = "3.0", optional = true }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+futures-util = { version = "0.3", features = ["sink"] }
+base64 = { version = "0.23" }
+getrandom = "0.2"
+russh = { version = "0.65", default-features = false, features = ["flate2", "ring", "rsa"] }
+russh-sftp = { version = "3.0" }
 
 [target.'cfg(windows)'.dependencies]
-schannel = { version = "0.1", optional = true }
+schannel = { version = "0.1" }
 windows-sys = { version = "0.59", features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
@@ -67,19 +68,15 @@ path = "src/lib.rs"
 [[bin]]
 name = "hls-downloader-engine"
 path = "src/bin/hls_downloader_engine.rs"
-required-features = ["full-core"]
 
 [[test]]
 name = "cast_simulated_lan_device"
 path = "tests/cast_simulated_lan_device.rs"
-required-features = ["full-core"]
 
 [[test]]
 name = "concurrent_dispatch"
 path = "tests/concurrent_dispatch.rs"
-required-features = ["full-core"]
 
 [[test]]
 name = "handoff_restore_order"
 path = "tests/handoff_restore_order.rs"
-required-features = ["full-core"]

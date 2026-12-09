@@ -211,32 +211,6 @@ pub fn spawn_core_with(
     Ok(executable)
 }
 
-pub fn ensure_core_running(
-    root: &Path,
-    probe_timeout: std::time::Duration,
-) -> Result<crate::CoreIpcClient, String> {
-    if let Ok(client) = crate::CoreIpcClient::connect_existing(probe_timeout) {
-        return Ok(client);
-    }
-    let _launch_guard = crate::instance::lock_core_launch()?;
-    if let Ok(client) = crate::CoreIpcClient::connect_existing(probe_timeout) {
-        return Ok(client);
-    }
-    spawn_core(root)?;
-    let mut last_error = None;
-    for _ in 0..3 {
-        match crate::CoreIpcClient::connect() {
-            Ok(client) => return Ok(client),
-            Err(error) => last_error = Some(error),
-        }
-        std::thread::sleep(std::time::Duration::from_millis(150));
-    }
-    Err(format!(
-        "Core did not become ready: {}",
-        last_error.unwrap_or_else(|| "no connection attempt was made".to_string())
-    ))
-}
-
 pub fn spawn_desktop_ui(root: &Path, launch_id: Option<&str>) -> bool {
     if clear_std_handle_inheritance().is_err() {
         return false;

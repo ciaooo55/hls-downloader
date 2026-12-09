@@ -31,7 +31,7 @@ describe('resource filename bounds', () => {
     })).toBe('Tech Keynote 2026.mp4')
   })
 
-  it('classifies playable media vs archives, installers, documents, and magnets', () => {
+  it('classifies playable media vs archives, installers, documents', () => {
     expect(isPlayableMediaResource({ kind: 'hls', url: 'https://cdn.test/master.m3u8' })).toBe(true)
     expect(isPlayableMediaResource({ kind: 'dash', url: 'https://cdn.test/manifest.mpd' })).toBe(true)
     expect(isPlayableMediaResource({ kind: 'media', url: 'https://cdn.test/video.mp4' })).toBe(true)
@@ -44,6 +44,5 @@ describe('resource filename bounds', () => {
     expect(isPlayableMediaResource({ kind: 'file', url: 'https://cdn.test/archive.zip' })).toBe(false)
     expect(isPlayableMediaResource({ kind: 'file', url: 'https://cdn.test/installer.iso' })).toBe(false)
     expect(isPlayableMediaResource({ kind: 'file', url: 'https://cdn.test/manual.pdf' })).toBe(false)
-    expect(isPlayableMediaResource({ kind: 'magnet', url: 'magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567' })).toBe(false)
   })
 })

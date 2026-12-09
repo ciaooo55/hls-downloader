@@ -44,7 +44,7 @@ export function contextMenuCapabilities(target: ContextMenuTarget): ContextMenuC
     return { url, download: false, media: false }
   }
   const http = /^https?:/i.test(url)
-  const downloadable = http || /^magnet:/i.test(url)
+  const downloadable = http
   const mediaContext = target.mediaType === 'video' || target.mediaType === 'audio'
   const kind = classifyResource(url)
   // A media element can also expose data:, mediastream:, filesystem: or other

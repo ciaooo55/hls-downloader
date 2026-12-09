@@ -1,5 +1,12 @@
 use hls_client::{CoreEvent, CorePipeResponse, EventEnvelope};
 
+/// Request id for a one-shot pipe request made outside a workbench worker (those
+/// number their own). Ids are unique within the process, so a response can be matched.
+pub fn next_request_id() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
 pub fn response_error(response: &CorePipeResponse) -> Option<&str> {
     match response {
         CorePipeResponse::Error { message, .. } => Some(message),

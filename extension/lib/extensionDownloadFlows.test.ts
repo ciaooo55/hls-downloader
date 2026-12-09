@@ -9,6 +9,7 @@ import { isDirectDownloadLink } from './directLink'
 import { resolveMediaPushResource, SPLIT_AUDIO_PUSH_ERROR } from './mediaPush'
 import { engineStatusCopy } from './productCopy'
 import { SEND_TITLES } from './downloadSendState'
+import { CONTENT_STYLE } from './contentStyle'
 
 describe('extension content script flows (page links, shadow players, Bilibili MSE)', () => {
   const content = readFileSync(fileURLToPath(new URL('../entrypoints/content.ts', import.meta.url)), 'utf8')
@@ -27,7 +28,7 @@ describe('extension content script flows (page links, shadow players, Bilibili M
 
     // .wrap has explicit top-right viewport anchor so selection/page-links panels
     // never open off-screen at the bottom of a tall HTML page.
-    expect(content).toContain('.wrap{position:fixed;top:16px;right:16px;')
+    expect(CONTENT_STYLE).toContain('.wrap{position:fixed;top:16px;right:16px;')
 
     // collect-page-links populates resources, renders before opening, updates title, and responds.
     const pageLinksBranch = content.slice(
@@ -162,9 +163,8 @@ describe('extension content script flows (page links, shadow players, Bilibili M
 
   it('guards content overlay 2.5s auto-reset timers by generation and prioritizes active download-states in popup (G8-7, G8-1)', async () => {
     vi.useFakeTimers()
-    vi.stubGlobal('defineContentScript', (definition: unknown) => definition)
     try {
-      const { createSendResetTracker } = await import('../entrypoints/content')
+      const { createSendResetTracker } = await import('./sendResetTracker')
       const tracker = createSendResetTracker()
       let currentState = 'idle'
 

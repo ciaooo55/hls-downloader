@@ -281,6 +281,7 @@ pub enum CorePipeResponse {
         request_id: u64,
         takeover_enabled: bool,
         takeover_minimum_bytes: u64,
+        #[serde(default)]
         legal_accepted: bool,
         speed_limit_kib: u64,
         #[serde(default)]
@@ -318,10 +319,6 @@ pub enum CorePipeResponse {
         #[serde(default)]
         av_scan_command: String,
         #[serde(default)]
-        torrent_watch: String,
-        #[serde(default)]
-        torrent_watch_enabled: bool,
-        #[serde(default)]
         download_dir: String,
         #[serde(default)]
         temp_dir: String,
@@ -339,6 +336,8 @@ pub enum CorePipeResponse {
         progress_window_enabled: bool,
         #[serde(default = "default_true")]
         complete_popup_enabled: bool,
+        #[serde(default)]
+        open_folder_on_complete: bool,
         #[serde(default)]
         resume_interrupted: bool,
         #[serde(default)]
@@ -397,12 +396,6 @@ pub enum CorePipeResponse {
         harvest_minimum_bytes: u64,
         #[serde(default = "default_true")]
         av_scan_fail_on_threat: bool,
-        #[serde(default = "default_bt_upload_limit")]
-        bt_upload_limit_kib: u64,
-        #[serde(default = "default_bt_connections")]
-        bt_max_connections: u64,
-        #[serde(default = "default_true")]
-        bt_enable_dht: bool,
         #[serde(default)]
         preferred_cast_device_id: String,
         #[serde(default = "default_task_sort")]
@@ -524,14 +517,6 @@ fn default_proxy_mode() -> String {
 
 fn default_task_sort() -> String {
     "queue:asc".into()
-}
-
-fn default_bt_upload_limit() -> u64 {
-    1024
-}
-
-fn default_bt_connections() -> u64 {
-    200
 }
 
 pub fn encode_message<T: Serialize>(message: &T) -> Result<Vec<u8>, String> {

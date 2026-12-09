@@ -10,8 +10,9 @@
 //! `HLS_V7_RENDER_INPUT=tab;tab;hover:x,y;press:x,y` replays input before the
 //! frame so keyboard focus, hover and pressed states can be captured.
 //!
-//! Every window the fixture creates is rendered; the first is written to the
-//! requested path and further windows to `<stem>-<n>.png`.
+//! Every window the fixture creates is rendered to a PPM alongside the requested
+//! path; further windows use `<stem>-<n>.ppm`. Convert these files with an external
+//! encoder when PNG output is needed.
 use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
 use slint::platform::{Platform, WindowAdapter, WindowEvent};
 use slint::Rgb8Pixel;
@@ -38,6 +39,7 @@ impl OffscreenPlatform {
         }));
     }
 
+    #[cfg_attr(not(feature = "visual-fixtures"), allow(dead_code))]
     pub fn from_env() -> Option<Self> {
         let output = PathBuf::from(std::env::var_os("HLS_V7_RENDER_PNG")?);
         let size = env_render_size();
@@ -54,6 +56,7 @@ impl OffscreenPlatform {
         })
     }
 
+    #[cfg_attr(not(feature = "visual-fixtures"), allow(dead_code))]
     pub fn sync_workbench_viewport(window: &crate::WorkbenchWindow) {
         if let Some((width, height)) = env_render_size() {
             apply_workbench_viewport(window, width, height);
@@ -156,6 +159,7 @@ impl Platform for OffscreenPlatform {
     }
 }
 
+#[cfg_attr(not(feature = "visual-fixtures"), allow(dead_code))]
 fn env_render_size() -> Option<(f32, f32)> {
     std::env::var("HLS_V7_RENDER_SIZE").ok().and_then(|value| {
         let (width, height) = value.split_once('x')?;
@@ -196,8 +200,8 @@ fn render(window: &MinimalSoftwareWindow) -> Result<Option<Vec<Rgb8Pixel>>, slin
     Ok(drawn.then_some(buffer))
 }
 
-/// Writes a binary PPM next to the PNG path and converts it with any
-/// available encoder; PPM keeps this crate free of an extra image codec.
+/// Writes a binary PPM next to the PNG path for an external encoder;
+/// PPM keeps this crate free of an extra image codec.
 fn save_png(
     path: &std::path::Path,
     size: PhysicalSize,
@@ -290,12 +294,20 @@ mod tests {
     fn offscreen_resize_updates_workbench_viewport_breakpoints() {
         OffscreenPlatform::init_test();
         let workbench = WorkbenchWindow::new().unwrap();
-        apply_workbench_viewport(&workbench, 960.0, 540.0);
-        assert_eq!(workbench.get_viewport_width(), 960.0);
+        apply_workbench_viewport(&workbench, 760.0, 540.0);
+        assert_eq!(workbench.get_viewport_width(), 760.0);
         assert_eq!(workbench.get_viewport_height(), 540.0);
         assert!(workbench.get_compact_sidebar());
 
         workbench.show().unwrap();
+        workbench.window().dispatch_event(WindowEvent::Resized {
+            size: LogicalSize::new(960.0, 540.0),
+        });
+        slint::platform::update_timers_and_animations();
+        assert_eq!(workbench.get_viewport_width(), 960.0);
+        assert_eq!(workbench.get_viewport_height(), 540.0);
+        assert!(!workbench.get_compact_sidebar());
+
         workbench.window().dispatch_event(WindowEvent::Resized {
             size: LogicalSize::new(1280.0, 720.0),
         });

@@ -4,8 +4,9 @@
 
 ## 元信息
 
-- **同步序号** `#8`，核对日期 `2026-12-02`（UTC+8）。
-- **核对基线** `origin/main@45ac1234`（已正式发布 [v10.1.0](https://github.com/ciaooo55/hls-downloader/releases/tag/v10.1.0)，含 [PR #192](https://github.com/ciaooo55/hls-downloader/pull/192) 整合 #184、#186–#191）。
+- **同步序号** `#9`，核对日期 `2026-12-08`（UTC+8）。
+- **核对基线** `origin/main@73a3cdba`。本轮下载优先改造与 R4 整合提交到 `wip/download-first-r4-integration`，通过 PR 同步；不直接推送 `main`。
+- **当前源码状态**：已整合 R4 原生界面与 Core 改进，保留本地字幕、TVBox、抓站、ZIP 预览和浏览器媒体移交；完整移除 BT。实现、采用取舍和实际验证见 [R4 整合记录](docs/architecture/download-first-review/r4-integration-20261208.md)。下述发布验收与 PR #160–#192 记录属于历史版本，不代表本轮源码已完成发布验收。
 - **发布基线**：`v10.1.0` 已在 `main@45ac1234` 完成同源 `v7 CI`、`Rust Security`、`Maintenance Security`、候选包（含 10.0.0 → 10.1.0 MSI 真实升级与故障回滚）、浏览器接管回归、原生桌面与 30 分钟长稳压测以及正式发布工作流（`#46854563706`），`docs/validation/current-evidence.json` 与 `scripts/validation/verify-v7-msi-lifecycle.ps1` 已同步更新为 `v10.1.0` 基准。
 - 上轮要求认领的浏览器媒体回归门禁 `CR-P1-5` 已合入。云端也已提交对 #160、#161 的独立复核。详见 [PR #163](https://github.com/ciaooo55/hls-downloader/pull/163)、[PR #164](https://github.com/ciaooo55/hls-downloader/pull/164) 和[云端复核回执](docs/sync/CLOUD_REPORT.md)。
 
@@ -18,10 +19,10 @@
 ---
 
 ## 全局北极星与架构边界
-- **设计契约**：[`DESIGN.md`](DESIGN.md)（Fluent Graphite + Luminous Cobalt 视觉系统、1024×600 响应式工作台、热弹窗与延迟加载二级工具窗口、交互与发布契约）。
+- **设计契约**：[`DESIGN.md`](DESIGN.md)（原生 Cupertino 控件与共享主题、560×360 最小逻辑窗口及双行紧凑任务、热弹窗与按需工具窗口、交互与发布契约）。
 - **功能对等与范围**：[`config/release/feature-parity.json`](config/release/feature-parity.json)（Windows x64 免费单核原生架构；`product_account_required: false`、`activation_required: false`；明确排除录屏、多平台、驱动接管、企业认证）。
 - **单核模块边界**：
-  - `native_shell`（Rust Core）：唯一任务状态机、网络/媒体/BT/FTP/SFTP/爬虫传输引擎、SQLite 持久化、本地播放与投屏服务所有者；
+  - `native_shell`（Rust Core）：唯一任务状态机、网络/媒体/FTP/SFTP/爬虫传输引擎、SQLite 持久化、本地播放与投屏服务所有者；
   - `crates/protocol` + `crates/client`：版本化 Named Pipe 协议与共享客户端（禁止反向依赖 `hls-native-shell` / `rusqlite` / `russh`）；
   - `native_clients`：Native Host、CLI 与独立更新安装器；
   - `native_ui`（Rust + Slint Presenter）：主工作台与低延迟确认/进度/完成热窗口；
@@ -55,9 +56,9 @@
   - `SYNC.md`
 - **已释放领地**：原 `#3` 中 PR A（运行时 16 项）与 PR B（Windows 打包/签名/SBOM/工作流/Preflight 5 项）涉及的所有源码与脚本文件均已合入 `main`（`74848fe3`）并解除锁定，现对云端开放只读复核；如需改动请先在 `docs/sync/CLOUD_REPORT.md` 登记并避开 `NEXT_LOCAL_PLANNED`。
 
-### 2. `NEXT_LOCAL_PLANNED`（下一阶段本地计划领地；避免重叠修改）
-- `native_ui/src/workbench.rs`、`native_ui/src/task_list.rs`、`native_ui/ui/workbench.slint`（工作台交互、任务列表与右侧 Task Inspector 体验打磨）；
-- `native_shell/src/playback.rs`（配合 `preview.rs` 刷盘重构做 Windows 边播边下回归验证）。
+### 2. `NEXT_LOCAL_PLANNED`（本轮已完成，等待 PR 审阅）
+- 工作台、任务列表、Task Inspector 与确认/进度/完成窗口已整合 R4；本轮完整改动以 `wip/download-first-r4-integration` 的 PR 差异为准。
+- 不新增并行改动认领。审阅时核对该分支与最新 `origin/main`，未合并前避免覆盖同一源码。
 
 ### 3. `AVAILABLE_FOR_CLOUD`（开放给 GitHub 云端 AI 在 Linux 容器直接开发/单测并提 `cloud/<topic>` PR，零冲突）
 `CLOUD_REPORT.md` 第三节保留了各分支认领时的状态。上表列出的工作已合入，领新任务时先核对 `origin/main` 与[开放 PR](https://github.com/ciaooo55/hls-downloader/pulls)。

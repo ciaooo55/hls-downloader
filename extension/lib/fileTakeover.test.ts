@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest'
 import {
-  ACCELERATED_TAKEOVER_MIN_BYTES,
   canAccelerateBrowserDownload,
   clickIntentPollsForKind,
   earlyTakeoverRequiresClick,
@@ -12,7 +11,6 @@ import {
 describe('ordinary file takeover', () => {
   it('does not wait for a click before offering zip/exe/pdf navigations', () => {
     expect(isOrdinaryFileKind('file')).toBe(true)
-    expect(isOrdinaryFileKind('magnet')).toBe(true)
     expect(isOrdinaryFileKind('media')).toBe(false)
     expect(earlyTakeoverRequiresClick('file')).toBe(false)
     expect(earlyTakeoverRequiresClick('media')).toBe(true)
@@ -64,7 +62,6 @@ describe('accelerated multi-connection takeover eligibility', () => {
   })
 
   it('accelerates large resumable HTTP(S) GET file and media transfers with validators', () => {
-    expect(ACCELERATED_TAKEOVER_MIN_BYTES).toBe(1 * 1024 * 1024)
     expect(canAccelerateBrowserDownload(resumableLargeGet())).toBe(true)
     expect(canAccelerateBrowserDownload({
       ...resumableLargeGet(),

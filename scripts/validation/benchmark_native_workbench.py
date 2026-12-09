@@ -13,7 +13,7 @@ import time
 import traceback
 import uuid
 
-from smoke_v7_resource_boundaries import Core, seeded_progress, wait
+from smoke_v7_resource_boundaries import Core, seeded_tasks, wait
 from soak_v7_runtime import percentile
 from validation_workspace import test_tmp
 from native_workbench_accessibility import toolbar_layout
@@ -39,7 +39,7 @@ def main():
     args.report.parent.mkdir(parents=True, exist_ok=True)
     ui = None
     try:
-        report['populated_core'] = seeded_progress(engine, root)
+        report['populated_core'] = seeded_tasks(engine, root)
         with Core(engine, root) as core:
             frames = root/'redraw-times.json'
             env = {**os.environ, 'HLS_V7_DATA_DIR': str(root/'data'),

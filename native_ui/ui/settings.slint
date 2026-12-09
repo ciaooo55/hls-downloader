@@ -1,20 +1,21 @@
-import { Tokens, HotButton, HotSwitch, HotLineEdit, HotScrollView, HotComboBox, FadePanel } from "theme.slint";
+import { Tokens, AppButton, HotSwitch, HotLineEdit, HotScrollView, HotComboBox, FadePanel } from "theme.slint";
 import { DialogFooter } from "dialog_components.slint";
 import { NavigationItem } from "workbench_components.slint";
 import { SiteRulesEditor, SiteRuleRow } from "site_rules.slint";
 export { SiteRuleRow } from "site_rules.slint";
 
-export struct SettingField { key: string, label: string, value: string, checked: bool, kind: string, choices: [string], choice-index: int, section: string }
+// hint：名称下方的一行说明（单位、0 或留空的含义），没有就留空。
+export struct SettingField { key: string, label: string, hint: string, value: string, checked: bool, kind: string, choices: [string], choice-index: int, section: string }
 
 export component SettingsWindow inherits Window {
     icon: @image-url("../../assets/app-icon.png");
-    title: "设置"; default-font-family: Tokens.type-face; default-font-size: 13px;
-    background: Tokens.canvas;
+    title: "设置"; default-font-family: Tokens.type-face; default-font-size: Tokens.text-body;
+    background: Tokens.dialog;
     preferred-width: 880px; preferred-height: 700px; min-width: 640px; min-height: 360px;
     in property <[string]> groups;
     in property <[SettingField]> fields;
     in-out property <string> selected-group: "通用";
-    private property <string> description: selected-group == "通用" ? "管理保存位置、启动行为与下载通知。" : selected-group == "下载" ? "调整连接、带宽和文件处理方式。" : selected-group == "计划" ? "安排下载时段及任务完成后的操作。" : selected-group == "网络" ? "配置代理、请求头和站点规则。" : selected-group == "媒体" ? "管理直播录制、封装和关联字幕。" : selected-group == "外观" ? "选择主题、动态效果与任务排序。" : selected-group == "字幕翻译" ? "配置播放器使用的字幕翻译服务。" : selected-group == "浏览器" ? "管理浏览器扩展与下载接管。" : selected-group == "安全" ? "配置文件扫描并检查应用更新。" : selected-group == "BT" ? "管理种子监视、连接与节点发现。" : "配置接收端和默认投屏设备。";
+    private property <string> description: selected-group == "通用" ? "启动、通知与外观。" : selected-group == "下载" ? "保存位置、连接、速度与同名文件处理。" : selected-group == "计划" ? "按时段限速、定时开始或停止队列、全部完成后的动作。" : selected-group == "浏览器" ? "浏览器扩展与下载接管。" : selected-group == "媒体" ? "HLS / DASH 封装、字幕、直播录制与 FFmpeg。" : "代理、请求头、安全扫描与站点规则。";
     changed selected-group => { content.viewport-y = 0px; }
     in property <string> status;
     // 页脚状态语气：info / success / warning / error，由 Rust 随状态文字一起设置。
@@ -36,10 +37,10 @@ export component SettingsWindow inherits Window {
                 width: parent.width; height: parent.height; horizontal-scrollbar-policy: always-off;
                 VerticalLayout {
                     padding: 12px; padding-top: 20px; padding-right: root.groups.length * 40px + 20px > nav-scroll.visible-height ? 18px : 12px; spacing: 4px;
-                    Text { text: "偏好设置"; color: Tokens.faint; font-size: 11px; font-weight: 600; height: 28px; }
+                    Text { text: "设置"; color: Tokens.ink; font-size: Tokens.text-subtitle; font-weight: 600; height: 36px; vertical-alignment: center; }
                     for group in root.groups: NavigationItem {
                         label: group; active: root.selected-group == group; show-count: false; enabled: !root.busy;
-                        icon: group == "通用" ? "settings" : group == "下载" ? "running" : group == "计划" ? "queued" : group == "网络" ? "network" : group == "媒体" ? "media" : group == "字幕翻译" ? "subtitle" : group == "BT" ? "torrent" : group == "投屏与推送" ? "cast" : group == "浏览器" ? "extension" : group == "外观" ? "theme" : "security";
+                        icon: group == "通用" ? "settings" : group == "下载" ? "running" : group == "计划" ? "queued" : group == "浏览器" ? "extension" : group == "媒体" ? "media" : "security";
                         clicked => { root.selected-group = group; root.group-selected(group); }
                     }
                 }
@@ -50,11 +51,12 @@ export component SettingsWindow inherits Window {
             padding: 20px; padding-left: 24px; padding-right: 24px; spacing: 14px;
             VerticalLayout {
                 spacing: 6px;
-                Text { text: root.selected-group; color: Tokens.ink; font-size: 22px; font-weight: 700; }
-                Text { text: root.description; color: Tokens.muted; font-size: 12px; wrap: word-wrap; }
+                Text { text: root.selected-group; color: Tokens.ink; font-size: Tokens.text-title; font-weight: 600; }
+                Text { text: root.description; color: Tokens.muted; font-size: Tokens.text-caption; wrap: word-wrap; }
             }
             FadePanel {
                 page: root.selected-group;
+                rise: 6px;
                 background: transparent;
             content := HotScrollView {
                 x: 1px; y: 1px; width: parent.width - 2px; height: parent.height - 2px;
@@ -65,58 +67,80 @@ export component SettingsWindow inherits Window {
                     padding: 2px; padding-right: 12px; spacing: 0px; alignment: start;
                     for field[index] in root.fields: VerticalLayout {
                         spacing: 0px;
-                        if index == 0 || field.section != root.fields[index - 1].section: VerticalLayout {
-                            padding-top: index == 0 ? 2px : 22px; padding-bottom: 10px;
-                            Text { text: field.section; color: Tokens.ink; font-size: 13px; font-weight: 600; }
+                        if index == 0 || field.section != root.fields[index - 1].section: Text {
+                            text: field.section; color: Tokens.faint; font-size: Tokens.text-caption; font-weight: 600;
+                            height: index == 0 ? 20px : 40px; vertical-alignment: bottom; x: 16px;
                         }
+                        if index == 0 || field.section != root.fields[index - 1].section: Rectangle { height: 6px; }
+                        // 苹果分组列表：同一分区的设置项拼成一张圆角白卡，项之间是缩进分隔线；左侧名称，右侧控件。
                         Rectangle {
+                            private property <bool> first: index == 0 || field.section != root.fields[index - 1].section;
+                            private property <bool> last: index == root.fields.length - 1 || field.section != root.fields[index + 1].section;
+                            min-height: 48px;
                             background: Tokens.surface;
-                            border-radius: Tokens.card-radius;
-                            border-width: 1px; border-color: Tokens.hairline;
-                            height: field.kind == "bool" ? 60px : 88px;
-                            if field.kind == "bool": HorizontalLayout {
-                                padding: 14px; spacing: 12px;
-                                Text { text: field.label; color: Tokens.ink; font-size: 13px; wrap: word-wrap; vertical-alignment: center; horizontal-stretch: 1; }
-                                if field.key == "completion_sound_enabled": HotButton {
-                                    label: "试听"; icon: "play"; enabled: !root.busy; y: (parent.height - self.height) / 2;
-                                    clicked => { root.action("preview_sound"); }
+                            border-top-left-radius: self.first ? Tokens.card-radius : 0px;
+                            border-top-right-radius: self.first ? Tokens.card-radius : 0px;
+                            border-bottom-left-radius: self.last ? Tokens.card-radius : 0px;
+                            border-bottom-right-radius: self.last ? Tokens.card-radius : 0px;
+                            Rectangle { x: 16px; y: parent.height - 1px; width: parent.width - 16px; height: 1px; background: Tokens.line; visible: !parent.last; }
+                            HorizontalLayout {
+                                padding-left: 16px; padding-right: 12px; padding-top: 8px; padding-bottom: 8px; spacing: 16px;
+                                // 名称 + 一行说明（苹果设置的副标题）：单位、0 或留空的含义写在这里，不再塞进名称。
+                                VerticalLayout {
+                                    alignment: center; spacing: 2px; horizontal-stretch: 1; min-width: 96px; preferred-width: 120px;
+                                    Text { text: field.label; color: Tokens.ink; font-size: Tokens.text-body; wrap: word-wrap; }
+                                    if field.hint != "": Text { text: field.hint; color: Tokens.muted; font-size: Tokens.text-caption; wrap: word-wrap; }
                                 }
-                                HotSwitch { enabled: !root.busy; label: field.label; checked <=> field.checked; y: (parent.height - self.height) / 2; toggled => { root.edited(field.key, self.checked ? "true" : "false"); } }
-                            }
-                            if field.kind != "bool": VerticalLayout {
-                                padding: 14px; spacing: 8px;
-                                Text { text: field.label; color: Tokens.muted; font-size: 12px; overflow: elide; Tooltip { text: @markdown("\{field.label}"); } }
-                                if field.kind == "choice": HotComboBox {
-                                    a11y-label: field.label; enabled: !root.busy;
-                                    model: field.choices;
-                                    height: Tokens.control-height;
-                                    property <string> bound: field.key + ":" + field.choice-index;
-                                    current-index: field.choice-index;
-                                    changed bound => { self.current-index = field.choice-index; }
-                                    selected(value) => { root.edited(field.key, self.current-index >= 0 && self.current-index < field.choices.length ? field.choices[self.current-index] : value); }
+                                if field.kind == "bool": HorizontalLayout {
+                                    spacing: 12px; alignment: end;
+                                    if field.key == "completion_sound_enabled": VerticalLayout {
+                                        alignment: center;
+                                        AppButton { label: "试听"; icon: "play"; enabled: !root.busy; clicked => { root.action("preview_sound"); } }
+                                    }
+                                    VerticalLayout {
+                                        alignment: center;
+                                        HotSwitch { enabled: !root.busy; label: field.label; checked <=> field.checked; toggled => { root.edited(field.key, self.checked ? "true" : "false"); } }
+                                    }
                                 }
-                                if field.kind == "text" || field.kind == "number" || field.kind == "directory": HorizontalLayout {
-                                    spacing: Tokens.control-gap;
-                                    HotLineEdit { enabled: !root.busy; text <=> field.value; accessible-label: field.label; edited(value) => { root.edited(field.key, value); } }
-                                    if field.kind == "directory": HotButton { enabled: !root.busy; label: "浏览…"; icon: "folder"; clicked => { root.action("folder:" + field.key); } }
+                                // 控件列有上限、可收缩：最小宽度 640 时不挤出卡片。
+                                if field.kind == "choice": VerticalLayout {
+                                    alignment: center; preferred-width: 240px; max-width: 240px; min-width: 140px; horizontal-stretch: 0;
+                                    HotComboBox {
+                                        a11y-label: field.label; enabled: !root.busy;
+                                        model: field.choices;
+                                        height: Tokens.control-height;
+                                        property <string> bound: field.key + ":" + field.choice-index;
+                                        current-index: field.choice-index;
+                                        changed bound => { self.current-index = field.choice-index; }
+                                        selected(value) => { root.edited(field.key, self.current-index >= 0 && self.current-index < field.choices.length ? field.choices[self.current-index] : value); }
+                                    }
+                                }
+                                if field.kind == "number": VerticalLayout {
+                                    alignment: center; width: 120px;
+                                    HotLineEdit { enabled: !root.busy; text <=> field.value; accessible-label: field.label; horizontal-alignment: right; edited(value) => { root.edited(field.key, value); } }
+                                }
+                                if field.kind == "text" || field.kind == "directory": HorizontalLayout {
+                                    spacing: Tokens.control-gap; horizontal-stretch: 0;
+                                    preferred-width: field.kind == "directory" ? 360px : 280px; max-width: field.kind == "directory" ? 360px : 280px; min-width: 160px;
+                                    VerticalLayout { alignment: center; horizontal-stretch: 1; HotLineEdit { enabled: !root.busy; text <=> field.value; accessible-label: field.label; edited(value) => { root.edited(field.key, value); } } }
+                                    if field.kind == "directory": VerticalLayout { alignment: center; AppButton { enabled: !root.busy; label: "浏览…"; icon: "folder"; icon-only: root.width < 760px; clicked => { root.action("folder:" + field.key); } } }
                                 }
                             }
                         }
-                        Rectangle { height: 6px; }
                     }
-                    if root.selected-group == "网络": SiteRulesEditor {
+                    if root.selected-group == "高级": Rectangle { height: 28px; }
+                    if root.selected-group == "高级": SiteRulesEditor {
                         rows: root.site-rules; enabled: !root.busy;
                         edited(index, key, value) => { root.site-rule-edited(index, key, value); }
                         action(index, action) => { root.site-rule-action(index, action); }
                     }
                     Rectangle { height: 12px; }
-                    if root.selected-group == "字幕翻译": Text { text: "翻译服务、API Key、语言与字幕显示在单独的窗口中配置，保存后立即对播放器生效。"; color: Tokens.muted; font-size: 12px; wrap: word-wrap; }
-                    if root.selected-group == "网络" || root.selected-group == "字幕翻译" || root.selected-group == "安全" || root.selected-group == "浏览器": HorizontalLayout {
+                    // 检查更新不是设置项，只留在主窗口菜单与「软件更新」窗口里。
+                    if root.selected-group == "高级" || root.selected-group == "浏览器" || root.selected-group == "媒体": HorizontalLayout {
                         alignment: start;
-                        if root.selected-group == "网络": HotButton { enabled: !root.busy; label: "管理默认 Cookie"; icon: "security"; clicked => { root.action("default_cookie"); } }
-                        if root.selected-group == "字幕翻译": HotButton { enabled: !root.busy; label: "读取字幕服务配置"; icon: "subtitle"; clicked => { root.action("subtitle"); } }
-                        if root.selected-group == "安全": HotButton { enabled: !root.busy; label: "检查更新"; icon: "refresh"; clicked => { root.action("update"); } }
-                        if root.selected-group == "浏览器": HotButton { enabled: !root.busy; label: "浏览器扩展管理"; icon: "extension"; clicked => { root.action("extension"); } }
+                        if root.selected-group == "高级": AppButton { enabled: !root.busy; label: "管理默认 Cookie"; icon: "security"; clicked => { root.action("default_cookie"); } }
+                        if root.selected-group == "浏览器": AppButton { enabled: !root.busy; label: "浏览器扩展管理"; icon: "extension"; clicked => { root.action("extension"); } }
+                        if root.selected-group == "媒体": AppButton { enabled: !root.busy; label: "字幕翻译服务设置"; icon: "subtitle"; clicked => { root.action("subtitle"); } }
                     }
                 }
             }
@@ -125,8 +149,8 @@ export component SettingsWindow inherits Window {
         }
         DialogFooter {
             status: root.status; tone: root.status-tone;
-            HotButton { label: root.busy ? "关闭" : "取消"; clicked => { root.action("close"); } }
-            HotButton { label: "保存设置"; busy-label: "保存中…"; busy: root.busy; icon: "save"; primary: true; clicked => { root.action("save"); } }
+            AppButton { label: root.busy ? "关闭" : "取消"; clicked => { root.action("close"); } }
+            AppButton { label: "保存设置"; busy-label: "保存中…"; busy: root.busy; icon: "save"; primary: true; clicked => { root.action("save"); } }
         }
     }
 }

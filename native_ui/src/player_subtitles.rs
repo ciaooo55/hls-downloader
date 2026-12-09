@@ -1,7 +1,7 @@
 //! Optional desktop translation. PCM stays on the Core connection; the UI never
 //! receives source credentials or opens the original site's media URL.
 use base64::{engine::general_purpose::STANDARD, Engine};
-use hls_client::{CoreIpcClient, CorePipeRequest, CorePipeResponse};
+use hls_client::{CachedCoreIpcClient, CorePipeRequest, CorePipeResponse};
 use serde_json::{json, Value};
 use std::{
     sync::{mpsc, Arc, Mutex},
@@ -336,72 +336,11 @@ struct Session {
     offset: f64,
 }
 
-const IDLE_CLIENT_REFRESH_AGE: Duration = Duration::from_secs(90);
-
-struct CachedSubtitleClient<C> {
-    inner: Option<(C, Instant)>,
-}
-
-impl<C> Default for CachedSubtitleClient<C> {
-    fn default() -> Self {
-        Self { inner: None }
-    }
-}
-
-impl<C> CachedSubtitleClient<C> {
-    fn clear(&mut self) {
-        self.inner = None;
-    }
-
-    fn is_connected(&self) -> bool {
-        self.inner.is_some()
-    }
-
-    fn request_with(
-        &mut self,
-        now: Instant,
-        request: &CorePipeRequest,
-        mut connect: impl FnMut() -> Result<C, String>,
-        mut send: impl FnMut(&mut C, &CorePipeRequest) -> Result<CorePipeResponse, String>,
-    ) -> Result<CorePipeResponse, String> {
-        if self.inner.as_ref().is_some_and(|(_, last_used)| {
-            now.saturating_duration_since(*last_used) >= IDLE_CLIENT_REFRESH_AGE
-        }) {
-            self.inner = None;
-        }
-        let (mut active, used_cached) = match self.inner.take() {
-            Some((existing, _)) => (existing, true),
-            None => (connect()?, false),
-        };
-        match send(&mut active, request) {
-            Ok(response) => {
-                self.inner = Some((active, Instant::now().max(now)));
-                Ok(response)
-            }
-            Err(error) if !used_cached => Err(error),
-            Err(_) => {
-                let mut fresh = connect()?;
-                let response = send(&mut fresh, request)?;
-                self.inner = Some((fresh, Instant::now().max(now)));
-                Ok(response)
-            }
-        }
-    }
-}
-
-fn request(
-    client: &mut CachedSubtitleClient<CoreIpcClient>,
-    value: Value,
-) -> Result<Value, String> {
-    match client.request_with(
-        Instant::now(),
-        &CorePipeRequest::Subtitle {
-            request_id: 1,
-            request: value,
-        },
-        CoreIpcClient::connect,
-        |conn, req| conn.request(req),
-    )? {
+fn request(client: &mut CachedCoreIpcClient, value: Value) -> Result<Value, String> {
+    match client.request(&CorePipeRequest::Subtitle {
+        request_id: 1,
+        request: value,
+    })? {
         CorePipeResponse::Subtitle { result, .. } if result["ok"] == true => Ok(result),
         CorePipeResponse::Subtitle { result, .. } => Err(result["error"]
             .as_str()
@@ -421,7 +360,7 @@ fn run(input: Arc<Mutex<Input>>, output: Arc<Mutex<Captions>>, wake: mpsc::Recei
             .unwrap_or_default()
             .as_nanos()
     );
-    let mut client = CachedSubtitleClient::default();
+    let mut client = CachedCoreIpcClient::default();
     let mut session: Option<Session> = None;
     let mut failed = None;
     loop {
@@ -1018,117 +957,5 @@ mod tests {
         subtitles.suspend();
         assert_eq!(subtitles.display(1.0), (String::new(), String::new()));
         drop(subtitles);
-    }
-
-    #[test]
-    fn cached_subtitle_client_refreshes_after_idle_and_retries_once_on_broken_cached_pipe() {
-        let t0 = Instant::now();
-        let req = CorePipeRequest::Subtitle {
-            request_id: 1,
-            request: json!({"action": "poll"}),
-        };
-        let ok_response = || CorePipeResponse::Subtitle {
-            request_id: 1,
-            result: json!({"ok": true}),
-        };
-
-        // 1. Transport error on a brand-new connection does NOT reconnect/retry.
-        let mut client = CachedSubtitleClient::<usize>::default();
-        let mut connects = 0usize;
-        let mut sends = Vec::new();
-        let first_err = client.request_with(
-            t0,
-            &req,
-            || {
-                connects += 1;
-                Ok(connects)
-            },
-            |conn, _| {
-                sends.push(*conn);
-                Err("initial pipe broken".into())
-            },
-        );
-        assert!(first_err.is_err());
-        assert_eq!(connects, 1);
-        assert_eq!(sends, vec![1]);
-        assert!(!client.is_connected());
-
-        // 2. Establish cached connection, reuse within < 90s, then recover transparently via
-        //    a single reconnect-and-retry when the cached pipe breaks.
-        client
-            .request_with(
-                t0,
-                &req,
-                || {
-                    connects += 1;
-                    Ok(connects)
-                },
-                |conn, _| {
-                    sends.push(*conn);
-                    Ok(ok_response())
-                },
-            )
-            .unwrap();
-        assert_eq!(connects, 2);
-
-        // Reuse at +45s (< 90s): no new connect.
-        let t1 = t0 + Duration::from_secs(45);
-        client
-            .request_with(
-                t1,
-                &req,
-                || unreachable!("must reuse cached client"),
-                |conn, _| {
-                    assert_eq!(*conn, 2);
-                    Ok(ok_response())
-                },
-            )
-            .unwrap();
-
-        // Cached pipe breaks at +60s (< 90s): reconnects once to conn 3 and succeeds!
-        let t2 = t0 + Duration::from_secs(60);
-        let mut attempt_on_t2 = 0;
-        let recovered = client
-            .request_with(
-                t2,
-                &req,
-                || {
-                    connects += 1;
-                    Ok(connects)
-                },
-                |conn, _| {
-                    attempt_on_t2 += 1;
-                    if *conn == 2 {
-                        Err("Core pipe closed".into())
-                    } else {
-                        assert_eq!(*conn, 3);
-                        Ok(ok_response())
-                    }
-                },
-            )
-            .unwrap();
-        assert!(matches!(recovered, CorePipeResponse::Subtitle { .. }));
-        assert_eq!(attempt_on_t2, 2);
-        assert_eq!(connects, 3);
-
-        // 3. Proactive idle refresh at >= 90s drops conn 3 before sending and opens conn 4 directly.
-        let t3 = t2 + Duration::from_secs(90);
-        let mut seen_after_idle = Vec::new();
-        client
-            .request_with(
-                t3,
-                &req,
-                || {
-                    connects += 1;
-                    Ok(connects)
-                },
-                |conn, _| {
-                    seen_after_idle.push(*conn);
-                    Ok(ok_response())
-                },
-            )
-            .unwrap();
-        assert_eq!(connects, 4);
-        assert_eq!(seen_after_idle, vec![4]);
     }
 }

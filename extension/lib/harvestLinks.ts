@@ -12,7 +12,7 @@ export const HARVEST_CATEGORY_CHIPS: ReadonlyArray< readonly [HarvestLinkCategor
 
 const MEDIA_LINK_EXT = /\.(?:m3u8?|mpd|mp4|m4v|webm|mkv|mov|avi|flv|f4v|3gp|ts|m2ts|m4a|mp3|flac|wav|ogg|oga|opus|aac)(?:$|[?#])/i
 const ARCHIVE_LINK_EXT = /\.(?:zip|7z|rar|tar|tgz|tbz2|txz|gz|bz2|xz|zst|lz4|cab)(?:$|[?#])/i
-const INSTALLER_LINK_EXT = /\.(?:exe|msi|msix|appx|apk|aab|dmg|pkg|deb|rpm|appimage|iso|img|vhd|vhdx|vmdk|qcow2|vsix|nupkg|jar|bin|torrent|metalink|meta4)(?:$|[?#])/i
+const INSTALLER_LINK_EXT = /\.(?:exe|msi|msix|appx|apk|aab|dmg|pkg|deb|rpm|appimage|iso|img|vhd|vhdx|vmdk|qcow2|vsix|nupkg|jar|bin|metalink|meta4)(?:$|[?#])/i
 const DOCUMENT_LINK_EXT = /\.(?:pdf|epub|mobi|azw3|docx?|xlsx?|pptx?|csv|tsv|txt|md|rtf|odt|ods|odp)(?:$|[?#])/i
 
 function resourceNameAndPath(item: Pick<MediaResource, 'url' | 'filename'>): string {
@@ -29,12 +29,11 @@ export function classifyHarvestCategory(
   item: Pick<MediaResource, 'kind' | 'url' | 'mimeType' | 'filename'>,
 ): Exclude<HarvestLinkCategory, 'all'> | 'other' {
   if (item.kind === 'hls' || item.kind === 'dash' || item.kind === 'media') return 'media'
-  if (item.kind === 'magnet') return 'installer'
   const mime = String(item.mimeType || '').toLowerCase()
   const target = resourceNameAndPath(item)
   if (mime.startsWith('video/') || mime.startsWith('audio/') || MEDIA_LINK_EXT.test(target)) return 'media'
   if (ARCHIVE_LINK_EXT.test(target) || /(?:zip|7z|rar|tar|gzip|bzip2)/.test(mime)) return 'archive'
-  if (INSTALLER_LINK_EXT.test(target) || /(?:iso9660|apple-diskimage|msdownload|msi|debian-package|android\.package-archive|bittorrent)/.test(mime)) {
+  if (INSTALLER_LINK_EXT.test(target) || /(?:iso9660|apple-diskimage|msdownload|msi|debian-package|android\.package-archive)/.test(mime)) {
     return 'installer'
   }
   if (DOCUMENT_LINK_EXT.test(target) || /(?:pdf|epub|msword|ms-excel|ms-powerpoint|officedocument|text\/csv)/.test(mime)) {

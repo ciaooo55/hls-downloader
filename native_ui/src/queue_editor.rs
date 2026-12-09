@@ -1,3 +1,4 @@
+use crate::presenter::PowerAction;
 use crate::{QueueWindow, WorkbenchWindow};
 use hls_client::{QueueProfile, DEFAULT_QUEUE_ID};
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
@@ -247,11 +248,10 @@ impl QueueEditor {
         profile.start_time = w.get_start_time().into();
         profile.stop_time = w.get_stop_time().into();
         profile.active_days = format_active_days(&day_flags);
-        profile.completion_action = match w.get_completion_action().as_str() {
-            "关机" => "shutdown",
-            "睡眠" => "sleep",
-            "休眠" => "hibernate",
-            _ => "",
+        // Queues store "" for no action; the combo hands back its label.
+        profile.completion_action = match PowerAction::from_label(&w.get_completion_action()) {
+            Some(PowerAction::None) | None => "",
+            Some(action) => action.code(),
         }
         .into();
         Ok(())
@@ -279,13 +279,10 @@ impl QueueEditor {
         w.set_active_days(format_active_days(&day_flags).into());
         w.set_active_day_flags(ModelRc::new(VecModel::from(day_flags.to_vec())));
         w.set_completion_action(
-            match p.completion_action.as_str() {
-                "shutdown" => "关机",
-                "sleep" => "睡眠",
-                "hibernate" => "休眠",
-                _ => "无操作",
-            }
-            .into(),
+            PowerAction::parse(&p.completion_action)
+                .unwrap_or(PowerAction::None)
+                .label()
+                .into(),
         );
         w.set_can_remove(self.profiles.len() > 1 && p.id != "default");
         w.set_status("".into());

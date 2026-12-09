@@ -10,6 +10,7 @@ autobins = false
 hls-client = { path = "../crates/client" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+percent-encoding = "2.3"
 base64 = "0.23"
 image = { version = "0.25.10", default-features = false, features = ["jpeg"] }
 slint = { version = "=1.17.1", default-features = false, features = ["std", "backend-winit", "renderer-software", "accessibility", "compat-1-2", "raw-window-handle-06", "unstable-winit-030"] }
@@ -21,6 +22,7 @@ windows-sys = { version = "0.59", features = [
     "Win32_Graphics_Gdi",
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_Controls_Dialogs",
+    "Win32_UI_HiDpi",
     "Win32_UI_Shell_Common",
     "Win32_System_Com",
     "Win32_System_DataExchange",
@@ -29,6 +31,10 @@ windows-sys = { version = "0.59", features = [
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ] }
+
+[features]
+# 离屏渲染与视觉夹具（--visual-fixture、HLS_V7_RENDER_*）。只给截图校验脚本用，发布包不带。
+visual-fixtures = []
 
 [[bin]]
 name = "hls-downloader-presenter"

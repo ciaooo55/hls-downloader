@@ -46,10 +46,11 @@ impl SiteRuleDraft {
                 .into()
         };
         let proxy = text("proxy");
-        let mut proxy_mode = text("proxy_mode");
-        if proxy_mode.as_str().trim().is_empty() && !proxy.as_str().trim().is_empty() {
-            proxy_mode = "manual".into();
-        }
+        let proxy_mode = original
+            .get("proxy_mode")
+            .and_then(Value::as_str)
+            .unwrap_or("inherit")
+            .into();
         Self {
             row: SiteRuleRow {
                 host: text("host"),
@@ -138,6 +139,12 @@ pub fn encode(rules: &[SiteRuleDraft], latest: &str) -> Result<String, String> {
             number(&row.speed, u32::MAX, "限速")?.into(),
         );
         let normalized_mode = row.proxy_mode.trim();
+        if !matches!(normalized_mode, "inherit" | "direct" | "system" | "manual") {
+            return Err(format!("第 {} 条规则的代理模式无效", index + 1));
+        }
+        if normalized_mode == "manual" && row.proxy.trim().is_empty() {
+            return Err(format!("第 {} 条规则请填写手动代理地址", index + 1));
+        }
         let effective_proxy = if normalized_mode == "manual" {
             row.proxy.trim()
         } else {
@@ -196,15 +203,10 @@ mod tests {
         assert_eq!(row["referer"], "https://cdn.test/page");
         assert_eq!(row["origin"], "https://cdn.test");
 
-        // Legacy rules with proxy URL and empty proxy_mode map to "manual" on load,
-        // and switching proxy_mode away from "manual" clears the stale proxy URL on encode.
-        let mut legacy =
-            SiteRuleDraft::parse(r#"[{"host":"cdn.test","proxy":"http://localhost:8080"}]"#)
-                .unwrap();
-        assert_eq!(legacy[0].row.proxy_mode.as_str(), "manual");
-        legacy[0].edit("proxy_mode", "");
-        let cleared: Value = serde_json::from_str(&encode(&legacy, "").unwrap()).unwrap();
-        assert_eq!(cleared[0]["proxy_mode"], "");
+        let mut edited = SiteRuleDraft::parse(raw).unwrap();
+        edited[0].edit("proxy_mode", "inherit");
+        let cleared: Value = serde_json::from_str(&encode(&edited, "").unwrap()).unwrap();
+        assert_eq!(cleared[0]["proxy_mode"], "inherit");
         assert_eq!(cleared[0]["proxy"], "");
     }
 

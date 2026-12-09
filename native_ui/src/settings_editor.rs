@@ -4,99 +4,379 @@ use serde_json::Value;
 use slint::{Model, ModelRc, VecModel};
 use std::collections::BTreeMap;
 
-pub const GROUPS: &[&str] = &[
-    "通用",
-    "下载",
-    "计划",
-    "网络",
-    "媒体",
-    "字幕翻译",
-    "BT",
-    "投屏与推送",
-    "安全",
-    "浏览器",
-    "外观",
-];
+/// Settings pages. `ui/settings.slint` uses the label itself as the page identifier
+/// (`selected-group`, `group-selected(string)`); `label`/`from_label` are the only
+/// place that string maps back to a group.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SettingsGroup {
+    General,
+    Download,
+    Schedule,
+    Browser,
+    Media,
+    Advanced,
+}
 
-// Each entry names an existing Core setting. Saving sends only edited keys so
-// settings changed by the browser or another UI window are preserved.
-const FIELDS: &[(&str, &str, &str)] = &[
-    ("通用", "download_dir", "默认下载目录"),
-    ("通用", "temp_dir", "缓存与过程文件目录"),
-    ("通用", "auto_category", "自动分类目录"),
-    ("通用", "category_dir_media", "媒体目录"),
-    ("通用", "category_dir_program", "程序目录"),
-    ("通用", "category_dir_archive", "压缩包目录"),
-    ("通用", "category_dir_other", "其他目录"),
-    ("通用", "clipboard_watch", "监视剪贴板"),
-    ("通用", "resume_interrupted", "恢复未完成任务"),
-    ("通用", "start_on_login", "开机启动"),
-    ("通用", "completion_sound_enabled", "完成提示音"),
-    ("通用", "progress_window_enabled", "下载进度窗口"),
-    ("通用", "complete_popup_enabled", "完成通知"),
-    ("下载", "default_concurrency", "默认并发连接数"),
-    ("下载", "queue_max", "最大同时任务数"),
-    ("下载", "speed_limit_enabled", "启用全局限速"),
-    ("下载", "speed_limit_kib", "全局限速 KiB/s（0 不限制）"),
-    (
-        "下载",
+impl SettingsGroup {
+    pub const ALL: [Self; 6] = [
+        Self::General,
+        Self::Download,
+        Self::Schedule,
+        Self::Browser,
+        Self::Media,
+        Self::Advanced,
+    ];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::General => "通用",
+            Self::Download => "下载",
+            Self::Schedule => "计划",
+            Self::Browser => "浏览器",
+            Self::Media => "媒体",
+            Self::Advanced => "高级",
+        }
+    }
+
+    pub fn from_label(label: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|group| group.label() == label)
+    }
+}
+
+use SettingsGroup::{Advanced, Browser, Download, General, Media, Schedule};
+
+/// One row on a settings page: the Core setting it edits, the card (section) it sits in,
+/// its name, and a one-line explanation shown under the name (units, what 0 or empty means).
+struct FieldSpec {
+    group: SettingsGroup,
+    section: &'static str,
+    key: &'static str,
+    label: &'static str,
+    hint: &'static str,
+}
+
+const fn field(
+    group: SettingsGroup,
+    section: &'static str,
+    key: &'static str,
+    label: &'static str,
+    hint: &'static str,
+) -> FieldSpec {
+    FieldSpec {
+        group,
+        section,
+        key,
+        label,
+        hint,
+    }
+}
+
+// Each entry names an existing Core setting; order is display order. Saving sends only
+// edited keys so settings changed by the browser or another UI window are preserved.
+// Not listed on purpose: `task_sort` (set by the workbench column headers) and
+// `preferred_cast_device_id` (remembered from the last cast device).
+const FIELDS: &[FieldSpec] = &[
+    field(General, "启动", "start_on_login", "登录 Windows 时启动", ""),
+    field(
+        General,
+        "启动",
+        "resume_interrupted",
+        "启动时继续未完成的任务",
+        "",
+    ),
+    field(
+        General,
+        "启动",
+        "clipboard_watch",
+        "监视剪贴板",
+        "复制下载链接时提示新建任务",
+    ),
+    field(
+        General,
+        "通知",
+        "progress_window_enabled",
+        "显示下载进度浮窗",
+        "主窗口未打开时显示在屏幕右下角",
+    ),
+    field(
+        General,
+        "通知",
+        "complete_popup_enabled",
+        "下载完成时通知",
+        "",
+    ),
+    field(
+        General,
+        "通知",
+        "open_folder_on_complete",
+        "完成后打开保存位置",
+        "每个任务完成后自动打开所在文件夹",
+    ),
+    field(
+        General,
+        "通知",
+        "completion_sound_enabled",
+        "完成提示音",
+        "",
+    ),
+    field(General, "外观", "theme_mode", "主题", ""),
+    field(
+        General,
+        "外观",
+        "reduce_motion",
+        "减少动态效果",
+        "关闭窗口和列表的过渡动画",
+    ),
+    field(Download, "保存位置", "download_dir", "默认保存位置", ""),
+    field(
+        Download,
+        "保存位置",
+        "auto_category",
+        "按类型分开保存",
+        "媒体、程序、压缩包和其他文件分别存到下面的文件夹",
+    ),
+    field(Download, "保存位置", "category_dir_media", "媒体", ""),
+    field(Download, "保存位置", "category_dir_program", "程序", ""),
+    field(Download, "保存位置", "category_dir_archive", "压缩包", ""),
+    field(Download, "保存位置", "category_dir_other", "其他", ""),
+    field(
+        Download,
+        "保存位置",
+        "temp_dir",
+        "临时文件位置",
+        "下载中的分片与合并过程文件",
+    ),
+    field(
+        Download,
+        "连接",
+        "default_concurrency",
+        "每个任务的连接数",
+        "",
+    ),
+    field(Download, "连接", "queue_max", "同时下载的任务数", ""),
+    field(
+        Download,
+        "连接",
+        "auto_retry_max",
+        "失败后自动重试次数",
+        "0 表示不自动重试",
+    ),
+    field(
+        Download,
+        "速度",
+        "speed_limit_enabled",
+        "限制下载速度",
+        "主窗口状态栏也可以一键开关",
+    ),
+    field(
+        Download,
+        "速度",
+        "speed_limit_kib",
+        "速度上限",
+        "单位 KiB/s，作用于全部任务",
+    ),
+    field(
+        Download,
+        "速度",
         "hourly_quota_mib",
-        "滚动每小时流量配额 MiB（0 不限制）",
+        "每小时流量上限",
+        "单位 MiB，按最近 60 分钟统计；0 表示不限制",
     ),
-    ("下载", "http_chunk_size_mb", "HTTP 分段大小 MiB"),
-    ("下载", "auto_retry_max", "失败自动重试次数"),
-    ("下载", "existing_file_policy", "同名文件处理"),
-    ("下载", "allow_duplicate", "默认允许重复"),
-    ("下载", "keep_temp_files", "保留过程文件"),
-    ("计划", "schedule_enabled", "启用定时限速"),
-    ("计划", "schedule_start", "限速开始 HH:mm"),
-    ("计划", "schedule_end", "限速结束 HH:mm"),
-    ("计划", "schedule_kib", "计划限速 KiB/s"),
-    ("计划", "queue_auto_start_enabled", "队列自动开始"),
-    ("计划", "queue_auto_start_time", "自动开始时间 HH:mm"),
-    ("计划", "queue_auto_stop_enabled", "队列自动停止"),
-    ("计划", "queue_auto_stop_time", "自动停止时间 HH:mm"),
-    (
-        "计划",
+    field(Download, "文件", "existing_file_policy", "遇到同名文件", ""),
+    field(
+        Download,
+        "文件",
+        "allow_duplicate",
+        "允许重复添加同一地址",
+        "",
+    ),
+    field(
+        Download,
+        "文件",
+        "keep_temp_files",
+        "保留过程文件",
+        "完成后不删除分片和临时文件，便于排查问题",
+    ),
+    field(
+        Schedule,
+        "定时限速",
+        "schedule_enabled",
+        "按时段限速",
+        "时段内改用下面的速度上限",
+    ),
+    field(
+        Schedule,
+        "定时限速",
+        "schedule_start",
+        "开始时间",
+        "24 小时制，例如 09:00",
+    ),
+    field(
+        Schedule,
+        "定时限速",
+        "schedule_end",
+        "结束时间",
+        "24 小时制，例如 18:00",
+    ),
+    field(
+        Schedule,
+        "定时限速",
+        "schedule_kib",
+        "时段内速度上限",
+        "单位 KiB/s",
+    ),
+    field(
+        Schedule,
+        "队列",
+        "queue_auto_start_enabled",
+        "定时开始下载队列",
+        "",
+    ),
+    field(
+        Schedule,
+        "队列",
+        "queue_auto_start_time",
+        "开始时间",
+        "24 小时制，例如 02:00",
+    ),
+    field(
+        Schedule,
+        "队列",
+        "queue_auto_stop_enabled",
+        "定时停止下载队列",
+        "",
+    ),
+    field(
+        Schedule,
+        "队列",
+        "queue_auto_stop_time",
+        "停止时间",
+        "24 小时制，例如 07:00",
+    ),
+    field(
+        Schedule,
+        "队列",
         "queue_active_days",
-        "活动日（周一为 1，以逗号分隔）",
+        "生效日",
+        "周一为 1、周日为 7，用逗号分隔，例如 1,2,3,4,5",
     ),
-    ("计划", "completion_power_action", "全部完成后"),
-    ("网络", "proxy_mode", "代理模式"),
-    ("网络", "proxy_url", "代理地址"),
-    ("网络", "proxy_bypass", "直连地址列表"),
-    ("网络", "default_user_agent", "默认 User-Agent"),
-    ("网络", "default_referer", "默认 Referer"),
-    ("网络", "default_origin", "默认 Origin"),
-    ("网络", "allowed_hosts", "允许使用手动凭据的站点"),
-    ("媒体", "ffmpeg_path", "FFmpeg 路径（留空使用随包组件）"),
-    (
-        "媒体",
-        "live_record_max_minutes",
-        "直播最大录制分钟数（0 不限制）",
+    field(
+        Schedule,
+        "完成后",
+        "completion_power_action",
+        "全部下载完成后",
+        "单个队列可在队列管理里另设",
     ),
-    ("媒体", "download_subtitles", "下载关联字幕"),
-    ("媒体", "skip_ad_segments", "跳过已识别广告分段"),
-    ("媒体", "hls_remux_ts_to_mp4", "将 TS 点播无损封装为 MP4"),
-    ("BT", "torrent_watch", "种子监视目录"),
-    ("BT", "torrent_watch_enabled", "监视新种子"),
-    ("BT", "bt_max_connections", "最大 Peer 连接数"),
-    ("BT", "bt_enable_dht", "启用 DHT 节点发现"),
-    ("投屏与推送", "tvbox_endpoint", "TVBox 接收端地址"),
-    ("投屏与推送", "preferred_cast_device_id", "默认投屏设备 ID"),
-    ("安全", "av_scan_enabled", "下载后扫描"),
-    ("安全", "av_scan_command", "扫描命令"),
-    ("安全", "av_scan_fail_on_threat", "发现威胁时阻止打开"),
-    ("浏览器", "takeover_enabled", "启用浏览器接管"),
-    ("浏览器", "takeover_minimum_bytes", "自动接管最小字节数"),
-    (
-        "浏览器",
+    field(
+        Browser,
+        "下载接管",
+        "takeover_enabled",
+        "接管浏览器下载",
+        "",
+    ),
+    field(
+        Browser,
+        "下载接管",
+        "takeover_minimum_bytes",
+        "最小接管大小",
+        "单位字节；更小的文件仍由浏览器下载",
+    ),
+    field(
+        Browser,
+        "下载接管",
         "quick_download_enabled",
-        "浏览器接管静默直下（不弹确认框）",
+        "接管后直接开始",
+        "不弹出确认窗口",
     ),
-    ("外观", "theme_mode", "主题"),
-    ("外观", "reduce_motion", "减少动态效果"),
-    ("外观", "task_sort", "任务排序"),
+    field(
+        Media,
+        "流媒体",
+        "hls_remux_ts_to_mp4",
+        "将 TS 封装为 MP4",
+        "点播 HLS 无损转换，不重新编码",
+    ),
+    field(
+        Media,
+        "流媒体",
+        "skip_ad_segments",
+        "跳过已识别的广告分段",
+        "",
+    ),
+    field(Media, "流媒体", "download_subtitles", "同时下载字幕", ""),
+    field(
+        Media,
+        "流媒体",
+        "live_record_max_minutes",
+        "直播最长录制时长",
+        "单位分钟，0 表示不限制",
+    ),
+    field(
+        Media,
+        "组件",
+        "ffmpeg_path",
+        "FFmpeg 位置",
+        "留空使用随附的 FFmpeg",
+    ),
+    field(
+        Media,
+        "投屏",
+        "tvbox_endpoint",
+        "TVBox 接收地址",
+        "仅使用 TVBox 时填写",
+    ),
+    field(Advanced, "网络代理", "proxy_mode", "代理", ""),
+    field(
+        Advanced,
+        "网络代理",
+        "proxy_url",
+        "代理服务器",
+        "例如 http://127.0.0.1:7890",
+    ),
+    field(
+        Advanced,
+        "网络代理",
+        "proxy_bypass",
+        "不使用代理的地址",
+        "多个地址用逗号分隔",
+    ),
+    field(
+        Advanced,
+        "请求",
+        "default_user_agent",
+        "User-Agent",
+        "留空使用内置值",
+    ),
+    field(Advanced, "请求", "default_referer", "Referer", "留空不发送"),
+    field(Advanced, "请求", "default_origin", "Origin", "留空不发送"),
+    field(
+        Advanced,
+        "请求",
+        "allowed_hosts",
+        "允许使用手动凭据的站点",
+        "多个域名用逗号分隔；留空不限制",
+    ),
+    field(
+        Advanced,
+        "请求",
+        "http_chunk_size_mb",
+        "HTTP 分段大小",
+        "单位 MiB",
+    ),
+    field(Advanced, "安全", "av_scan_enabled", "下载完成后扫描", ""),
+    field(
+        Advanced,
+        "安全",
+        "av_scan_command",
+        "扫描命令",
+        "留空使用 Windows Defender；自定义命令须包含 {file}",
+    ),
+    field(
+        Advanced,
+        "安全",
+        "av_scan_fail_on_threat",
+        "发现威胁时禁止打开",
+        "",
+    ),
 ];
 
 // Choice settings keep Core values in storage and show product copy in the UI.
@@ -113,22 +393,7 @@ pub(crate) fn choice_options(key: &str) -> &'static [(&'static str, &'static str
             ("overwrite", "覆盖已有文件"),
             ("skip", "跳过下载"),
         ],
-        "completion_power_action" => &[
-            ("none", "无操作"),
-            ("shutdown", "关机"),
-            ("sleep", "睡眠"),
-            ("hibernate", "休眠"),
-        ],
-        "task_sort" => &[
-            ("queue:asc", "队列顺序"),
-            ("name:asc", "名称 A→Z"),
-            ("name:desc", "名称 Z→A"),
-            ("progress:asc", "进度从低到高"),
-            ("size:asc", "大小从小到大"),
-            ("size:desc", "大小从大到小"),
-            ("status:asc", "按状态"),
-            ("speed:desc", "速度从快到慢"),
-        ],
+        "completion_power_action" => &crate::presenter::POWER_ACTION_CHOICES,
         _ => &[],
     }
 }
@@ -152,18 +417,13 @@ pub struct SettingsEditor {
 }
 
 fn settings_values(response: &CorePipeResponse) -> BTreeMap<String, Value> {
-    let mut values: BTreeMap<_, _> = serde_json::to_value(response)
+    // Core already strips proxy passwords from every settings response.
+    serde_json::to_value(response)
         .ok()
         .and_then(|value| value.as_object().cloned())
         .unwrap_or_default()
         .into_iter()
-        .collect();
-    if let Some(Value::String(url)) = values.get_mut("proxy_url") {
-        // Older Core versions can return the full URL. Keep only the editable vault identity.
-        *url = hls_client::url_credentials::map_url_passwords(url, true, |_, _| Ok(()))
-            .unwrap_or_default();
-    }
-    values
+        .collect()
 }
 
 impl SettingsEditor {
@@ -174,9 +434,9 @@ impl SettingsEditor {
         let window = SettingsWindow::new()?;
         crate::native_window::inherit_appearance(&window, parent);
         window.set_groups(ModelRc::new(VecModel::from(
-            GROUPS
+            SettingsGroup::ALL
                 .iter()
-                .map(|group| (*group).into())
+                .map(|group| group.label().into())
                 .collect::<Vec<_>>(),
         )));
         let values = settings_values(response);
@@ -200,7 +460,7 @@ impl SettingsEditor {
             rules_changed: false,
         };
         editor.render_rules();
-        editor.render("通用");
+        editor.render(General);
         Ok(editor)
     }
 
@@ -214,7 +474,7 @@ impl SettingsEditor {
 
     pub fn discard_unsaved_secrets(&mut self) {
         if self.dirty.remove("proxy_url").is_some() || self.invalid.remove("proxy_url").is_some() {
-            self.render(&self.window.get_selected_group());
+            self.render(self.selected_group());
         }
     }
 
@@ -226,16 +486,22 @@ impl SettingsEditor {
             self.invalid
                 .insert(key.into(), (draft.into(), error.clone()));
             if key == "proxy_url" {
-                self.render(&self.window.get_selected_group());
+                self.render(self.selected_group());
             }
             return Err(error);
         }
-        // 下拉框显示中文选项，保存时换回 Core 使用的取值。
-        let text = choice_options(key)
-            .iter()
-            .find(|(_, label)| *label == text)
-            .map(|(code, _)| *code)
-            .unwrap_or(text);
+        // A choice field hands back the label it shows; `choice_options` is the one
+        // table that maps it to the Core value.
+        let options = choice_options(key);
+        let text = if options.is_empty() {
+            text
+        } else {
+            options
+                .iter()
+                .find(|(_, label)| *label == text)
+                .map(|(code, _)| *code)
+                .ok_or("未知选项")?
+        };
         let value = match original {
             Value::Bool(_) => Value::Bool(text.parse().map_err(|_| "开关值无效")?),
             Value::Number(_) => {
@@ -257,13 +523,12 @@ impl SettingsEditor {
         } else {
             self.dirty.insert(key.to_owned(), value.clone());
         }
-        let options = choice_options(key);
         if !options.is_empty() {
             use slint::Model;
             let current_code = value.as_str().unwrap_or_default();
             let choice_index = options
                 .iter()
-                .position(|(code, label)| *code == current_code || *label == current_code)
+                .position(|(code, _)| *code == current_code)
                 .unwrap_or(0) as i32;
             let display_label = choice_label(key, current_code);
             let fields = self.window.get_fields();
@@ -281,7 +546,8 @@ impl SettingsEditor {
         Ok(())
     }
 
-    fn build_field(&self, key: &str, label: &str) -> Option<SettingField> {
+    fn build_field(&self, spec: &FieldSpec) -> Option<SettingField> {
+        let key = spec.key;
         let value = self.dirty.get(key).or_else(|| self.values.get(key))?;
         let options = choice_options(key);
         let choices: Vec<&str> = options.iter().map(|(_, label)| *label).collect();
@@ -291,7 +557,7 @@ impl SettingsEditor {
             let current = value.as_str().unwrap_or_default();
             options
                 .iter()
-                .position(|(code, opt_label)| *code == current || *opt_label == current)
+                .position(|(code, _)| *code == current)
                 .unwrap_or(0) as i32
         };
         let kind = if value.is_boolean() {
@@ -300,57 +566,16 @@ impl SettingsEditor {
             "number"
         } else if !choices.is_empty() {
             "choice"
-        } else if key.ends_with("_dir")
-            || key.starts_with("category_dir_")
-            || key == "torrent_watch"
-        {
+        } else if key.ends_with("_dir") || key.starts_with("category_dir_") {
             "directory"
         } else {
             "text"
         };
         Some(SettingField {
-            section: match key {
-                "download_dir"
-                | "temp_dir"
-                | "auto_category"
-                | "category_dir_media"
-                | "category_dir_program"
-                | "category_dir_archive"
-                | "category_dir_other" => "文件存储",
-                "clipboard_watch" | "resume_interrupted" | "start_on_login" => "启动与常规行为",
-                "completion_sound_enabled"
-                | "progress_window_enabled"
-                | "complete_popup_enabled" => "提示与通知",
-                "default_concurrency"
-                | "queue_max"
-                | "speed_limit_enabled"
-                | "speed_limit_kib"
-                | "hourly_quota_mib"
-                | "http_chunk_size_mb" => "传输与带宽",
-                "auto_retry_max"
-                | "existing_file_policy"
-                | "allow_duplicate"
-                | "keep_temp_files" => "重试与文件处理",
-                "schedule_enabled" | "schedule_start" | "schedule_end" | "schedule_kib" => {
-                    "定时限速"
-                }
-                "queue_auto_start_enabled"
-                | "queue_auto_start_time"
-                | "queue_auto_stop_enabled"
-                | "queue_auto_stop_time"
-                | "queue_active_days"
-                | "completion_power_action" => "队列计划",
-                "proxy_mode" | "proxy_url" | "proxy_bypass" => "代理连接",
-                "default_user_agent" | "default_referer" | "default_origin" | "allowed_hosts" => {
-                    "请求与凭据"
-                }
-                "theme_mode" | "reduce_motion" => "界面显示",
-                "task_sort" => "任务列表",
-                _ => "常规设置",
-            }
-            .into(),
+            section: spec.section.into(),
+            hint: spec.hint.into(),
             key: key.into(),
-            label: label.into(),
+            label: spec.label.into(),
             value: self
                 .invalid
                 .get(key)
@@ -374,41 +599,45 @@ impl SettingsEditor {
         })
     }
 
-    pub fn render(&self, group: &str) {
-        if self.window.get_selected_group().as_str() != group {
-            self.window.set_selected_group(group.into());
+    /// The page Slint currently shows.
+    pub fn selected_group(&self) -> SettingsGroup {
+        SettingsGroup::from_label(&self.window.get_selected_group()).unwrap_or(General)
+    }
+
+    pub fn render(&self, group: SettingsGroup) {
+        if self.window.get_selected_group().as_str() != group.label() {
+            self.window.set_selected_group(group.label().into());
         }
         let fields = FIELDS
             .iter()
-            .filter(|(category, _, _)| *category == group)
-            .filter_map(|(_, key, label)| self.build_field(key, label))
+            .filter(|spec| spec.group == group)
+            .filter_map(|spec| self.build_field(spec))
             .collect::<Vec<_>>();
         self.window.set_fields(ModelRc::new(VecModel::from(fields)));
     }
 
-    fn sync_clean_fields(&self, group: &str) {
-        let expected: Vec<(&str, &str)> = FIELDS
+    fn sync_clean_fields(&self, group: SettingsGroup) {
+        let expected: Vec<&FieldSpec> = FIELDS
             .iter()
-            .filter(|(category, _, _)| *category == group)
-            .filter(|(_, key, _)| self.dirty.contains_key(*key) || self.values.contains_key(*key))
-            .map(|(_, key, label)| (*key, *label))
+            .filter(|spec| spec.group == group)
+            .filter(|spec| self.dirty.contains_key(spec.key) || self.values.contains_key(spec.key))
             .collect();
         let fields = self.window.get_fields();
         let layout_matches = fields.row_count() == expected.len()
             && (0..expected.len()).all(|idx| {
                 fields
                     .row_data(idx)
-                    .is_some_and(|row| row.key.as_str() == expected[idx].0)
+                    .is_some_and(|row| row.key.as_str() == expected[idx].key)
             });
         if !layout_matches {
             self.render(group);
             return;
         }
-        for (idx, (key, label)) in expected.into_iter().enumerate() {
-            if self.dirty.contains_key(key) || self.invalid.contains_key(key) {
+        for (idx, spec) in expected.into_iter().enumerate() {
+            if self.dirty.contains_key(spec.key) || self.invalid.contains_key(spec.key) {
                 continue;
             }
-            if let Some(updated) = self.build_field(key, label) {
+            if let Some(updated) = self.build_field(spec) {
                 let changed = fields.row_data(idx).is_none_or(|current| {
                     current.value != updated.value
                         || current.checked != updated.checked
@@ -548,11 +777,11 @@ impl SettingsEditor {
                 }
             }
         }
-        let selected_group = self.window.get_selected_group().to_string();
+        let selected_group = self.selected_group();
         if saved || (!self.has_unsaved_changes() && !self.has_validation_errors()) {
-            self.render(&selected_group);
+            self.render(selected_group);
         } else {
-            self.sync_clean_fields(&selected_group);
+            self.sync_clean_fields(selected_group);
         }
     }
 
@@ -560,8 +789,8 @@ impl SettingsEditor {
         if let Some((key, (_, error))) = self.invalid.first_key_value() {
             let label = FIELDS
                 .iter()
-                .find(|(_, field, _)| *field == key)
-                .map(|(_, _, label)| *label)
+                .find(|spec| spec.key == key)
+                .map(|spec| spec.label)
                 .unwrap_or(key);
             return Err(format!("{label}：{error}"));
         }
@@ -623,7 +852,6 @@ fn storage_changes(
             "takeover_enabled" => "browser_takeover_enabled",
             "takeover_minimum_bytes" => "browser_takeover_minimum_bytes",
             "quick_download_enabled" => "browser_quick_download_enabled",
-            "legal_accepted" => "legal_terms_accepted",
             "speed_limit_enabled" => "download_speed_limit_enabled",
             "speed_limit_kib" => "download_speed_limit_kib",
             "hourly_quota_mib" => "download_hourly_quota_mib",
@@ -633,8 +861,6 @@ fn storage_changes(
             "schedule_kib" => "download_speed_schedule_kib",
             "auto_category" => "auto_category_dirs",
             "queue_max" => "queue_max_active",
-            "torrent_watch" => "torrent_watch_dir",
-            "torrent_watch_enabled" => "watch_torrents",
             "progress_window_enabled" => "download_progress_window_enabled",
             "complete_popup_enabled" => "download_complete_popup_enabled",
             "resume_interrupted" => "resume_interrupted_on_startup",
@@ -700,13 +926,14 @@ mod tests {
     }
 
     #[test]
-    fn settings_keep_only_the_passwordless_proxy_identity() {
+    fn settings_keep_the_passwordless_proxy_identity() {
         let clean = "http://user@proxy:8080";
-        for proxy in [clean, "http://user:p%40ss@proxy:8080"] {
+        {
+            let proxy = clean;
             let response = serde_json::from_value(serde_json::json!({
                 "type": "settings", "request_id": 1, "proxy_url": proxy,
                 "takeover_enabled": true, "takeover_minimum_bytes": 0,
-                "legal_accepted": true, "speed_limit_kib": 0, "download_dir": ""
+                "speed_limit_kib": 0, "download_dir": ""
             }))
             .unwrap();
             let values = settings_values(&response);
@@ -750,21 +977,14 @@ mod tests {
         assert!(!result.contains_key("quick_download_enabled"));
         assert!(FIELDS
             .iter()
-            .any(|(group, key, _)| *group == "下载" && *key == "speed_limit_enabled"));
+            .any(|spec| spec.group == Download && spec.key == "speed_limit_enabled"));
         assert!(FIELDS
             .iter()
-            .any(|(group, key, _)| *group == "浏览器" && *key == "quick_download_enabled"));
+            .any(|spec| spec.group == Browser && spec.key == "quick_download_enabled"));
     }
 
     #[test]
-    fn transactional_edits_stage_booleans_and_numbers_together_and_omit_bt_upload_limit() {
-        assert!(!FIELDS
-            .iter()
-            .any(|(_, key, _)| *key == "bt_upload_limit_kib"));
-        assert!(FIELDS
-            .iter()
-            .any(|(group, key, _)| *group == "BT" && *key == "bt_max_connections"));
-
+    fn transactional_edits_stage_booleans_and_numbers_together() {
         crate::offscreen::OffscreenPlatform::init_test();
         let parent = crate::WorkbenchWindow::new().unwrap();
         let response: CorePipeResponse = serde_json::from_value(serde_json::json!({
@@ -779,7 +999,6 @@ mod tests {
             "schedule_enabled": false,
             "schedule_start": "00:00",
             "default_concurrency": 8,
-            "legal_accepted": true,
             "speed_limit_enabled": false,
             "speed_limit_kib": 0,
             "download_dir": "D:\\Downloads"
@@ -840,7 +1059,6 @@ mod tests {
             "schedule_enabled": false,
             "schedule_start": "00:00",
             "default_concurrency": 8,
-            "legal_accepted": true,
             "speed_limit_enabled": true,
             "speed_limit_kib": 2048,
             "download_dir": "D:\\Downloads"
@@ -868,7 +1086,6 @@ mod tests {
             "schedule_enabled": false,
             "schedule_start": "00:00",
             "default_concurrency": 8,
-            "legal_accepted": true,
             "speed_limit_enabled": false,
             "speed_limit_kib": 0,
             "download_dir": "D:\\Downloads",
@@ -887,12 +1104,12 @@ mod tests {
                 .unwrap()
         };
 
-        editor.render("下载");
+        editor.render(Download);
         let policy = find_choice(&editor, "existing_file_policy");
         assert_eq!(policy.choice_index, 2);
         assert_eq!(policy.value.as_str(), "跳过下载");
 
-        editor.render("网络");
+        editor.render(Advanced);
         let proxy = find_choice(&editor, "proxy_mode");
         assert_eq!(proxy.choice_index, 2);
         assert_eq!(proxy.value.as_str(), "手动代理");
@@ -902,7 +1119,7 @@ mod tests {
         assert_eq!(updated_proxy.choice_index, 0);
         assert_eq!(updated_proxy.value.as_str(), "直连");
 
-        editor.render("外观");
+        editor.render(General);
         let theme = find_choice(&editor, "theme_mode");
         assert_eq!(theme.choice_index, 2);
         assert_eq!(theme.value.as_str(), "深色");
@@ -927,7 +1144,6 @@ mod tests {
             "schedule_end": "06:00",
             "default_concurrency": 8,
             "auto_retry_max": 3,
-            "legal_accepted": true,
             "speed_limit_enabled": false,
             "speed_limit_kib": 0,
             "download_dir": "D:\\Downloads",
@@ -948,7 +1164,7 @@ mod tests {
 
         // 1. Clean editor on "下载": external HUD speed limit change re-renders controls immediately
         //    and keeps dirty state clean (without inverting subsequent edits).
-        editor.render("下载");
+        editor.render(Download);
         assert_eq!(editor.window.get_selected_group().as_str(), "下载");
         assert!(!find_field(&editor, "speed_limit_enabled").checked);
         assert_eq!(find_field(&editor, "speed_limit_kib").value.as_str(), "0");
@@ -967,7 +1183,6 @@ mod tests {
             "schedule_end": "06:00",
             "default_concurrency": 8,
             "auto_retry_max": 3,
-            "legal_accepted": true,
             "speed_limit_enabled": true,
             "speed_limit_kib": 1024,
             "download_dir": "E:\\UpdatedDownloads",
@@ -1001,9 +1216,9 @@ mod tests {
         editor.edit("default_concurrency", "16").unwrap();
         editor.edit("speed_limit_kib", "2048").unwrap();
         editor.edit("category_dir_media", "F:\\MyMedia").unwrap();
-        editor.render("计划");
+        editor.render(Schedule);
         assert!(editor.edit("schedule_start", "25:99").is_err());
-        editor.render("计划");
+        editor.render(Schedule);
         assert!(editor.has_unsaved_changes());
         assert!(editor.has_validation_errors());
 
@@ -1023,7 +1238,6 @@ mod tests {
             "schedule_end": "07:30",
             "default_concurrency": 8,
             "auto_retry_max": 5,
-            "legal_accepted": true,
             "speed_limit_enabled": true,
             "speed_limit_kib": 512,
             "download_dir": "E:\\UpdatedDownloads",
@@ -1048,7 +1262,7 @@ mod tests {
         assert!(!editor.has_validation_errors());
 
         // Switch to "下载": user's dirty edits (16, 2048) stay intact while external auto_retry_max=5 is shown!
-        editor.render("下载");
+        editor.render(Download);
         assert_eq!(
             find_field(&editor, "default_concurrency").value.as_str(),
             "16"

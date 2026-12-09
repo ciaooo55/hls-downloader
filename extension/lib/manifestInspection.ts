@@ -20,7 +20,8 @@ function inspectionHeaders(
   values: Record<string, string> | undefined,
   contextual: Record<string, string> = {},
 ): Record<string, string> {
-  const headers = replayableRequestHeaders(values)
+  // The extension's own manifest fetch stays inside the browser that sent these.
+  const headers = replayableRequestHeaders(values, true)
   for (const name of Object.keys(headers)) {
     if (name === 'user-agent' || name.startsWith('sec-')) delete headers[name]
   }

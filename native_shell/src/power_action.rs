@@ -71,12 +71,20 @@ pub fn confirm() -> Result<bool, String> {
     }
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg(test)]
 pub fn schedule(action: &str, delay_secs: u64) -> Result<(), String> {
-    schedule_with_title(action, "", delay_secs)
+    schedule_with_title(action, "", delay_secs, || true)
 }
 
-pub fn schedule_with_title(action: &str, title: &str, delay_secs: u64) -> Result<(), String> {
+/// Arms `action` after `delay_secs`. `still_due` re-checks the trigger condition when
+/// the countdown ends (work started during the countdown must not be cut off by a
+/// shutdown); when it returns false the action is dropped without running.
+pub fn schedule_with_title(
+    action: &str,
+    title: &str,
+    delay_secs: u64,
+    still_due: impl FnOnce() -> bool + Send + 'static,
+) -> Result<(), String> {
     let action = normalize(action)?.to_string();
     let wait = delay_secs.max(1);
     let generation = replace_pending(
@@ -92,7 +100,9 @@ pub fn schedule_with_title(action: &str, title: &str, delay_secs: u64) -> Result
             thread::sleep(Duration::from_secs(1));
         }
         if let Some(action) = take_pending_generation(generation) {
-            let _ = execute(&action);
+            if still_due() {
+                let _ = execute(&action);
+            }
         }
     });
     Ok(())

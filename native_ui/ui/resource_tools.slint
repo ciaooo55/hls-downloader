@@ -1,5 +1,5 @@
 import { ListView, LineEdit } from "std-widgets.slint";
-import { Tokens, HotButton, FieldLabel, HotCheckBox, HotScrollView, HotComboBox, ScrollCue } from "theme.slint";
+import { Tokens, AppButton, FieldLabel, HotCheckBox, HotScrollView, HotComboBox, ScrollCue } from "theme.slint";
 import { DialogFooter } from "dialog_components.slint";
 import { WorkbenchIcon } from "workbench_components.slint";
 
@@ -7,8 +7,8 @@ export struct ResourceRow { id: string, label: string, detail: string, selected:
 
 export component ResourceToolsWindow inherits Window {
     icon: @image-url("../../assets/app-icon.png");
-    title: root.mode == "zip" ? "ZIP 内容预览" : root.mode == "crawl" ? "抓站与同步项目" : root.mode == "torrent" ? "种子文件选择" : "页面资源抓取";
-    background: Tokens.canvas; default-font-family: Tokens.type-face; default-font-size: 13px;
+    title: root.mode == "zip" ? "ZIP 内容预览" : root.mode == "crawl" ? "抓站与同步项目" : "页面资源抓取";
+    background: Tokens.dialog; default-font-family: Tokens.type-face; default-font-size: Tokens.text-body;
     preferred-width: 880px; preferred-height: 650px; min-width: 640px;
     // 最小高度跟随内容：各模式下表单、标题、摘要与列表最小高度都能完整放下，最小尺寸时不裁切。
     min-height: max(420px, main-layout.min-height);
@@ -31,7 +31,6 @@ export component ResourceToolsWindow inherits Window {
     in-out property <int> project-index: 0;
     in property <[string]> projects;
     in property <[ResourceRow]> rows;
-    in property <bool> has-torrent-selection;
     in property <bool> busy;
     in property <string> status;
     // 页脚状态语气：info / success / warning / error，由 Rust 随状态文字一起设置。
@@ -50,9 +49,9 @@ export component ResourceToolsWindow inherits Window {
             spacing: 8px;
             // 页面抓取与下一行“保存目录”共用 80px 标签列、124px 按钮列，两个输入框左右缘都对齐。
             if root.mode == "harvest": FieldLabel { label: "页面地址"; width: 80px; }
-            LineEdit { text <=> root.source; height: Tokens.control-height; placeholder-text: root.mode == "zip" ? "ZIP 本地路径或 HTTP 地址" : root.mode == "torrent" ? "种子路径或磁力链接" : "页面地址"; accessible-label: "资源来源"; enabled: !root.busy; }
-            if root.mode == "zip" || root.mode == "torrent": HotButton { label: "选择文件"; icon: "folder"; enabled: !root.busy; clicked => { root.action("file"); } }
-            HotButton { label: root.busy ? "处理中…" : "读取 / 发现"; icon: "search"; primary: true; min-width: root.mode == "harvest" ? 124px : 0px; enabled: !root.busy; clicked => { root.action("inspect"); } }
+            LineEdit { text <=> root.source; height: Tokens.control-height; placeholder-text: root.mode == "zip" ? "ZIP 本地路径或 HTTP 地址" : "页面地址"; accessible-label: "资源来源"; enabled: !root.busy; }
+            if root.mode == "zip": AppButton { label: "选择文件"; icon: "folder"; enabled: !root.busy; clicked => { root.action("file"); } }
+            AppButton { label: root.busy ? "处理中…" : "读取 / 发现"; icon: "search"; primary: root.rows.length == 0; min-width: root.mode == "harvest" ? 124px : 0px; enabled: !root.busy; clicked => { root.action("inspect"); } }
         }
         if root.mode == "crawl": HorizontalLayout {
             spacing: 8px;
@@ -63,13 +62,13 @@ export component ResourceToolsWindow inherits Window {
                 changed bound => { self.current-index = root.project-index; }
                 selected(value) => { root.select-project(self.current-index); }
             }
-            HotButton { label: "新项目"; icon: "new"; enabled: !root.busy; clicked => { root.action("new_project"); } }
-            HotButton { label: "刷新"; icon: "refresh"; enabled: !root.busy; clicked => { root.action("list"); } }
+            AppButton { label: "新项目"; icon: "new"; enabled: !root.busy; clicked => { root.action("new_project"); } }
+            AppButton { label: "刷新"; icon: "refresh"; enabled: !root.busy; clicked => { root.action("list"); } }
         }
         if root.mode == "harvest": HorizontalLayout {
             spacing: 8px;
             FieldLabel { label: "保存目录"; width: 80px; } LineEdit { text <=> root.output-dir; height: Tokens.control-height; enabled: !root.busy; }
-            HotButton { label: "浏览…"; icon: "folder"; width: 124px; enabled: !root.busy; clicked => { root.action("folder"); } }
+            AppButton { label: "浏览…"; icon: "folder"; width: 124px; enabled: !root.busy; clicked => { root.action("folder"); } }
         }
         // 抓站表单放进与设置页相同的卡片：卡片右缘与上方输入行对齐，滚动条落在卡片内边距里，不压住输入框。
         if root.mode == "crawl" && root.creating: Rectangle {
@@ -85,7 +84,7 @@ export component ResourceToolsWindow inherits Window {
                 HorizontalLayout {
                     spacing: 8px;
                     FieldLabel { label: "保存目录"; width: 80px; } LineEdit { enabled: !root.busy; height: Tokens.control-height; text <=> root.output-dir; }
-                    HotButton { label: "浏览…"; icon: "folder"; enabled: !root.busy; clicked => { root.action("folder"); } }
+                    AppButton { label: "浏览…"; icon: "folder"; enabled: !root.busy; clicked => { root.action("folder"); } }
                 }
                 HorizontalLayout {
                     spacing: 12px;
@@ -126,16 +125,18 @@ export component ResourceToolsWindow inherits Window {
         }
         if root.mode == "crawl" && !root.creating: HorizontalLayout {
             spacing: 8px;
-            HotButton { label: "暂停发现"; icon: "pause"; enabled: !root.busy; clicked => { root.action("pause"); } }
-            HotButton { label: "继续发现"; icon: "play"; enabled: !root.busy; clicked => { root.action("resume"); } }
-            HotButton { label: "立即同步"; icon: "refresh"; enabled: !root.busy; clicked => { root.action("sync"); } }
+            AppButton { label: "暂停发现"; icon: "pause"; enabled: !root.busy; clicked => { root.action("pause"); } }
+            AppButton { label: "继续发现"; icon: "play"; enabled: !root.busy; clicked => { root.action("resume"); } }
+            AppButton { label: "立即同步"; icon: "refresh"; enabled: !root.busy; clicked => { root.action("sync"); } }
         }
         // 新建抓站项目时还没有任何发现结果，隐藏空列表，把高度留给表单。
         if !root.form-only: HorizontalLayout {
-            Text { text: root.mode == "zip" ? "归档内容" : root.mode == "torrent" ? "文件列表" : "发现的资源"; color: Tokens.ink; font-size: 15px; font-weight: 600; horizontal-stretch: 1; vertical-alignment: center; }
-            Text { text: root.rows.length + " 项"; color: Tokens.faint; font-size: 12px; vertical-alignment: center; }
+            spacing: 8px;
+            Text { text: root.mode == "zip" ? "归档内容" : "发现的资源"; color: Tokens.ink; font-size: Tokens.text-subtitle; font-weight: 600; horizontal-stretch: 1; vertical-alignment: center; }
+            if root.mode != "zip" && root.rows.length > 0: AppButton { subtle: true; label: "全选"; enabled: !root.busy; clicked => { root.action("select_all"); } }
+            if root.mode != "zip" && root.rows.length > 0: AppButton { subtle: true; label: "全不选"; enabled: !root.busy; clicked => { root.action("select_none"); } }
         }
-        if root.summary != "" && !root.form-only: Text { text: root.summary; color: Tokens.muted; font-size: 12px; wrap: word-wrap; }
+        if root.summary != "" && !root.form-only: Text { text: root.summary; color: Tokens.muted; font-size: Tokens.text-caption; wrap: word-wrap; }
         if !root.form-only: list-card := Rectangle {
         // 列表可滚动时，行高亮与文字给覆盖式滚动条让出右侧 12px，滚动条不压在选中行上。
         property <length> scroll-gutter: rows-list.viewport-height > rows-list.visible-height ? 12px : 0px;
@@ -147,29 +148,29 @@ export component ResourceToolsWindow inherits Window {
                 alignment: center;
                 Rectangle {
                     width: 48px; height: 48px; border-radius: Tokens.card-radius; background: Tokens.surface-2;
-                    WorkbenchIcon { name: root.mode == "zip" ? "archive" : root.mode == "torrent" ? "torrent" : root.mode == "crawl" ? "network" : "harvest"; width: 24px; height: 24px; x: 12px; y: 12px; ink: Tokens.faint; }
+                    WorkbenchIcon { name: root.mode == "zip" ? "archive" : root.mode == "crawl" ? "network" : "harvest"; width: 24px; height: 24px; x: 12px; y: 12px; ink: Tokens.faint; }
                 }
             }
-            Text { text: root.busy ? "正在读取资源…" : root.mode == "torrent" ? "没有可供选择的种子文件" : "填写来源后，点击「读取 / 发现」"; color: Tokens.faint; font-size: 13px; horizontal-alignment: center; }
+            Text { text: root.busy ? "正在读取资源…" : "填写来源后，点击「读取 / 发现」"; color: Tokens.faint; font-size: Tokens.text-body; horizontal-alignment: center; }
         }
         rows-list := ListView {
             width: parent.width; height: parent.height;
             for row[index] in root.rows: Rectangle {
                 height: 64px;
                 if index < root.rows.length - 1: Rectangle { x: 16px; y: parent.height - 1px; height: 1px; width: parent.width - 32px - list-card.scroll-gutter; background: Tokens.hairline; }
-                Rectangle { x: 5px; y: 3px; width: parent.width - 10px - list-card.scroll-gutter; height: parent.height - 6px; border-radius: Tokens.control-radius; background: row.selected ? Tokens.selected : transparent; }
+                Rectangle { x: 5px; y: 3px; width: parent.width - 10px - list-card.scroll-gutter; height: parent.height - 6px; border-radius: Tokens.row-radius; background: row.selected ? Tokens.selected : transparent; animate background { duration: Tokens.motion-fast; easing: cubic-bezier(0.32, 0.72, 0, 1); } }
                 HorizontalLayout {
                     padding-left: 14px; padding-right: 14px + list-card.scroll-gutter; spacing: 10px;
-                    if root.mode != "zip": HotCheckBox { width: 20px; checked <=> row.selected; accessible-label: "选择 " + row.label; enabled: !root.busy; toggled => { root.toggle(row.id, self.checked); } }
+                    if root.mode != "zip": HotCheckBox { width: 20px; inverse: row.selected; checked <=> row.selected; accessible-label: "选择 " + row.label; enabled: !root.busy; toggled => { root.toggle(row.id, self.checked); } }
                     Rectangle {
-                        width: 36px; height: 36px; y: (parent.height - self.height) / 2; border-radius: Tokens.card-radius;
-                        background: row.selected ? Tokens.accent-soft : Tokens.surface-2;
-                        WorkbenchIcon { name: "file"; ink: row.selected ? Tokens.accent : Tokens.faint; width: 18px; height: 18px; x: 9px; y: 9px; }
+                        width: 36px; height: 36px; y: (parent.height - self.height) / 2; border-radius: Tokens.row-radius;
+                        background: row.selected ? Tokens.on-accent.with-alpha(0.2) : Tokens.surface-2;
+                        WorkbenchIcon { name: "file"; ink: row.selected ? Tokens.on-accent : Tokens.faint; width: 18px; height: 18px; x: 9px; y: 9px; }
                     }
                     VerticalLayout {
                         alignment: center; spacing: 3px;
-                        Text { text: row.label; color: Tokens.ink; font-size: 13px; font-weight: 600; overflow: elide; }
-                        Text { text: row.detail; color: Tokens.muted; font-size: 11px; overflow: elide; }
+                        Text { text: row.label; color: row.selected ? Tokens.on-accent : Tokens.ink; font-size: Tokens.text-body; font-weight: 600; overflow: elide; animate color { duration: Tokens.motion-fast; } }
+                        Text { text: row.detail; color: row.selected ? Tokens.on-accent.with-alpha(0.9) : Tokens.muted; font-size: Tokens.text-caption; overflow: elide; animate color { duration: Tokens.motion-fast; } }
                     }
                 }
             }
@@ -182,13 +183,11 @@ export component ResourceToolsWindow inherits Window {
         }
         DialogFooter {
             status: root.status; tone: root.status-tone;
-            HotButton { label: "关闭"; clicked => { root.action("close"); } }
-            if root.mode != "zip" && root.rows.length > 0: HotButton { label: "全选"; enabled: !root.busy; clicked => { root.action("select_all"); } }
-            if root.mode != "zip" && root.rows.length > 0: HotButton { label: "清空选择"; enabled: !root.busy; clicked => { root.action("select_none"); } }
-            if root.mode == "harvest": HotButton { label: "探测所选"; icon: "search"; enabled: !root.busy; clicked => { root.action("probe"); } }
-            if root.mode != "zip" && !(root.mode == "crawl" && root.creating): HotButton {
-                label: root.mode == "torrent" ? "保存文件选择" : "下载所选"; primary: true;
-                enabled: !root.busy && (root.mode != "torrent" || root.has-torrent-selection);
+            AppButton { label: "关闭"; clicked => { root.action("close"); } }
+            if root.mode == "harvest": AppButton { label: "探测所选"; icon: "search"; enabled: !root.busy; clicked => { root.action("probe"); } }
+            if root.mode != "zip" && !(root.mode == "crawl" && root.creating): AppButton {
+                label: "下载所选"; primary: true;
+                enabled: !root.busy;
                 clicked => { root.action("download"); }
             }
         }

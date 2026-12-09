@@ -216,6 +216,253 @@ fn speed_schedule_times_are_validated_before_persistence() {
 static TEST_CAST_LOCK: Mutex<()> = Mutex::new(());
 static TEST_POWER_LOCK: Mutex<()> = Mutex::new(());
 
+fn download_cast_fixture() -> (CoreCoordinator, TaskPaths, TaskSpec, PathBuf) {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../.tool-cache/test-tmp")
+        .join(format!(
+            "cast-cache-{}",
+            crate::playback::random_mount_token()
+        ));
+    fs::create_dir_all(&root).unwrap();
+    let spec = TaskSpec {
+        url: "https://cast-fixture.invalid/video.m3u8".into(),
+        filename: "video.m3u8".into(),
+        resource_kind: crate::ResourceKind::Hls,
+        download_dir: root.to_string_lossy().into_owned(),
+        ..Default::default()
+    };
+    let mut core = PersistentCore::in_memory().unwrap();
+    core.handle(CoreCommand::CreateTask { spec: spec.clone() })
+        .unwrap();
+    let paths = TaskPaths::for_task("task-1", &spec).unwrap();
+    paths.prepare().unwrap();
+    fs::create_dir_all(paths.task_dir().join("segments")).unwrap();
+    fs::write(
+        paths.task_dir().join("segments/000000.ts"),
+        b"cached segment",
+    )
+    .unwrap();
+    fs::write(
+        paths.task_dir().join("preview.m3u8"),
+        b"#EXTM3U\n#EXT-X-ENDLIST\n",
+    )
+    .unwrap();
+    fs::write(&paths.final_output, b"published media").unwrap();
+    (CoreCoordinator::new(core), paths, spec, root)
+}
+
+#[test]
+fn download_cast_segment_cache_is_released_after_stop_or_replacement() {
+    let _cast_guard = TEST_CAST_LOCK
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    for (replacement, keep_temp, recorded_output) in [
+        (false, false, true),
+        (true, false, true),
+        (false, true, true),
+        (false, false, false),
+    ] {
+        let (coordinator, paths, spec, root) = download_cast_fixture();
+        coordinator
+            .set_setting("keep_temp_files", keep_temp.into())
+            .unwrap();
+        let server = shared_media().unwrap();
+        let token = crate::playback::random_mount_token();
+        server.mount_downloading(&token, paths.task_dir());
+        crate::cast::remember_lan_share("cache fixture");
+        remember_cast_mount(
+            &coordinator,
+            &token,
+            &server.url_for(&token),
+            "video",
+            "task-1",
+        );
+        finish_published_task(
+            &coordinator.core(),
+            "task-1",
+            &paths,
+            &paths.final_output,
+            &spec,
+            false,
+        )
+        .unwrap();
+        assert_eq!(
+            coordinator
+                .lock()
+                .unwrap()
+                .snapshot("task-1")
+                .unwrap()
+                .status,
+            "completed"
+        );
+        assert!(paths.task_dir().join("preview.m3u8").is_file());
+        let (_, playlist) = crate::http_engine::fetch_bytes_limited(
+            &format!("{}/preview.m3u8", server.url_for(&token)),
+            &HashMap::new(),
+            crate::net_policy::DIRECT_PROXY_SENTINEL,
+            1024,
+        )
+        .unwrap();
+        assert!(playlist.starts_with(b"#EXTM3U"));
+        if !recorded_output {
+            // 完成状态成功保存，但成品路径保存失败时仍须保留恢复信息。
+            coordinator
+                .lock()
+                .unwrap()
+                .set_output_path("task-1", String::new())
+                .unwrap();
+            fs::write(
+                paths.task_dir().join("published.path"),
+                paths.final_output.to_string_lossy().as_bytes(),
+            )
+            .unwrap();
+        }
+        if replacement {
+            let next = crate::playback::random_mount_token();
+            server.mount(&next, paths.final_output.clone());
+            remember_cast_mount(
+                &coordinator,
+                &next,
+                &server.url_for(&next),
+                "completed",
+                "task-1",
+            );
+        } else {
+            coordinator
+                .cast_control(crate::cast::session_generation(), "stop")
+                .unwrap();
+        }
+        let keep_cache = keep_temp || !recorded_output;
+        assert_eq!(paths.task_dir().join("segments").exists(), keep_cache);
+        assert_eq!(paths.task_dir().join("preview.m3u8").exists(), keep_cache);
+        if !recorded_output {
+            assert!(paths.task_dir().join("published.path").is_file());
+        }
+        assert_eq!(fs::read(&paths.final_output).unwrap(), b"published media");
+        assert_eq!(
+            coordinator
+                .lock()
+                .unwrap()
+                .snapshot("task-1")
+                .unwrap()
+                .status,
+            "completed"
+        );
+        clear_cast_mount(&coordinator);
+        fs::remove_dir_all(root).unwrap();
+    }
+}
+
+#[test]
+fn deleting_task_releases_only_its_cast_source() {
+    let _cast_guard = TEST_CAST_LOCK
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    for action in ["delete", "delete_files"] {
+        for owns_session in [true, false] {
+            let (coordinator, paths, spec, root) = download_cast_fixture();
+            let server = shared_media().unwrap();
+            let token = crate::playback::random_mount_token();
+            if owns_session {
+                server.mount_downloading(&token, paths.task_dir());
+            } else {
+                let independent = root.join("independent.mp4");
+                fs::write(&independent, b"independent media").unwrap();
+                server.mount(&token, independent);
+            }
+            crate::cast::remember_lan_share("delete fixture");
+            remember_cast_mount(
+                &coordinator,
+                &token,
+                &server.url_for(&token),
+                "media",
+                if owns_session { "task-1" } else { "" },
+            );
+            finish_published_task(
+                &coordinator.core(),
+                "task-1",
+                &paths,
+                &paths.final_output,
+                &spec,
+                false,
+            )
+            .unwrap();
+            coordinator
+                .dispatch(CoreCommand::TaskAction {
+                    task_id: "task-1".into(),
+                    action: action.into(),
+                })
+                .unwrap();
+            assert!(coordinator.lock().unwrap().snapshot("task-1").is_none());
+            assert!(!paths.task_dir().exists());
+            assert_eq!(paths.final_output.exists(), action == "delete");
+            assert!(!server.uses_download_cache(&paths.task_dir()));
+            let events = coordinator
+                .cast_control(crate::cast::session_generation(), "status")
+                .unwrap();
+            assert!(matches!(
+                &events.last().unwrap().event,
+                CoreEvent::CastSession { active, .. } if *active != owns_session
+            ));
+            assert_eq!(active_cast_mount().lock().unwrap().is_none(), owns_session);
+            if !owns_session {
+                let (_, bytes) = crate::http_engine::fetch_bytes_limited(
+                    &server.url_for(&token),
+                    &HashMap::new(),
+                    crate::net_policy::DIRECT_PROXY_SENTINEL,
+                    1024,
+                )
+                .unwrap();
+                assert_eq!(bytes, b"independent media");
+                coordinator
+                    .cast_control(crate::cast::session_generation(), "stop")
+                    .unwrap();
+            }
+            fs::remove_dir_all(root).unwrap();
+        }
+    }
+}
+
+#[test]
+fn deleting_task_cannot_install_another_playback_mount() {
+    let (coordinator, paths, _, root) = download_cast_fixture();
+    let server = crate::playback::MediaServer::start_local().unwrap();
+    let deleting = coordinator.enter_deleting_task("task-1").unwrap();
+    assert!(mount_task_url(&coordinator, "task-1", &server)
+        .unwrap_err()
+        .contains("任务正在删除"));
+    assert!(!server.uses_download_cache(&paths.task_dir()));
+    drop(deleting);
+    let url = mount_task_url(&coordinator, "task-1", &server).unwrap();
+    server.unmount(&media_token_from_url(&url).unwrap());
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn download_cast_missing_tvbox_configuration_does_not_mount_task_cache() {
+    let _cast_guard = TEST_CAST_LOCK
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    let (coordinator, paths, _, root) = download_cast_fixture();
+    let server = shared_media().unwrap();
+    assert!(!server.uses_download_cache(&paths.task_dir()));
+    assert!(push_task_tvbox(&coordinator, "task-1")
+        .unwrap_err()
+        .contains("填写 TVBox"));
+    assert!(!server.uses_download_cache(&paths.task_dir()));
+    assert_eq!(
+        coordinator
+            .lock()
+            .unwrap()
+            .snapshot("task-1")
+            .unwrap()
+            .status,
+        "queued"
+    );
+    assert!(paths.task_dir().join("segments/000000.ts").is_file());
+    fs::remove_dir_all(root).unwrap();
+}
+
 #[test]
 fn stale_cast_control_cannot_stop_a_replacement_session() {
     let _cast_guard = TEST_CAST_LOCK
@@ -228,6 +475,7 @@ fn stale_cast_control_cannot_stop_a_replacement_session() {
         let previous = crate::cast::session_generation();
         crate::cast::remember_lan_share("replacement fixture");
         remember_cast_mount(
+            &coordinator,
             "replacement-token",
             "http://192.0.2.1/media/replacement-token/media.mp4",
             "replacement media",
@@ -329,12 +577,11 @@ fn size_disagreement_classifies_as_size_mismatch() {
 fn every_transport_size_disagreement_is_recognised() {
     // Wording copied from the producers so a rename in any engine re-breaks
     // this: http_engine response body / range checks, sftp_engine, ftp_engine,
-    // torrent_engine web seeds, and the task spec check itself.
+    // and the task spec check itself.
     for engine_error in [
         "response body length mismatch: expected 10, got 4",
         "file length mismatch, expected 10, got 4",
         "FTP transfer size mismatch: expected 10, received 4",
-        "web seed payload length mismatch: expected 10, got 4",
         "size mismatch: expected 10, got 4",
         "文件长度不匹配，期望 10，实际 4",
         "文件大小不匹配，期望 10，实际 4",
@@ -434,335 +681,35 @@ fn duplicate_identity_requires_same_safe_request_shape() {
         &same,
         &stored_credential
     ));
-
-    let mut sparse_one = plain.clone();
-    sparse_one.resource_kind = ResourceKind::Torrent;
-    sparse_one.torrent_selection = vec![crate::TorrentFileSelection {
-        index: 1,
-        path: "two.bin".into(),
-        selected: true,
-    }];
-    let mut full_reordered = sparse_one.clone();
-    full_reordered.torrent_selection = vec![
-        crate::TorrentFileSelection {
-            index: 1,
-            path: "two.bin".into(),
-            selected: true,
-        },
-        crate::TorrentFileSelection {
-            index: 0,
-            path: "one.bin".into(),
-            selected: false,
-        },
-    ];
-    let mut default_all = sparse_one.clone();
-    default_all.torrent_selection.clear();
-    assert!(CoreCoordinator::duplicate_request_identity_matches(
-        &sparse_one,
-        &full_reordered
-    ));
-    assert!(!CoreCoordinator::duplicate_request_identity_matches(
-        &default_all,
-        &sparse_one
-    ));
 }
 
 #[test]
 fn same_url_with_different_media_selections_creates_separate_tasks() {
-    for mut original in [
-        TaskSpec {
-            url: "https://cdn.test/video.mp4".into(),
-            audio_url: "https://cdn.test/english.m4a".into(),
-            ..Default::default()
-        },
-        TaskSpec {
-            url: "https://cdn.test/demo.torrent".into(),
-            resource_kind: ResourceKind::Torrent,
-            torrent_selection: vec![crate::TorrentFileSelection {
-                index: 0,
-                path: "one.bin".into(),
-                selected: true,
-            }],
-            ..Default::default()
-        },
-    ] {
-        original.start_paused = true;
-        let mut changed = original.clone();
-        if changed.resource_kind == ResourceKind::Torrent {
-            changed.torrent_selection = vec![crate::TorrentFileSelection {
-                index: 1,
-                path: "two.bin".into(),
-                selected: true,
-            }];
-        } else {
-            changed.audio_url = "https://cdn.test/chinese.m4a".into();
-        }
-        let coordinator = CoreCoordinator::new(PersistentCore::in_memory().unwrap());
-        coordinator.dispatch_created(original).unwrap();
-        let events = coordinator.dispatch_created(changed.clone()).unwrap();
-        assert!(
-            events
-                .iter()
-                .any(|event| matches!(event.event, CoreEvent::TaskCreated { .. })),
-            "{events:?}"
-        );
-        let repeated = coordinator.dispatch_created(changed.clone()).unwrap();
-        assert!(repeated.iter().any(|event| matches!(&event.event,
-            CoreEvent::DuplicateOffered { action, .. } if action == "none"
-        )));
-        let core = coordinator.lock().unwrap();
-        assert_eq!(core.tasks().len(), 2);
-        let stored = core.task_spec("task-2").unwrap();
-        assert_eq!(stored.audio_url, changed.audio_url);
-        assert_eq!(stored.torrent_selection, changed.torrent_selection);
-    }
-}
-
-#[test]
-fn equivalent_torrent_selections_deduplicate_across_order_sparsity_and_select_all() {
-    let torrent = "d4:infod5:filesld6:lengthi3e4:pathl7:one.bineed6:lengthi2e4:pathl7:two.bineee4:name4:demo12:piece lengthi4e6:pieces40:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaee";
-    let response = format!(
-        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{torrent}",
-        torrent.len()
-    );
-    let (origin, server) = crate::http_engine::serve_redirect_test_responses(vec![response; 6]);
-    let url = format!("{origin}/demo.torrent");
+    let original = TaskSpec {
+        url: "https://cdn.test/video.mp4".into(),
+        audio_url: "https://cdn.test/english.m4a".into(),
+        start_paused: true,
+        ..Default::default()
+    };
+    let mut changed = original.clone();
+    changed.audio_url = "https://cdn.test/chinese.m4a".into();
     let coordinator = CoreCoordinator::new(PersistentCore::in_memory().unwrap());
-    coordinator
-        .set_setting("legal_terms_accepted", serde_json::json!(true))
-        .unwrap();
-
-    // 1. Default empty selection (all files) vs explicit all-selected list deduplicate.
-    let first = coordinator
-        .dispatch(CoreCommand::CreateTask {
-            spec: TaskSpec {
-                url: url.clone(),
-                resource_kind: ResourceKind::Torrent,
-                start_paused: true,
-                ..Default::default()
-            },
-        })
-        .unwrap();
-    assert!(first
-        .iter()
-        .any(|event| matches!(event.event, CoreEvent::TaskCreated { .. })));
-
-    let explicit_all = coordinator
-        .dispatch(CoreCommand::CreateTask {
-            spec: TaskSpec {
-                url: url.clone(),
-                resource_kind: ResourceKind::Torrent,
-                start_paused: true,
-                torrent_selection: vec![
-                    crate::TorrentFileSelection {
-                        index: 1,
-                        path: "two.bin".into(),
-                        selected: true,
-                    },
-                    crate::TorrentFileSelection {
-                        index: 0,
-                        path: "one.bin".into(),
-                        selected: true,
-                    },
-                ],
-                ..Default::default()
-            },
-        })
-        .unwrap();
+    coordinator.dispatch_created(original).unwrap();
+    let events = coordinator.dispatch_created(changed.clone()).unwrap();
     assert!(
-        explicit_all.iter().any(|event| matches!(
-            &event.event,
-            CoreEvent::DuplicateOffered { action, .. } if action == "none"
-        )),
-        "{explicit_all:?}"
-    );
-
-    // 2. Partial subset creates a separate task; reordered and sparse equivalents deduplicate.
-    let partial_full = coordinator
-        .dispatch(CoreCommand::CreateTask {
-            spec: TaskSpec {
-                url: url.clone(),
-                resource_kind: ResourceKind::Torrent,
-                start_paused: true,
-                torrent_selection: vec![
-                    crate::TorrentFileSelection {
-                        index: 0,
-                        path: "one.bin".into(),
-                        selected: false,
-                    },
-                    crate::TorrentFileSelection {
-                        index: 1,
-                        path: "two.bin".into(),
-                        selected: true,
-                    },
-                ],
-                ..Default::default()
-            },
-        })
-        .unwrap();
-    assert!(partial_full
-        .iter()
-        .any(|event| matches!(event.event, CoreEvent::TaskCreated { .. })));
-
-    let partial_reordered = coordinator
-        .dispatch(CoreCommand::CreateTask {
-            spec: TaskSpec {
-                url: url.clone(),
-                resource_kind: ResourceKind::Torrent,
-                start_paused: true,
-                torrent_selection: vec![
-                    crate::TorrentFileSelection {
-                        index: 1,
-                        path: "two.bin".into(),
-                        selected: true,
-                    },
-                    crate::TorrentFileSelection {
-                        index: 0,
-                        path: "one.bin".into(),
-                        selected: false,
-                    },
-                ],
-                ..Default::default()
-            },
-        })
-        .unwrap();
-    assert!(
-        partial_reordered.iter().any(|event| matches!(
-            &event.event,
-            CoreEvent::DuplicateOffered { action, .. } if action == "none"
-        )),
-        "{partial_reordered:?}"
-    );
-
-    let partial_sparse = coordinator
-        .dispatch(CoreCommand::CreateTask {
-            spec: TaskSpec {
-                url: url.clone(),
-                resource_kind: ResourceKind::Torrent,
-                start_paused: true,
-                torrent_selection: vec![crate::TorrentFileSelection {
-                    index: 1,
-                    path: "two.bin".into(),
-                    selected: true,
-                }],
-                ..Default::default()
-            },
-        })
-        .unwrap();
-    assert!(
-        partial_sparse.iter().any(|event| matches!(
-            &event.event,
-            CoreEvent::DuplicateOffered { action, .. } if action == "none"
-        )),
-        "{partial_sparse:?}"
-    );
-
-    // 3. Sparse selection of index 0 alone must NOT collide with default all-selected.
-    let partial_first_only = coordinator
-        .dispatch(CoreCommand::CreateTask {
-            spec: TaskSpec {
-                url,
-                resource_kind: ResourceKind::Torrent,
-                start_paused: true,
-                torrent_selection: vec![crate::TorrentFileSelection {
-                    index: 0,
-                    path: "one.bin".into(),
-                    selected: true,
-                }],
-                ..Default::default()
-            },
-        })
-        .unwrap();
-    assert!(
-        partial_first_only
+        events
             .iter()
             .any(|event| matches!(event.event, CoreEvent::TaskCreated { .. })),
-        "{partial_first_only:?}"
+        "{events:?}"
     );
-    server.join().unwrap();
-    assert_eq!(coordinator.tasks().unwrap().len(), 3);
-}
-
-#[test]
-fn legacy_sparse_prefix_torrent_selection_in_db_never_collides_with_full_torrent() {
-    let torrent = "d4:infod5:filesld6:lengthi3e4:pathl7:one.bineed6:lengthi2e4:pathl7:two.bineee4:name4:demo12:piece lengthi4e6:pieces40:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaee";
-    let response = format!(
-        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{torrent}",
-        torrent.len()
-    );
-    let (origin, server) = crate::http_engine::serve_redirect_test_responses(vec![response; 2]);
-    let url = format!("{origin}/demo.torrent");
-    let coordinator = CoreCoordinator::new(PersistentCore::in_memory().unwrap());
-    coordinator
-        .set_setting("legal_terms_accepted", serde_json::json!(true))
-        .unwrap();
-
-    // Simulate a legacy DB record that persisted a sparse prefix (only file 0 of a 2-file torrent).
-    coordinator
-        .dispatch_created(TaskSpec {
-            url: url.clone(),
-            resource_kind: ResourceKind::Torrent,
-            start_paused: true,
-            torrent_selection: vec![crate::TorrentFileSelection {
-                index: 0,
-                path: "one.bin".into(),
-                selected: true,
-            }],
-            ..Default::default()
-        })
-        .unwrap();
-
-    // Requesting the full torrent (default empty selection) must NOT collide with the legacy partial task.
-    let full_default = coordinator
-        .dispatch(CoreCommand::CreateTask {
-            spec: TaskSpec {
-                url: url.clone(),
-                resource_kind: ResourceKind::Torrent,
-                start_paused: true,
-                ..Default::default()
-            },
-        })
-        .unwrap();
-    assert!(
-        full_default
-            .iter()
-            .any(|event| matches!(event.event, CoreEvent::TaskCreated { .. })),
-        "{full_default:?}"
-    );
-
-    // Explicitly selecting all 2 files deduplicates with the newly created full task (not the legacy partial one).
-    let full_explicit = coordinator
-        .dispatch(CoreCommand::CreateTask {
-            spec: TaskSpec {
-                url,
-                resource_kind: ResourceKind::Torrent,
-                start_paused: true,
-                torrent_selection: vec![
-                    crate::TorrentFileSelection {
-                        index: 1,
-                        path: "two.bin".into(),
-                        selected: true,
-                    },
-                    crate::TorrentFileSelection {
-                        index: 0,
-                        path: "one.bin".into(),
-                        selected: true,
-                    },
-                ],
-                ..Default::default()
-            },
-        })
-        .unwrap();
-    assert!(
-        full_explicit.iter().any(|event| matches!(
-            &event.event,
-            CoreEvent::DuplicateOffered { task_id, action, .. }
-                if task_id == "task-2" && action == "none"
-        )),
-        "{full_explicit:?}"
-    );
-    server.join().unwrap();
-    assert_eq!(coordinator.tasks().unwrap().len(), 2);
+    let repeated = coordinator.dispatch_created(changed.clone()).unwrap();
+    assert!(repeated.iter().any(|event| matches!(&event.event,
+        CoreEvent::DuplicateOffered { action, .. } if action == "none"
+    )));
+    let core = coordinator.lock().unwrap();
+    assert_eq!(core.tasks().len(), 2);
+    let stored = core.task_spec("task-2").unwrap();
+    assert_eq!(stored.audio_url, changed.audio_url);
 }
 
 #[test]
@@ -2870,964 +2817,6 @@ fn structured_request_refresh_vaults_cookie_and_never_puts_it_in_snapshot() {
 }
 
 #[test]
-fn default_torrent_creation_publishes_files_without_refetching_metadata() {
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::sync::Arc;
-    for (case, info) in [
-        ("single-custom", "d6:lengthi5e4:name4:demo"),
-        ("multi-custom", "d5:filesld6:lengthi3e4:pathl7:one.bineed6:lengthi2e4:pathl3:dir7:two.bineee4:name4:demo"),
-        ("multi", "d5:filesld6:lengthi3e4:pathl7:one.bineed6:lengthi2e4:pathl3:dir7:two.bineee4:name4:demo"),
-        ("single", "d6:lengthi5e4:name4:demo"),
-        ("single-selected", "d6:lengthi5e4:name4:demo"),
-        ("one-entry-directory", "d5:filesld6:lengthi5e4:pathl7:one.bineee4:name4:demo"),
-        ("single-http-url", "d6:lengthi5e4:name14:bt-payload.bin"),
-        ("multi-http-url", "d5:filesld6:lengthi3e4:pathl7:one.bineed6:lengthi2e4:pathl3:dir7:two.bineee4:name4:demo"),
-    ] {
-        let root = std::env::temp_dir().join(format!("hls-default-bt-{case}-{}", std::process::id()));
-        fs::create_dir_all(&root).unwrap();
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        listener.set_nonblocking(true).unwrap();
-        let address = listener.local_addr().unwrap();
-        let seed = format!("http://{address}/payload");
-        let payload = b"abcde";
-        let mut torrent = format!("d8:url-list{}:{}4:info{info}12:piece lengthi4e6:pieces40:", seed.len(), seed).into_bytes();
-        torrent.extend_from_slice(&crate::crypto_lite::sha1(&payload[..4]));
-        torrent.extend_from_slice(&crate::crypto_lite::sha1(&payload[4..]));
-        torrent.extend_from_slice(b"ee");
-        let metadata_requests = Arc::new(AtomicUsize::new(0));
-        let requests = Arc::clone(&metadata_requests);
-        let stop = Arc::new(AtomicBool::new(false));
-        let server_stop = Arc::clone(&stop);
-        let server = thread::spawn(move || {
-            while !server_stop.load(Ordering::SeqCst) {
-                let (mut stream, _) = match listener.accept() {
-                    Ok(connection) => connection,
-                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                        thread::sleep(Duration::from_millis(5));
-                        continue;
-                    }
-                    Err(error) => panic!("{error}"),
-                };
-                stream.set_nonblocking(false).unwrap();
-                stream
-                    .set_read_timeout(Some(Duration::from_secs(5)))
-                    .unwrap();
-                let mut reader = BufReader::new(stream.try_clone().unwrap());
-                let mut request = String::new();
-                reader.read_line(&mut request).unwrap();
-                loop {
-                    let mut line = String::new();
-                    if reader.read_line(&mut line).unwrap() == 0 || line == "\r\n" {
-                        break;
-                    }
-                }
-                let body: &[u8] = if request.contains("/source.torrent") {
-                    requests.fetch_add(1, Ordering::SeqCst);
-                    &torrent
-                } else {
-                    payload
-                };
-                write!(
-                    stream,
-                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                    body.len()
-                )
-                .unwrap();
-                if !request.starts_with("HEAD ") {
-                    let _ = stream.write_all(body);
-                }
-            }
-        });
-        let coordinator = CoreCoordinator::new(PersistentCore::open(root.join("tasks.db")).unwrap());
-        coordinator
-            .set_setting("legal_terms_accepted", serde_json::json!(true))
-            .unwrap();
-        coordinator
-            .set_setting("download_dir", serde_json::json!(root.to_string_lossy()))
-            .unwrap();
-        // Existing output must survive default policy, including its nested data.
-        let url_classified = case.ends_with("http-url");
-        let single = case.starts_with("single");
-        let custom = case.ends_with("custom");
-        if case == "single-custom" {
-            fs::write(root.join("demo"), b"unrelated metadata-named file").unwrap();
-            fs::write(root.join("chosen.bin"), b"old requested file").unwrap();
-            coordinator.set_setting("existing_file_policy", serde_json::json!("overwrite")).unwrap();
-        } else if !url_classified {
-            fs::create_dir_all(root.join("demo")).unwrap();
-            fs::write(root.join("demo/one.bin"), b"existing").unwrap();
-        }
-        coordinator
-            .dispatch(CoreCommand::CreateTask {
-                spec: TaskSpec {
-                    url: format!("http://{address}/source.torrent"),
-                    resource_kind: if url_classified { ResourceKind::File } else { ResourceKind::Torrent },
-                    filename: if custom { if single { "chosen.bin".into() } else { "chosen-dir".into() } } else if case == "single-http-url" { "source.torrent".into() } else if url_classified { String::new() } else { "demo".into() },
-                    torrent_selection: if case == "single-selected" {
-                        vec![crate::TorrentFileSelection { index: 0, path: "demo".into(), selected: true }]
-                    } else {
-                        Vec::new()
-                    },
-                    download_dir: root.to_string_lossy().into_owned(),
-                    ..Default::default()
-                },
-            })
-            .unwrap();
-        let created = coordinator.tasks().unwrap().remove(0);
-        assert_eq!(created.filename, if custom { if single { "chosen.bin" } else { "chosen-dir" } } else if case == "single-http-url" { "bt-payload.bin" } else { "demo" });
-        coordinator
-            .dispatch(CoreCommand::TaskAction {
-                task_id: "task-1".into(),
-                action: "start".into(),
-            })
-            .unwrap();
-        let deadline = Instant::now() + Duration::from_secs(30);
-        let completed = loop {
-            let task = coordinator.tasks().unwrap().remove(0);
-            if matches!(task.status.as_str(), "completed" | "failed") {
-                break task;
-            }
-            assert!(Instant::now() < deadline, "{task:?}");
-            thread::sleep(Duration::from_millis(10));
-        };
-        stop.store(true, Ordering::SeqCst);
-        server.join().unwrap();
-        assert_eq!(completed.status, "completed", "{completed:?}");
-        assert!(!completed.output_missing);
-        assert_eq!(completed.playback_ready, single);
-        let published = PathBuf::from(&completed.output_path);
-        if custom {
-            if single {
-                assert_eq!(fs::read(root.join("demo")).unwrap(), b"unrelated metadata-named file");
-            }
-            assert_eq!(published, root.join(if single { "chosen.bin" } else { "chosen-dir" }));
-            assert_eq!(completed.filename, if single { "chosen.bin" } else { "chosen-dir" });
-        } else if url_classified {
-            assert_eq!(published, root.join(if single { "bt-payload.bin" } else { "demo" }));
-        } else {
-            assert_ne!(published, root.join("demo"));
-        }
-        if single {
-            assert_eq!(fs::read(&published).unwrap(), payload);
-        } else {
-            assert_eq!(fs::read(published.join("one.bin")).unwrap(), if case.starts_with("multi") { &payload[..3] } else { payload });
-            if case.starts_with("multi") {
-                assert_eq!(fs::read(published.join("dir/two.bin")).unwrap(), b"de");
-            }
-        }
-        if !url_classified && case != "single-custom" {
-            assert_eq!(fs::read(root.join("demo/one.bin")).unwrap(), b"existing");
-        }
-        // Admission + transfer; publication must reuse the transfer's metadata.
-        assert_eq!(metadata_requests.load(Ordering::SeqCst), 2);
-        let mut reopened = PersistentCore::open(root.join("tasks.db")).unwrap();
-        assert_eq!(
-            reopened.snapshot("task-1").unwrap().output_path,
-            completed.output_path
-        );
-        assert_eq!(
-            reopened
-                .task_spec("task-1")
-                .unwrap()
-                .torrent_selection
-                .len(),
-            usize::from(case == "single-selected")
-        );
-        // Finalization has closed the selection update boundary.
-        assert!(coordinator
-            .dispatch(CoreCommand::SetTaskTorrentFiles {
-                task_id: "task-1".into(),
-                selections: Vec::new()
-            })
-            .is_err());
-        reopened.handle(CoreCommand::ClearCompleted).unwrap();
-        drop(reopened);
-        // A worker may still own the SQLite connection after publishing completion.
-        while Arc::strong_count(&coordinator.core) != 1 {
-            assert!(Instant::now() < deadline, "torrent worker did not finish");
-            thread::yield_now();
-        }
-        drop(coordinator);
-        fs::remove_dir_all(root).unwrap();
-    }
-}
-
-#[test]
-fn multifile_torrent_scan_precedes_publication_and_preserves_selected_file_results() {
-    let payload = b"badclean";
-    let address = serve_http_fixture(payload);
-    for case in [
-        "missing",
-        "blocked",
-        "allowed",
-        "selected-clean",
-        "scanner-error",
-    ] {
-        let root = lifecycle_test_root(&format!("bt-scan-{case}"));
-        fs::create_dir_all(root.join("demo")).unwrap();
-        fs::write(root.join("demo/existing.bin"), b"keep existing files").unwrap();
-        let seed = format!("http://{address}/payload");
-        let mut torrent = format!(
-            "d8:url-list{}:{}4:infod5:filesld6:lengthi3e4:pathl7:bad.bineed6:lengthi5e4:pathl3:dir9:clean.bineee4:name4:demo12:piece lengthi8e6:pieces20:",
-            seed.len(), seed
-        ).into_bytes();
-        torrent.extend_from_slice(&crate::crypto_lite::sha1(payload));
-        torrent.extend_from_slice(b"ee");
-        let source = root.join("source.torrent");
-        fs::write(&source, torrent).unwrap();
-        let coordinator = direct_http_coordinator(&root);
-        coordinator.set_settings(BTreeMap::from([
-            ("bt_enable_dht".into(), serde_json::json!(false)),
-            ("av_scan_enabled".into(), serde_json::json!(true)),
-            ("av_scan_fail_on_threat".into(), serde_json::json!(case == "blocked")),
-            ("av_scan_command".into(), serde_json::json!(if case == "missing" {
-                "hls-no-such-scanner {file}".to_string()
-            } else {
-                format!("\"{}\" --ignored --exact download_worker::tests::torrent_publication_scanner_fixture --skip {case} --skip \"{{file}}\"", std::env::current_exe().unwrap().display())
-            })),
-        ])).unwrap();
-        let spec = TaskSpec {
-            url: source.to_string_lossy().into_owned(),
-            resource_kind: ResourceKind::Torrent,
-            filename: "demo".into(),
-            download_dir: root.to_string_lossy().into_owned(),
-            torrent_selection: if case == "selected-clean" {
-                vec![crate::TorrentFileSelection {
-                    index: 1,
-                    path: "dir/clean.bin".into(),
-                    selected: true,
-                }]
-            } else {
-                Vec::new()
-            },
-            ..Default::default()
-        };
-        coordinator
-            .lock()
-            .unwrap()
-            .handle(CoreCommand::CreateTask { spec: spec.clone() })
-            .unwrap();
-        let paths = TaskPaths::for_task("task-1", &spec).unwrap();
-        let result = run_task_with_progress(coordinator.core(), "task-1");
-        let snapshot = coordinator.tasks().unwrap().remove(0);
-        assert_eq!(
-            fs::read(root.join("demo/existing.bin")).unwrap(),
-            b"keep existing files"
-        );
-        let scanned = fs::read_to_string(root.join("scanned.txt")).unwrap_or_default();
-        let scan = snapshot
-            .av_scan
-            .as_ref()
-            .expect("BT must run the configured scanner");
-        if matches!(case, "allowed" | "selected-clean") {
-            result.unwrap();
-            assert_eq!(snapshot.status, "completed", "{case}");
-            let published = PathBuf::from(&snapshot.output_path);
-            assert_eq!(fs::read(published.join("dir/clean.bin")).unwrap(), b"clean");
-            assert_eq!(published.join("bad.bin").exists(), case == "allowed");
-            assert_eq!(
-                scan.state,
-                if case == "allowed" { "threat" } else { "clean" }
-            );
-            let expected: &[&str] = if case == "allowed" {
-                &["bad.bin", "dir/clean.bin"]
-            } else {
-                &["dir/clean.bin"]
-            };
-            assert_eq!(scanned.lines().collect::<Vec<_>>(), expected);
-        } else {
-            let error = result.expect_err("multi-file BT skipped the configured scanner");
-            assert_eq!(
-                scan.state,
-                if case == "blocked" { "threat" } else { "error" }
-            );
-            assert!(
-                error.starts_with(if case == "blocked" {
-                    "av_threat:"
-                } else {
-                    "av_scan_error:"
-                }),
-                "{case}: {error}"
-            );
-            assert_ne!(snapshot.status, "completed");
-            assert_eq!(fs::read(&paths.output).unwrap(), payload);
-            assert!(fs::read_dir(&root).unwrap().all(|entry| {
-                let entry = entry.unwrap();
-                let name = entry.file_name().to_string_lossy().into_owned();
-                !name.starts_with(".hls-torrent-publish-")
-                    && (!name.starts_with("demo") || name == "demo")
-            }));
-            assert_eq!(scanned.lines().count(), usize::from(case != "missing"));
-        }
-        drop(coordinator);
-        fs::remove_dir_all(root).unwrap();
-    }
-}
-
-#[test]
-#[ignore = "Scanner subprocess fixture; invoked only by the BT scan regression"]
-fn torrent_publication_scanner_fixture() {
-    let args: Vec<_> = std::env::args().collect();
-    let path = Path::new(args.last().unwrap());
-    let stage = path
-        .ancestors()
-        .find(|path| {
-            path.file_name()
-                .is_some_and(|name| name.to_string_lossy().starts_with(".hls-torrent-publish-"))
-        })
-        .unwrap();
-    let mut log = fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(stage.parent().unwrap().join("scanned.txt"))
-        .unwrap();
-    writeln!(
-        log,
-        "{}",
-        path.strip_prefix(stage)
-            .unwrap()
-            .to_string_lossy()
-            .replace('\\', "/")
-    )
-    .unwrap();
-    drop(log);
-    let bytes = fs::read(path).unwrap();
-    if args.iter().any(|arg| arg == "scanner-error") {
-        eprintln!("scanner timeout during 校验");
-        std::process::exit(2);
-    }
-    if bytes == b"bad" {
-        std::process::exit(1);
-    }
-    assert_eq!(bytes, b"clean");
-}
-
-#[test]
-fn torrent_transfer_reports_bytes_total_and_rate_before_completion() {
-    let root = lifecycle_test_root("bt-live-progress");
-    fs::create_dir_all(&root).unwrap();
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let address = listener.local_addr().unwrap();
-    let seed = format!("http://{address}/payload");
-    let payload = vec![b'a'; 512 * 1024];
-    let piece_length = payload.len() / 2;
-    let mut torrent = format!(
-        "d8:url-list{}:{}4:infod6:lengthi{}e4:name8:demo.bin12:piece lengthi{piece_length}e6:pieces40:",
-        seed.len(), seed, payload.len()
-    ).into_bytes();
-    for piece in payload.chunks(piece_length) {
-        torrent.extend_from_slice(&crate::crypto_lite::sha1(piece));
-    }
-    torrent.extend_from_slice(b"ee");
-    let source = root.join("source.torrent");
-    fs::write(&source, &torrent).unwrap();
-    let (release_tx, release_rx) = mpsc::channel();
-    let server_payload = payload.clone();
-    let server = thread::spawn(move || {
-        let (mut stream, _) = listener.accept().unwrap();
-        let mut reader = BufReader::new(stream.try_clone().unwrap());
-        loop {
-            let mut line = String::new();
-            if reader.read_line(&mut line).unwrap() == 0 || line == "\r\n" {
-                break;
-            }
-        }
-        write!(
-            stream,
-            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-            server_payload.len()
-        )
-        .unwrap();
-        for chunk in server_payload[..piece_length].chunks(64 * 1024) {
-            stream.write_all(chunk).unwrap();
-            stream.flush().unwrap();
-            thread::sleep(Duration::from_millis(250));
-        }
-        release_rx.recv_timeout(Duration::from_secs(15)).unwrap();
-        stream.write_all(&server_payload[piece_length..]).unwrap();
-    });
-    let coordinator = direct_http_coordinator(&root);
-    coordinator
-        .dispatch(CoreCommand::CreateTask {
-            spec: TaskSpec {
-                url: source.to_string_lossy().into_owned(),
-                resource_kind: ResourceKind::Torrent,
-                download_dir: root.to_string_lossy().into_owned(),
-                ..Default::default()
-            },
-        })
-        .unwrap();
-    coordinator
-        .dispatch(CoreCommand::TaskAction {
-            task_id: "task-1".into(),
-            action: "start".into(),
-        })
-        .unwrap();
-    let deadline = Instant::now() + Duration::from_secs(10);
-    loop {
-        let task = coordinator.tasks().unwrap().remove(0);
-        if task.downloaded_bytes > 0 && task.speed_bytes_per_sec > 0 {
-            assert_eq!(task.status, "downloading");
-            assert_eq!(task.total_bytes, Some(payload.len() as u64));
-            assert!(task.downloaded_bytes < payload.len() as u64);
-            break;
-        }
-        assert!(Instant::now() < deadline, "no live BT progress: {task:?}");
-        thread::sleep(Duration::from_millis(20));
-    }
-    release_tx.send(()).unwrap();
-    let completed = wait_for_task_status(&coordinator, "completed");
-    assert_eq!(fs::read(completed.output_path).unwrap(), payload);
-    server.join().unwrap();
-    drop(coordinator);
-    let _ = fs::remove_dir_all(root);
-}
-
-#[test]
-fn imported_torrent_preserves_saved_category_directory() {
-    let root = std::env::temp_dir().join(format!(
-        "hls-import-torrent-category-{}",
-        std::process::id()
-    ));
-    fs::create_dir_all(&root).unwrap();
-    let address = serve_http_fixture(b"d4:infod6:lengthi5e4:name9:movie.mkv12:piece lengthi4e6:pieces40:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaee");
-    let base = root.join("downloads");
-    let saved = base.join(crate::category::category_label("media"));
-    let source = root.join("tasks.json");
-    fs::write(
-        &source,
-        serde_json::json!({
-            "schema": "hls-downloader.tasks.v1",
-            "tasks": [{
-                "url": format!("http://{address}/source.torrent"),
-                "resource_kind": ResourceKind::Torrent,
-                "filename": "movie.mkv",
-                "download_dir": saved,
-                "scheduled_start_at": "2999-01-01T00:00:00Z",
-            }],
-        })
-        .to_string(),
-    )
-    .unwrap();
-    let coordinator = direct_http_coordinator(&base);
-    coordinator
-        .set_setting("auto_category_dirs", serde_json::json!(true))
-        .unwrap();
-    coordinator
-        .dispatch(CoreCommand::CreateTask {
-            spec: TaskSpec {
-                url: source.to_string_lossy().into_owned(),
-                ..Default::default()
-            },
-        })
-        .unwrap();
-    let task = coordinator.tasks().unwrap().remove(0);
-    assert_eq!(Path::new(&task.download_dir), saved);
-    assert_eq!(
-        Path::new(
-            &coordinator
-                .lock()
-                .unwrap()
-                .task_spec("task-1")
-                .unwrap()
-                .download_dir
-        ),
-        saved
-    );
-    fs::remove_dir_all(root).unwrap();
-}
-
-#[test]
-fn torrent_category_routing_uses_resolved_names_once() {
-    let root = std::env::temp_dir().join(format!("hls-torrent-categories-{}", std::process::id()));
-    fs::create_dir_all(&root).unwrap();
-    let source = root.join("source.torrent");
-    fs::write(&source, b"d4:infod6:lengthi5e4:name9:movie.mkv12:piece lengthi4e6:pieces40:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaee").unwrap();
-    let base = root.join("downloads");
-    for (auto, custom, overrides, expected) in [
-        (
-            true,
-            "",
-            false,
-            base.join(crate::category::category_label("media")),
-        ),
-        (false, "", false, base.clone()),
-        (true, "", true, base.join("videos")),
-        (false, "", true, base.join("videos")),
-        (
-            true,
-            "chosen.zip",
-            false,
-            base.join(crate::category::category_label("archive")),
-        ),
-    ] {
-        let coordinator = CoreCoordinator::new(PersistentCore::in_memory().unwrap());
-        coordinator
-            .set_setting("legal_terms_accepted", serde_json::json!(true))
-            .unwrap();
-        coordinator
-            .set_setting("download_dir", serde_json::json!(base.to_string_lossy()))
-            .unwrap();
-        coordinator
-            .set_setting("auto_category_dirs", serde_json::json!(auto))
-            .unwrap();
-        if overrides {
-            coordinator
-                .set_setting(
-                    "browser_category_dirs",
-                    serde_json::json!(serde_json::json!({
-                        "media": base.join("videos").to_string_lossy(),
-                        "other": base.join("other").to_string_lossy(),
-                    })
-                    .to_string()),
-                )
-                .unwrap();
-        }
-        coordinator
-            .dispatch(CoreCommand::CreateTask {
-                spec: TaskSpec {
-                    url: source.to_string_lossy().into_owned(),
-                    resource_kind: ResourceKind::Torrent,
-                    filename: custom.into(),
-                    start_paused: true,
-                    ..Default::default()
-                },
-            })
-            .unwrap();
-        let task = coordinator.tasks().unwrap().remove(0);
-        assert_eq!(
-            task.filename,
-            if custom.is_empty() {
-                "movie.mkv"
-            } else {
-                custom
-            }
-        );
-        assert_eq!(Path::new(&task.download_dir), expected);
-        assert_eq!(
-            Path::new(
-                &coordinator
-                    .lock()
-                    .unwrap()
-                    .task_spec("task-1")
-                    .unwrap()
-                    .download_dir
-            ),
-            expected
-        );
-    }
-    fs::remove_dir_all(root).unwrap();
-}
-
-#[test]
-fn task_torrent_file_contract_reads_and_persists_selection_before_start() {
-    let root = std::env::temp_dir().join(format!("hls-v7-task-torrent-{}", std::process::id()));
-    fs::create_dir_all(&root).unwrap();
-    let source = root.join("multi.torrent");
-    let bytes = b"d4:infod5:filesld6:lengthi3e4:pathl7:one.bineed6:lengthi2e4:pathl3:dir7:two.bineee4:name4:demo12:piece lengthi4e6:pieces40:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaee";
-    let parsed = crate::torrent_engine::parse_torrent_file(bytes).unwrap();
-    assert_eq!(parsed.files.len(), 2);
-    fs::write(&source, bytes).unwrap();
-
-    let coordinator = CoreCoordinator::new(PersistentCore::in_memory().unwrap());
-    coordinator
-        .set_setting("legal_terms_accepted", serde_json::json!(true))
-        .unwrap();
-    coordinator
-        .set_setting("download_dir", serde_json::json!(root.to_string_lossy()))
-        .unwrap();
-    coordinator
-        .dispatch(CoreCommand::CreateTask {
-            spec: TaskSpec {
-                url: source.to_string_lossy().into_owned(),
-                resource_kind: ResourceKind::Torrent,
-                start_paused: true,
-                filename: String::new(),
-                download_dir: root.to_string_lossy().into_owned(),
-                ..Default::default()
-            },
-        })
-        .unwrap();
-
-    let listed = coordinator
-        .dispatch(CoreCommand::GetTaskTorrentFiles {
-            task_id: "task-1".into(),
-        })
-        .unwrap();
-    assert!(listed.iter().any(|event| matches!(
-        &event.event,
-        CoreEvent::TaskTorrentFiles { files, selections, total_size, .. }
-            if files.len() == 2 && selections.len() == 2 && *total_size == 5
-    )));
-    let selected = vec![
-        crate::TorrentFileSelection {
-            index: 0,
-            path: "one.bin".into(),
-            selected: false,
-        },
-        crate::TorrentFileSelection {
-            index: 1,
-            path: "dir/two.bin".into(),
-            selected: true,
-        },
-    ];
-    coordinator
-        .dispatch(CoreCommand::SetTaskTorrentFiles {
-            task_id: "task-1".into(),
-            selections: selected.clone(),
-        })
-        .unwrap();
-    let stored = coordinator
-        .lock()
-        .unwrap()
-        .task_spec("task-1")
-        .unwrap()
-        .torrent_selection
-        .clone();
-    assert_eq!(stored, selected);
-    let stored_spec = coordinator
-        .lock()
-        .unwrap()
-        .task_spec("task-1")
-        .unwrap()
-        .clone();
-    let paths = TaskPaths::for_task("task-1", &stored_spec).unwrap();
-    let sidecar: Vec<crate::TorrentFileSelection> =
-        serde_json::from_slice(&fs::read(paths.torrent_selection).unwrap()).unwrap();
-    assert_eq!(sidecar, selected);
-    let snapshot = coordinator.tasks().unwrap().remove(0);
-    assert_eq!(snapshot.filename, "demo");
-    assert_eq!(snapshot.total_bytes, Some(5));
-    assert_eq!(snapshot.total_ranges, 2);
-    drop(coordinator);
-    fs::remove_dir_all(root).unwrap();
-}
-
-#[test]
-fn live_torrent_selection_update_cancels_requested_file_and_publishes_remaining_file() {
-    // 该用例验证的是「取消已选文件并发布剩余文件」的行为，不是延迟。
-    // 下面三处等待（BT 对端收到首个请求 / 收到取消消息 / 任务完成）都是等待异步
-    // 机制就绪的墙钟预算：在 462 个用例并行、共享 4 核 CPU 时，tracker HTTP +
-    // BT 握手偶发超过 5s，导致与本次改动无关的假失败。放宽为充足预算即可消除
-    // 调度抖动噪声；真正的挂起仍会在该预算内失败，回归防护语义不变。
-    const MACHINERY_WAIT: Duration = Duration::from_secs(60);
-    use std::io::Read;
-    use std::net::TcpStream;
-    use std::sync::mpsc;
-    let payload = b"aaaabbbb".to_vec();
-    let pieces: Vec<[u8; 20]> = payload.chunks(4).map(crate::crypto_lite::sha1).collect();
-    let stamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    let root = std::env::temp_dir().join(format!(
-        "hls-v7-live-torrent-selection-{}-{stamp}",
-        std::process::id()
-    ));
-    fs::create_dir_all(&root).unwrap();
-
-    let peer_listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let peer_addr = peer_listener.local_addr().unwrap();
-    let tracker_listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let tracker_addr = tracker_listener.local_addr().unwrap();
-    let announce = format!("http://{tracker_addr}/announce");
-
-    let mut info = "d5:filesld6:lengthi4e4:pathl7:one.bineed6:lengthi4e4:pathl7:two.bineee4:name4:demo12:piece lengthi4e6:pieces40:".to_string()
-    .into_bytes();
-    for piece in &pieces {
-        info.extend_from_slice(piece);
-    }
-    info.push(b'e');
-    let mut torrent = format!("d8:announce{}:{}4:info", announce.len(), announce).into_bytes();
-    torrent.extend_from_slice(&info);
-    torrent.push(b'e');
-    let source = root.join("demo.torrent");
-    fs::write(&source, &torrent).unwrap();
-    let parsed = crate::torrent_engine::parse_torrent_file(&torrent).unwrap();
-    assert_eq!(parsed.files.len(), 2);
-    assert_eq!(parsed.length, payload.len() as u64);
-
-    let tracker = std::thread::spawn(move || {
-        let (stream, _) = tracker_listener.accept().unwrap();
-        let mut reader = BufReader::new(stream.try_clone().unwrap());
-        let mut request = String::new();
-        loop {
-            let mut line = String::new();
-            reader.read_line(&mut line).unwrap();
-            request.push_str(&line);
-            if line == "\r\n" {
-                break;
-            }
-        }
-        assert!(request.starts_with("GET /announce?"));
-        let mut stream = reader.into_inner();
-        let mut body = b"d5:peers6:".to_vec();
-        body.extend_from_slice(&[
-            127,
-            0,
-            0,
-            1,
-            (peer_addr.port() >> 8) as u8,
-            peer_addr.port() as u8,
-        ]);
-        body.push(b'e');
-        let header = format!(
-            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-            body.len()
-        );
-        stream.write_all(header.as_bytes()).unwrap();
-        stream.write_all(&body).unwrap();
-    });
-
-    let (requested_tx, requested_rx) = mpsc::channel();
-    let (cancel_tx, cancel_rx) = mpsc::channel();
-    let peer_payload = payload.clone();
-    let peer = std::thread::spawn(move || {
-        let (mut stream, _) = peer_listener.accept().unwrap();
-        let mut handshake = [0u8; 68];
-        stream.read_exact(&mut handshake).unwrap();
-        stream.write_all(&handshake).unwrap();
-        stream.write_all(&1u32.to_be_bytes()).unwrap();
-        stream.write_all(&[1u8]).unwrap();
-
-        let read_message = |stream: &mut TcpStream| -> Option<Vec<u8>> {
-            let mut header = [0u8; 4];
-            stream.read_exact(&mut header).ok()?;
-            let length = u32::from_be_bytes(header) as usize;
-            let mut message = vec![0u8; length];
-            stream.read_exact(&mut message).ok()?;
-            Some(message)
-        };
-        loop {
-            let Some(message) = read_message(&mut stream) else {
-                return;
-            };
-            if message.len() < 13 || message[0] != 6 {
-                continue;
-            }
-            let index = u32::from_be_bytes(message[1..5].try_into().unwrap()) as usize;
-            if index != 0 {
-                continue;
-            }
-            requested_tx.send(()).unwrap();
-            loop {
-                let Some(message) = read_message(&mut stream) else {
-                    return;
-                };
-                if message.first() == Some(&8) {
-                    let canceled = (
-                        u32::from_be_bytes(message[1..5].try_into().unwrap()),
-                        u32::from_be_bytes(message[5..9].try_into().unwrap()),
-                        u32::from_be_bytes(message[9..13].try_into().unwrap()),
-                    );
-                    cancel_tx.send(canceled).unwrap();
-                    break;
-                }
-            }
-            loop {
-                let Some(message) = read_message(&mut stream) else {
-                    return;
-                };
-                if message.len() < 13 || message[0] != 6 {
-                    continue;
-                }
-                let index = u32::from_be_bytes(message[1..5].try_into().unwrap()) as usize;
-                let begin = u32::from_be_bytes(message[5..9].try_into().unwrap()) as usize;
-                let block = u32::from_be_bytes(message[9..13].try_into().unwrap()) as usize;
-                if index != 1 {
-                    continue;
-                }
-                let start = index * 4 + begin;
-                let mut response = vec![7u8];
-                response.extend_from_slice(&(index as u32).to_be_bytes());
-                response.extend_from_slice(&(begin as u32).to_be_bytes());
-                response.extend_from_slice(&peer_payload[start..start + block]);
-                stream
-                    .write_all(&(response.len() as u32).to_be_bytes())
-                    .unwrap();
-                stream.write_all(&response).unwrap();
-                return;
-            }
-        }
-    });
-
-    let coordinator = CoreCoordinator::new(PersistentCore::in_memory().unwrap());
-    direct_transport_off_windows(&coordinator);
-    coordinator
-        .set_setting("legal_terms_accepted", serde_json::json!(true))
-        .unwrap();
-    coordinator
-        .set_setting("download_dir", serde_json::json!(root.to_string_lossy()))
-        .unwrap();
-    coordinator
-        .set_setting("bt_enable_dht", serde_json::json!(false))
-        .unwrap();
-    coordinator
-        .dispatch(CoreCommand::CreateTask {
-            spec: TaskSpec {
-                url: source.to_string_lossy().into_owned(),
-                resource_kind: ResourceKind::Torrent,
-                filename: String::new(),
-                download_dir: root.to_string_lossy().into_owned(),
-                ..Default::default()
-            },
-        })
-        .unwrap();
-    let initial = vec![
-        crate::TorrentFileSelection {
-            index: 0,
-            path: "one.bin".into(),
-            selected: true,
-        },
-        crate::TorrentFileSelection {
-            index: 1,
-            path: "two.bin".into(),
-            selected: false,
-        },
-    ];
-    coordinator
-        .dispatch(CoreCommand::SetTaskTorrentFiles {
-            task_id: "task-1".into(),
-            selections: initial,
-        })
-        .unwrap();
-    coordinator
-        .dispatch(CoreCommand::TaskAction {
-            task_id: "task-1".into(),
-            action: "start".into(),
-        })
-        .unwrap();
-
-    requested_rx.recv_timeout(MACHINERY_WAIT).unwrap();
-    let in_flight = coordinator
-        .tasks()
-        .unwrap()
-        .into_iter()
-        .find(|task| task.task_id == "task-1")
-        .unwrap();
-    assert_eq!(in_flight.status, "downloading");
-    let updated = vec![
-        crate::TorrentFileSelection {
-            index: 0,
-            path: "one.bin".into(),
-            selected: false,
-        },
-        crate::TorrentFileSelection {
-            index: 1,
-            path: "two.bin".into(),
-            selected: true,
-        },
-    ];
-    let events = coordinator
-        .dispatch(CoreCommand::SetTaskTorrentFiles {
-            task_id: "task-1".into(),
-            selections: updated.clone(),
-        })
-        .unwrap();
-    assert!(events.iter().any(|event| matches!(
-        &event.event,
-        CoreEvent::Toast { message, .. } if message.contains("BT 文件选择已更新")
-    )));
-    assert_eq!(cancel_rx.recv_timeout(MACHINERY_WAIT).unwrap(), (0, 0, 4));
-
-    let deadline = std::time::Instant::now() + MACHINERY_WAIT;
-    let completed = loop {
-        let task = coordinator
-            .tasks()
-            .unwrap()
-            .into_iter()
-            .find(|task| task.task_id == "task-1")
-            .unwrap();
-        if task.status == "completed" {
-            break task;
-        }
-        assert!(
-            std::time::Instant::now() < deadline,
-            "live torrent task did not complete: {task:?}"
-        );
-        std::thread::sleep(Duration::from_millis(25));
-    };
-    assert_eq!(completed.downloaded_bytes, 4);
-    assert_eq!(completed.total_bytes, Some(4));
-    let stored_spec = coordinator
-        .lock()
-        .unwrap()
-        .task_spec("task-1")
-        .cloned()
-        .unwrap();
-    assert_eq!(stored_spec.torrent_selection, updated);
-    let paths = TaskPaths::for_task("task-1", &stored_spec).unwrap();
-    let published_dir = PathBuf::from(&completed.output_path);
-    assert!(published_dir.starts_with(&root));
-    assert_eq!(fs::read(published_dir.join("two.bin")).unwrap(), b"bbbb");
-    assert!(!published_dir.join("one.bin").exists());
-
-    let deadline = std::time::Instant::now() + MACHINERY_WAIT;
-    while paths.task_dir().exists() && std::time::Instant::now() < deadline {
-        std::thread::yield_now();
-    }
-    assert!(
-        !paths.task_dir().exists(),
-        "completed torrent cache was retained"
-    );
-
-    peer.join().unwrap();
-    tracker.join().unwrap();
-    let _ = fs::remove_dir_all(root);
-}
-
-#[test]
-fn concurrent_torrent_selection_update_wins_over_task_initialization() {
-    let stamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    let root = std::env::temp_dir().join(format!(
-        "hls-v7-torrent-selection-race-{}-{stamp}",
-        std::process::id()
-    ));
-    let path = root.join("torrent-selection.json");
-    let initial = vec![crate::TorrentFileSelection {
-        index: 0,
-        path: "one.bin".into(),
-        selected: false,
-    }];
-    let updated = vec![crate::TorrentFileSelection {
-        index: 0,
-        path: "one.bin".into(),
-        selected: true,
-    }];
-    let barrier = Arc::new(std::sync::Barrier::new(3));
-
-    let initialize_path = path.clone();
-    let initialize_barrier = Arc::clone(&barrier);
-    let initialize = std::thread::spawn(move || {
-        initialize_barrier.wait();
-        initialize_torrent_selection(&initialize_path, &initial)
-    });
-    let update_path = path.clone();
-    let update_barrier = Arc::clone(&barrier);
-    let expected = updated.clone();
-    let update = std::thread::spawn(move || {
-        update_barrier.wait();
-        write_torrent_selection(&update_path, &expected)
-    });
-
-    barrier.wait();
-    initialize.join().unwrap().unwrap();
-    update.join().unwrap().unwrap();
-    let stored: Vec<crate::TorrentFileSelection> =
-        serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-    assert_eq!(stored, updated);
-    assert_eq!(
-        fs::read_dir(&root).unwrap().count(),
-        1,
-        "unique temporary files must be removed after publication"
-    );
-    let _ = fs::remove_dir_all(root);
-}
-
-#[test]
 fn checksum_mismatch_does_not_publish_to_download_dir() {
     let body: &'static [u8] = b"v6-checksum-payload";
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -3964,8 +2953,6 @@ fn player_control_accepts_speed_and_pause_on_null_backend() {
     player_control("vol_up").unwrap();
     player_control("seek_back").unwrap();
     player_control("seek_to:42").unwrap();
-    player_control("embed_host:0,48,640,200").unwrap();
-    player_control("embed_hwnd:42:0,48,640,200").unwrap();
     player_control("stop").unwrap();
 }
 
@@ -4251,7 +3238,6 @@ fn player_session_reports_play_pause_speed_and_stop() {
         task_id,
         &paths,
         &paths.final_output,
-        None,
         &spec,
         false,
     )
@@ -4390,7 +3376,7 @@ fn site_rules_fill_unset_task_speed_and_proxy() {
     coordinator
         .set_setting(
             "site_rules",
-            serde_json::json!(r#"[{"host":"example.test","speed_limit_kib":64,"concurrency":2,"proxy":"http://127.0.0.1:9"}]"#),
+            serde_json::json!(r#"[{"host":"example.test","speed_limit_kib":64,"concurrency":2,"proxy_mode":"manual","proxy":"http://127.0.0.1:9"}]"#),
         )
         .unwrap();
     let spec = apply_site_rules_to_spec(
@@ -5502,7 +4488,7 @@ fn completed_snapshot_keeps_its_saved_output_when_marker_is_unreadable_or_remove
     fs::rename(&published, &renamed).unwrap();
     let task_id = core.lock().unwrap().tasks()[0].task_id.clone();
     let spec = task_spec_for(&core, &task_id);
-    finish_published_task(&core, &task_id, &paths, &renamed, None, &spec, false).unwrap();
+    finish_published_task(&core, &task_id, &paths, &renamed, &spec, false).unwrap();
     let snapshot = core.lock().unwrap().snapshot(&task_id).unwrap().clone();
     let marker = paths.task_dir().join("published.path");
     // 无效 UTF-8 模拟读取 marker 失败，不依靠随机删除时序复现。
@@ -5770,9 +4756,6 @@ fn adversarial_rejects_helper_and_scan_interpreters() {
         .is_err());
     assert!(coordinator
         .set_setting("default_user_agent", serde_json::json!("UA\r\nCookie: x"))
-        .is_err());
-    assert!(coordinator
-        .set_setting("torrent_watch_dir", serde_json::json!(r"..\Windows"))
         .is_err());
     assert!(coordinator
         .set_setting("proxy_url", serde_json::json!("javascript:alert(1)"))
@@ -6060,32 +5043,6 @@ fn coordinator_reimports_its_exported_json_as_new_tasks() {
             ..Default::default()
         })
         .unwrap();
-    let torrent = "d4:infod5:filesld6:lengthi3e4:pathl7:one.bineed6:lengthi2e4:pathl7:two.bineee4:name4:demo12:piece lengthi4e6:pieces40:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaee";
-    let (origin, server) = crate::http_engine::serve_redirect_test_responses(vec![format!(
-        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{torrent}",
-        torrent.len()
-    )]);
-    let selection = vec![
-        crate::TorrentFileSelection {
-            index: 0,
-            path: "one.bin".into(),
-            selected: false,
-        },
-        crate::TorrentFileSelection {
-            index: 1,
-            path: "two.bin".into(),
-            selected: true,
-        },
-    ];
-    source
-        .dispatch_created(TaskSpec {
-            url: format!("{origin}/demo.torrent"),
-            resource_kind: ResourceKind::Torrent,
-            torrent_selection: selection.clone(),
-            scheduled_start_at: "2999-01-01T00:00:00Z".into(),
-            ..Default::default()
-        })
-        .unwrap();
     let events = source
         .dispatch(CoreCommand::ExportTasks {
             task_ids: Vec::new(),
@@ -6131,18 +5088,10 @@ fn coordinator_reimports_its_exported_json_as_new_tasks() {
         .unwrap();
     let manifest = snapshots.iter().find(|s| s.url == manifest_url).unwrap();
     let _ = fs::remove_file(path);
-    let bt = snapshots
-        .iter()
-        .find(|s| s.resource_kind == ResourceKind::Torrent)
-        .unwrap();
-    server.join().unwrap();
     assert_eq!(snapshot.filename, "video.mp4");
     assert_eq!(snapshot.resource_kind, ResourceKind::File);
     assert_eq!(manifest.resource_kind, ResourceKind::File);
     let core = target.lock().unwrap();
-    let restored = core.task_spec(&bt.task_id).unwrap();
-    assert_eq!(restored.torrent_selection, selection);
-    assert_eq!(restored.expected_size, Some(2));
     let spec = core.task_spec(&snapshot.task_id).unwrap();
     assert_eq!(
         core.task_spec(&manifest.task_id).unwrap().resource_kind,
@@ -6257,15 +5206,9 @@ fn json_task_import_honors_paused_creation_and_does_not_resume_duplicates() {
 }
 
 #[test]
-fn json_task_import_classifies_omitted_resource_kind_and_validates_torrent() {
+fn json_task_import_classifies_current_download_protocols() {
     let root = lifecycle_test_root("json-import-classify");
     fs::create_dir_all(&root).unwrap();
-    let torrent = "d4:infod5:filesld6:lengthi3e4:pathl7:one.bineed6:lengthi2e4:pathl7:two.bineee4:name4:demo12:piece lengthi4e6:pieces40:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaee";
-    let (origin, server) = crate::http_engine::serve_redirect_test_responses(vec![format!(
-        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{torrent}",
-        torrent.len()
-    )]);
-    let torrent_url = format!("{origin}/demo.torrent");
     let path = root.join("minimal.json");
     fs::write(
         &path,
@@ -6276,13 +5219,7 @@ fn json_task_import_classifies_omitted_resource_kind_and_validates_torrent() {
             {"url":"https://cdn.test/movie.mpd"},
             {"url":"ftp://ftp.test/archive.zip"},
             {"url":"sftp://sftp.test/archive.zip"},
-            {
-                "url": torrent_url,
-                "torrent_selection": [
-                    {"index": 0, "path": "one.bin", "selected": false},
-                    {"index": 1, "path": "two.bin", "selected": true}
-                ]
-            }
+
         ]})
         .to_string(),
     )
@@ -6302,7 +5239,7 @@ fn json_task_import_classifies_omitted_resource_kind_and_validates_torrent() {
         .unwrap();
     let _ = fs::remove_dir_all(root);
 
-    assert_eq!(created.len(), 7);
+    assert_eq!(created.len(), 6);
     let tasks = target.tasks().unwrap();
     let kind_for = |url: &str| {
         tasks
@@ -6323,11 +5260,6 @@ fn json_task_import_classifies_omitted_resource_kind_and_validates_torrent() {
     assert_eq!(kind_for("https://cdn.test/movie.mpd"), ResourceKind::Dash);
     assert_eq!(kind_for("ftp://ftp.test/archive.zip"), ResourceKind::Ftp);
     assert_eq!(kind_for("sftp://sftp.test/archive.zip"), ResourceKind::Sftp);
-    assert_eq!(kind_for(&torrent_url), ResourceKind::Torrent);
-    server.join().unwrap();
-    let bt = tasks.iter().find(|task| task.url == torrent_url).unwrap();
-    let core = target.lock().unwrap();
-    assert_eq!(core.task_spec(&bt.task_id).unwrap().expected_size, Some(2));
 }
 
 #[test]
@@ -6512,13 +5444,19 @@ fn queue_completion_action_requires_every_task_to_succeed() {
     };
     let tasks = vec![completed("one"), completed("two"), unrelated];
     assert_eq!(
-        queue_completion_decision(&tasks, std::slice::from_ref(&profile), &spec),
+        queue_completion_decision_for_batch(&tasks, std::slice::from_ref(&profile), &spec, None),
         Some(("sleep".into(), "队列：夜间媒体".into()))
     );
 
     let mut failed = tasks;
     failed[1].status = "failed".into();
-    assert!(queue_completion_decision(&failed, &[profile], &spec).is_none());
+    assert!(queue_completion_decision_for_batch(
+        &failed,
+        &[profile],
+        &spec,
+        Some(&BTreeSet::from(["two".into()])),
+    )
+    .is_none());
 }
 
 #[test]
@@ -6756,6 +5694,7 @@ fn stopping_cast_revokes_the_active_media_mount() {
     use std::io::{Read, Write};
     use std::net::TcpStream;
 
+    let coordinator = CoreCoordinator::new(PersistentCore::in_memory().unwrap());
     let server = shared_media().unwrap();
     let token = crate::playback::random_mount_token();
     let dir = std::env::temp_dir().join(format!("hls-cast-stop-{}", std::process::id()));
@@ -6763,7 +5702,13 @@ fn stopping_cast_revokes_the_active_media_mount() {
     let file = dir.join("video.bin");
     std::fs::write(&file, b"cast-lifecycle").unwrap();
     server.mount(&token, file);
-    remember_cast_mount(&token, &server.url_for(&token), "cast-lifecycle", "");
+    remember_cast_mount(
+        &coordinator,
+        &token,
+        &server.url_for(&token),
+        "cast-lifecycle",
+        "",
+    );
 
     let request = |token: &str| {
         let mut stream = TcpStream::connect(("127.0.0.1", server.bound_port())).unwrap();
@@ -6777,7 +5722,7 @@ fn stopping_cast_revokes_the_active_media_mount() {
         String::from_utf8_lossy(&response).into_owned()
     };
     assert!(request(&token).starts_with("HTTP/1.1 206"));
-    clear_cast_mount();
+    clear_cast_mount(&coordinator);
     assert!(request(&token).starts_with("HTTP/1.1 404"));
     let _ = std::fs::remove_dir_all(dir);
 }
@@ -6815,7 +5760,6 @@ fn published_task_fixture(
         final_output: published.clone(),
         control: root.join("control"),
         progress: root.join("progress.json"),
-        torrent_selection: root.join("torrent-selection.json"),
     };
     let core = Arc::clone(&core);
     (core, paths, published, root)
@@ -6885,7 +5829,7 @@ fn completed_cache_cleanup_releases_player_after_recording_the_output() {
             observed.store(true, std::sync::atomic::Ordering::SeqCst);
         }));
     });
-    finish_published_task(&core, &task_id, &paths, &published, None, &spec, false).unwrap();
+    finish_published_task(&core, &task_id, &paths, &published, &spec, false).unwrap();
     assert!(reached_cleanup.load(std::sync::atomic::Ordering::SeqCst));
     assert!(!root.join("segments").exists());
     assert_eq!(fs::read(&published).unwrap(), b"a complete payload");
@@ -6897,7 +5841,7 @@ fn a_published_payload_is_recorded_not_failed() {
     let (core, paths, published, root) = published_task_fixture("recorded");
     let task_id = core.lock().unwrap().tasks()[0].task_id.clone();
     let spec = task_spec_for(&core, &task_id);
-    finish_published_task(&core, &task_id, &paths, &published, None, &spec, false).unwrap();
+    finish_published_task(&core, &task_id, &paths, &published, &spec, false).unwrap();
 
     let snapshot = core
         .lock()
@@ -7025,16 +5969,7 @@ fn completion_persists_renamed_output_before_removing_all_cache_metadata() {
         .unwrap();
         let published = paths.publish_with("rename", keep_temp).unwrap();
         remember_published(&paths, &published);
-        finish_published_task(
-            &coordinator.core,
-            &id,
-            &paths,
-            &published,
-            None,
-            &spec,
-            false,
-        )
-        .unwrap();
+        finish_published_task(&coordinator.core, &id, &paths, &published, &spec, false).unwrap();
         assert_eq!(paths.task_dir().exists(), keep_temp);
         assert_eq!(
             coordinator.tasks().unwrap()[0].output_path,
@@ -7188,7 +6123,7 @@ fn completed_media_retains_opted_in_temps_and_failed_subtitle_copies() {
         // 目标是目录，模拟字幕复制失败；成品仍应完成，字幕源不能被清理。
         fs::create_dir_all(root.join("movie.zh.srt")).unwrap();
 
-        finish_published_task(&core, &task_id, &paths, &published, None, &spec, true).unwrap();
+        finish_published_task(&core, &task_id, &paths, &published, &spec, true).unwrap();
 
         assert_eq!(core.lock().unwrap().tasks()[0].status, "completed");
         assert_eq!(
@@ -7258,8 +6193,7 @@ fn a_published_payload_never_fails_the_task() {
     let task_id = core.lock().unwrap().tasks()[0].task_id.clone();
     let spec = task_spec_for(&core, &task_id);
 
-    // Poison the Core mutex the way a panicking worker would, so every post-publish
-    // store and power-action step inside finish_published_task fails.
+    // Recovery after publication must record completion without downloading again.
     let victim = Arc::clone(&core);
     let worker = std::thread::spawn(move || {
         let _guard = victim.lock().unwrap();
@@ -7269,8 +6203,13 @@ fn a_published_payload_never_fails_the_task() {
     assert!(core.lock().is_err(), "the mutex must be poisoned");
 
     assert!(
-        finish_published_task(&core, &task_id, &paths, &published, None, &spec, false).is_ok(),
+        finish_published_task(&core, &task_id, &paths, &published, &spec, false).is_ok(),
         "a payload that is already on disk must not fail its task"
+    );
+    assert!(!core.is_poisoned());
+    assert_eq!(
+        core.lock().unwrap().snapshot(&task_id).unwrap().status,
+        "completed"
     );
     assert_eq!(
         std::fs::read(&published).unwrap(),
@@ -7288,49 +6227,6 @@ fn task_spec_for(core: &Arc<Mutex<PersistentCore>>, task_id: &str) -> TaskSpec {
         .task_spec(task_id)
         .cloned()
         .unwrap_or_else(TaskSpec::default)
-}
-
-// A torrent selection publishes a *directory*, so the size cannot be measured
-// from `published` and the caller passes the byte count it wrote. The torrent
-// branch used to do that with mark_progress directly; routing it through
-// finish_published_task must not lose the number.
-#[test]
-fn a_published_selection_directory_reports_the_bytes_it_wrote() {
-    let (core, paths, published, root) = published_task_fixture("selection");
-    let task_id = core.lock().unwrap().tasks()[0].task_id.clone();
-    let spec = task_spec_for(&core, &task_id);
-    let selection = root.join("selection");
-    std::fs::create_dir_all(&selection).unwrap();
-
-    finish_published_task(
-        &core,
-        &task_id,
-        &paths,
-        &selection,
-        Some(4242),
-        &spec,
-        false,
-    )
-    .unwrap();
-
-    let snapshot = core
-        .lock()
-        .unwrap()
-        .tasks()
-        .iter()
-        .find(|task| task.task_id == task_id)
-        .cloned()
-        .unwrap();
-    assert_eq!(snapshot.status, "completed");
-    assert_eq!(snapshot.downloaded_bytes, 4242);
-    assert_eq!(snapshot.total_bytes, Some(4242));
-    assert_eq!(
-        snapshot.output_path,
-        selection.to_string_lossy().into_owned()
-    );
-    // The single-file payload beside it must be untouched by a directory publish.
-    assert_eq!(std::fs::read(&published).unwrap(), b"a complete payload");
-    let _ = std::fs::remove_dir_all(root);
 }
 
 fn lifecycle_test_root(name: &str) -> PathBuf {
@@ -7379,6 +6275,86 @@ fn lifecycle_task(coordinator: &CoreCoordinator, root: &Path, status: &str) -> S
         .unwrap();
     }
     task_id
+}
+
+#[test]
+fn worker_panic_under_core_lock_keeps_partial_data_and_releases_the_queue() {
+    let root = lifecycle_test_root("worker-panic");
+    let coordinator = direct_http_coordinator(&root);
+    coordinator
+        .set_settings(BTreeMap::from([
+            ("queue_max_active".into(), serde_json::json!(1)),
+            ("auto_retry_failed_max".into(), serde_json::json!(3)),
+        ]))
+        .unwrap();
+    let failed_id = lifecycle_task(&coordinator, &root, "downloading");
+    let paths = {
+        let core = coordinator.lock().unwrap();
+        TaskPaths::for_task(&failed_id, core.task_spec(&failed_id).unwrap()).unwrap()
+    };
+    paths.prepare().unwrap();
+    fs::write(&paths.output, b"partial data").unwrap();
+    coordinator.active.lock().unwrap().insert(failed_id.clone());
+    let mut registration = super::worker::WorkerRegistration::for_registered(
+        failed_id.clone(),
+        Arc::clone(&coordinator.active),
+    );
+    let address = serve_http_fixture(b"queue continued");
+    coordinator
+        .lock()
+        .unwrap()
+        .handle(CoreCommand::CreateTask {
+            spec: TaskSpec {
+                url: format!("http://{address}/next.bin"),
+                filename: "next.bin".into(),
+                download_dir: root.to_string_lossy().into_owned(),
+                ..Default::default()
+            },
+        })
+        .unwrap();
+
+    let poisoned = coordinator.core();
+    assert!(thread::spawn(move || {
+        let _guard = poisoned.lock().unwrap();
+        panic!("worker panicked while holding Core");
+    })
+    .join()
+    .is_err());
+    assert!(coordinator.core.is_poisoned());
+
+    coordinator.finish_worker(
+        &failed_id,
+        &mut registration,
+        Err(super::worker::WORKER_PANIC_ERROR.into()),
+    );
+    drop(registration);
+    assert!(!coordinator.core.is_poisoned());
+    let failed = coordinator
+        .lock()
+        .unwrap()
+        .snapshot(&failed_id)
+        .unwrap()
+        .clone();
+    assert_eq!(failed.status, "failed");
+    assert_eq!(failed.error_code.as_deref(), Some("WORKER_PANIC"));
+    assert_eq!(failed.error_attempt, 1);
+    assert_eq!(fs::read(&paths.output).unwrap(), b"partial data");
+    assert!(!coordinator.worker_is_active(&failed_id).unwrap());
+
+    coordinator.start_next_queued(false).unwrap();
+    coordinator.wait_for_worker_stop("task-2").unwrap();
+    assert_eq!(
+        coordinator
+            .lock()
+            .unwrap()
+            .snapshot("task-2")
+            .unwrap()
+            .status,
+        "completed"
+    );
+    assert_eq!(fs::read(root.join("next.bin")).unwrap(), b"queue continued");
+    drop(coordinator);
+    fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
@@ -7971,7 +6947,6 @@ fn settings_reject_non_string_values_and_invalid_schedule_or_policy() {
         "av_scan_command",
         "download_dir",
         "temp_dir",
-        "torrent_watch_dir",
         "proxy_url",
         "tvbox_endpoint",
         "default_referer",
@@ -8087,7 +7062,7 @@ fn auxiliary_network_routes_honor_proxy_mode_and_per_target_bypass() {
         settings.proxy_url
     );
     assert_eq!(
-        settings_proxy(&settings, "https://cdn.test/source.torrent"),
+        settings_proxy(&settings, "https://cdn.test/source.bin"),
         crate::net_policy::DIRECT_PROXY_SENTINEL
     );
     assert_eq!(
@@ -8124,240 +7099,18 @@ fn queue_drain_accepts_done_and_completed_but_rejects_pending_or_failed_tasks() 
             ..Default::default()
         },
     ];
-    assert!(queue_is_successfully_drained(&tasks, "q"));
-    assert!(!queue_is_successfully_drained(&tasks, "missing"));
+    assert!(queue_is_successfully_drained_for_batch(&tasks, "q", None));
+    assert!(!queue_is_successfully_drained_for_batch(
+        &tasks, "missing", None
+    ));
     for status in ["failed", "queued", "canceled"] {
         tasks[1].status = status.into();
-        assert!(!queue_is_successfully_drained(&tasks, "q"));
+        assert!(!queue_is_successfully_drained_for_batch(
+            &tasks,
+            "q",
+            Some(&BTreeSet::from([String::new()])),
+        ));
     }
-}
-
-#[test]
-fn task_torrent_file_queries_hydrate_redirect_replay_context() {
-    let root = audit_test_root("torrent-replay");
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let address = listener.local_addr().unwrap();
-    let source = format!("http://{address}/source.torrent");
-    let origin = format!("http://{address}");
-    let metadata = b"d4:infod5:filesld6:lengthi3e4:pathl7:one.bineed6:lengthi2e4:pathl3:dir7:two.bineee4:name4:demo12:piece lengthi4e6:pieces40:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaee";
-    let server = thread::spawn(move || {
-        let mut private_requests = 0;
-        for _ in 0..4 {
-            let (mut stream, _) = listener.accept().unwrap();
-            stream
-                .set_read_timeout(Some(Duration::from_secs(5)))
-                .unwrap();
-            let mut reader = BufReader::new(stream.try_clone().unwrap());
-            let mut request = String::new();
-            loop {
-                let mut line = String::new();
-                if reader.read_line(&mut line).unwrap() == 0 || line == "\r\n" {
-                    break;
-                }
-                request.push_str(&line);
-            }
-            if request.contains("/source.torrent") {
-                write!(stream, "HTTP/1.1 302 Found\r\nLocation: /private/multi.torrent\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
-            } else {
-                assert!(
-                    request
-                        .to_ascii_lowercase()
-                        .contains("x-replay-token: redirect-secret"),
-                    "{request}"
-                );
-                private_requests += 1;
-                write!(
-                    stream,
-                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                    metadata.len()
-                )
-                .unwrap();
-                stream.write_all(metadata).unwrap();
-            }
-        }
-        assert_eq!(private_requests, 2);
-    });
-    let coordinator = CoreCoordinator::new(PersistentCore::in_memory().unwrap());
-    coordinator.store_credential("torrent-replay", &serde_json::json!({"request_contexts": {
-        origin: {"path_contexts": {"/private/": {"request_headers": {"X-Replay-Token": "redirect-secret"}}}}
-    }}).to_string(), "browser_replay").unwrap();
-    coordinator
-        .dispatch_created(TaskSpec {
-            url: source,
-            filename: "demo".into(),
-            download_dir: root.to_string_lossy().into_owned(),
-            resource_kind: ResourceKind::Torrent,
-            credential_ref: Some("torrent-replay".into()),
-            start_paused: true,
-            ..Default::default()
-        })
-        .unwrap();
-    let listed = task_torrent_files(&coordinator, "task-1").unwrap();
-    let selections = listed
-        .iter()
-        .find_map(|event| match &event.event {
-            CoreEvent::TaskTorrentFiles { selections, .. } => Some(selections.clone()),
-            _ => None,
-        })
-        .unwrap();
-    set_task_torrent_files(&coordinator, "task-1", &selections).unwrap();
-    server.join().unwrap();
-    drop(coordinator);
-    fs::remove_dir_all(root).unwrap();
-}
-
-#[test]
-fn single_file_torrent_publication_uses_the_latest_output_policy_spec() {
-    let root = audit_test_root("torrent-latest-spec");
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    listener.set_nonblocking(true).unwrap();
-    let seed = format!("http://{}/payload", listener.local_addr().unwrap());
-    let payload = b"abcde";
-    let mut torrent = format!(
-        "d8:url-list{}:{}4:infod6:lengthi5e4:name4:demo12:piece lengthi16e6:pieces20:",
-        seed.len(),
-        seed
-    )
-    .into_bytes();
-    torrent.extend_from_slice(&crate::crypto_lite::sha1(payload));
-    torrent.extend_from_slice(b"ee");
-    let source = root.join("source.torrent");
-    fs::write(&source, torrent).unwrap();
-    fs::write(root.join("demo"), b"existing output").unwrap();
-    let coordinator = CoreCoordinator::new(PersistentCore::in_memory().unwrap());
-    coordinator
-        .set_setting("existing_file_policy", serde_json::json!("overwrite"))
-        .unwrap();
-    coordinator
-        .set_setting("bt_enable_dht", serde_json::json!(false))
-        .unwrap();
-    let spec = TaskSpec {
-        url: source.to_string_lossy().into_owned(),
-        filename: "demo".into(),
-        download_dir: root.to_string_lossy().into_owned(),
-        resource_kind: ResourceKind::Torrent,
-        ..Default::default()
-    };
-    coordinator
-        .lock()
-        .unwrap()
-        .handle(CoreCommand::CreateTask { spec: spec.clone() })
-        .unwrap();
-    let core = coordinator.core();
-    let stop = Arc::new(AtomicBool::new(false));
-    let server_stop = Arc::clone(&stop);
-    let server = thread::spawn(move || {
-        while !server_stop.load(Ordering::SeqCst) {
-            let (mut stream, _) = match listener.accept() {
-                Ok(connection) => connection,
-                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                    thread::sleep(Duration::from_millis(5));
-                    continue;
-                }
-                Err(error) => panic!("{error}"),
-            };
-            stream
-                .set_read_timeout(Some(Duration::from_secs(5)))
-                .unwrap();
-            let mut reader = BufReader::new(stream.try_clone().unwrap());
-            let mut first = String::new();
-            reader.read_line(&mut first).unwrap();
-            loop {
-                let mut line = String::new();
-                if reader.read_line(&mut line).unwrap() == 0 || line == "\r\n" {
-                    break;
-                }
-            }
-            // Change the persisted spec before the final payload arrives, without timing a worker race.
-            let mut guard = core.lock().unwrap();
-            let mut latest = guard.task_spec("task-1").unwrap().clone();
-            latest.preserve_existing_output = true;
-            guard.replace_spec("task-1", latest).unwrap();
-            drop(guard);
-            write!(
-                stream,
-                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                payload.len()
-            )
-            .unwrap();
-            if !first.starts_with("HEAD ") {
-                stream.write_all(payload).unwrap();
-            }
-        }
-    });
-    let result = run_task_with_throttle(coordinator.core(), "task-1", spec, String::new());
-    stop.store(true, Ordering::SeqCst);
-    server.join().unwrap();
-    result.unwrap();
-    assert_eq!(fs::read(root.join("demo")).unwrap(), b"existing output");
-    let output = coordinator
-        .lock()
-        .unwrap()
-        .snapshot("task-1")
-        .unwrap()
-        .output_path
-        .clone();
-    assert_ne!(Path::new(&output), root.join("demo"));
-    assert_eq!(fs::read(output).unwrap(), payload);
-    drop(coordinator);
-    fs::remove_dir_all(root).unwrap();
-}
-
-#[test]
-fn torrent_probe_and_selection_use_the_configured_http_proxy() {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let proxy = format!("http://{}", listener.local_addr().unwrap());
-    let server = thread::spawn(move || {
-        for _ in 0..2 {
-            let (mut stream, _) = listener.accept().unwrap();
-            stream
-                .set_read_timeout(Some(Duration::from_secs(5)))
-                .unwrap();
-            let mut reader = BufReader::new(stream.try_clone().unwrap());
-            let mut request = String::new();
-            reader.read_line(&mut request).unwrap();
-            assert!(
-                request.starts_with("GET http://torrent.invalid/source.torrent "),
-                "{request}"
-            );
-            loop {
-                let mut line = String::new();
-                if reader.read_line(&mut line).unwrap() == 0 || line == "\r\n" {
-                    break;
-                }
-            }
-            let bytes = b"d4:infod6:lengthi3e4:name8:file.bin12:piece lengthi16e6:pieces20:aaaaaaaaaaaaaaaaaaaaee";
-            write!(
-                stream,
-                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                bytes.len()
-            )
-            .unwrap();
-            stream.write_all(bytes).unwrap();
-        }
-    });
-    let coordinator = CoreCoordinator::new(PersistentCore::in_memory().unwrap());
-    coordinator
-        .set_settings(BTreeMap::from([
-            ("proxy_mode".into(), serde_json::json!("manual")),
-            ("proxy_url".into(), serde_json::json!(proxy)),
-        ]))
-        .unwrap();
-    assert!(
-        probe_torrent_command(&coordinator, "http://torrent.invalid/source.torrent")
-            .unwrap()
-            .iter()
-            .any(|event| matches!(event.event, CoreEvent::TorrentProbeResult { .. }))
-    );
-    assert!(select_torrent_files_command(
-        &coordinator,
-        "http://torrent.invalid/source.torrent",
-        &[]
-    )
-    .unwrap()
-    .iter()
-    .any(|event| matches!(event.event, CoreEvent::TorrentSelectionResult { .. })));
-    server.join().unwrap();
 }
 
 #[test]
@@ -8517,17 +7270,26 @@ fn queue_drain_ignores_paused_and_historical_failures_while_blocking_active_batc
             ..Default::default()
         },
     ];
-    assert!(queue_is_successfully_drained(&tasks_with_paused, "q"));
+    assert!(queue_is_successfully_drained_for_batch(
+        &tasks_with_paused,
+        "q",
+        None
+    ));
     assert_eq!(
-        queue_completion_decision(
+        queue_completion_decision_for_batch(
             &tasks_with_paused,
             std::slice::from_ref(&profile),
-            &task_spec
+            &task_spec,
+            None,
         ),
         Some(("sleep".into(), "队列：测试队列".into()))
     );
     // Paused-only queue (no completed task) must not trigger completion power action.
-    assert!(!queue_is_successfully_drained(&tasks_with_paused[1..], "q"));
+    assert!(!queue_is_successfully_drained_for_batch(
+        &tasks_with_paused[1..],
+        "q",
+        None
+    ));
 
     // Historical unrelated failed/canceled/paused tasks must not block a fresh batch completion.
     let tasks_with_history = vec![
@@ -9015,7 +7777,7 @@ fn arm_task_refresh_updates_existing_task_via_offer_resource_without_duplicate()
     assert!(arm_events.iter().any(|envelope| matches!(
         &envelope.event,
         CoreEvent::Toast { level, message }
-            if level == "info" && message == "已进入刷新地址模式：请在浏览器重新点击该下载链接"
+            if *level == hls_protocol::ToastLevel::Info && message == "已进入刷新地址模式：请在浏览器重新点击该下载链接"
     )));
 
     // Subsequent browser OfferResource must refresh this task in place without emitting HandoffOffered.
@@ -9048,7 +7810,7 @@ fn arm_task_refresh_updates_existing_task_via_offer_resource_without_duplicate()
     assert!(offer_events.iter().any(|envelope| matches!(
         &envelope.event,
         CoreEvent::Toast { level, message }
-            if level == "info" && message == "下载地址与凭据已刷新，正在断点续传"
+            if *level == hls_protocol::ToastLevel::Info && message == "下载地址与凭据已刷新，正在断点续传"
     )));
     assert!(offer_events.iter().any(|envelope| matches!(
         &envelope.event,
@@ -10659,9 +9421,9 @@ fn dual_track_sibling_failure_preserves_partial_files_and_pause_returns_paused()
 }
 
 #[test]
-fn quick_handoff_policy_blocks_fallback_on_coordinator_rejection_and_enriches_store_fallback() {
+fn rejected_quick_handoff_stays_pending_for_confirmation() {
     // 1. Coordinator rejection (e.g. missing credential_ref in seal_spec_secrets when headers exist,
-    // or invalid ffmpeg_path) must map to QuickHandoffPolicy::Disabled, NOT StoreFallback!
+    // or invalid ffmpeg_path) must leave the handoff pending for confirmation.
     let coordinator = CoreCoordinator::new(PersistentCore::in_memory().expect("in_memory"));
     coordinator
         .set_setting("legal_terms_accepted", serde_json::json!(true))
@@ -10702,113 +9464,6 @@ fn quick_handoff_policy_blocks_fallback_on_coordinator_rejection_and_enriches_st
         "rejected coordinator quick handoff must stay pending instead of falling back to store"
     );
     assert!(coordinator.tasks().expect("tasks").is_empty());
-
-    // 2. Direct PersistentCore::admit_handoff (StoreFallback) honors site_rules, effective_proxy,
-    // default headers, and DEFAULT_COOKIE_CREDENTIAL_REF.
-    let root = lifecycle_test_root("quick-store-fallback");
-    let rule_dir = root.join("rule-out").to_string_lossy().into_owned();
-    let mut core = PersistentCore::in_memory().expect("in_memory");
-    core.store_mut()
-        .set_settings(&BTreeMap::from([
-            ("legal_terms_accepted".into(), serde_json::json!(true)),
-            (
-                "legal_terms_version".into(),
-                serde_json::json!(crate::LEGAL_TERMS_VERSION),
-            ),
-            (
-                "browser_quick_download_enabled".into(),
-                serde_json::json!(true),
-            ),
-            (
-                "download_dir".into(),
-                serde_json::json!(root.to_string_lossy()),
-            ),
-            (
-                "default_user_agent".into(),
-                serde_json::json!("GlobalUA/1.0"),
-            ),
-            (
-                "default_referer".into(),
-                serde_json::json!("https://global.example/ref"),
-            ),
-            (
-                "default_origin".into(),
-                serde_json::json!("https://global.example"),
-            ),
-            ("proxy_mode".into(), serde_json::json!("manual")),
-            (
-                "proxy_url".into(),
-                serde_json::json!("http://127.0.0.1:8888"),
-            ),
-            (
-                "site_rules".into(),
-                serde_json::json!(serde_json::json!([{
-                    "host": "vip.example.test",
-                    "download_dir": rule_dir,
-                    "concurrency": 6,
-                    "speed_limit_kib": 256,
-                    "user_agent": "RuleUA/2.0",
-                    "proxy_mode": "direct"
-                }])
-                .to_string()),
-            ),
-        ]))
-        .expect("set settings");
-    #[cfg(windows)]
-    {
-        let blob = CredentialVault
-            .protect(r#"{"cookie":"default=1"}"#)
-            .expect("protect default cookie");
-        core.store_mut()
-            .store_credential(DEFAULT_COOKIE_CREDENTIAL_REF, &blob, "default_cookie")
-            .expect("store default cookie");
-    }
-
-    let direct_handoff = serde_json::json!({
-        "id": "h-store-fallback",
-        "request_id": "req-store-fallback",
-        "offer": crate::ResourceOffer {
-            handoff_id: "h-store-fallback".into(),
-            url: "https://vip.example.test/pkg.bin".into(),
-            filename: "pkg.bin".into(),
-            ..Default::default()
-        },
-        "filename": "pkg.bin",
-        "title": "",
-        "mime_type": "",
-        "size": 2048,
-        "status": "pending",
-        "presentation": "queued",
-        "task_id": null,
-        "created_at_ms": 2
-    })
-    .to_string();
-    let fallback_json = core.admit_handoff(&direct_handoff).expect("direct admit");
-    let fallback_val: Value = serde_json::from_str(&fallback_json).expect("parse fallback");
-    assert_eq!(fallback_val["status"], "accepted");
-    let created_spec = core.task_spec("task-1").expect("task-1 spec");
-    assert_eq!(created_spec.download_dir, rule_dir);
-    assert_eq!(created_spec.concurrency, 6);
-    assert_eq!(created_spec.speed_limit_kib, 256);
-    assert_eq!(created_spec.proxy, crate::net_policy::DIRECT_PROXY_SENTINEL);
-    assert_eq!(
-        created_spec.headers.get("User-Agent").map(String::as_str),
-        Some("RuleUA/2.0")
-    );
-    assert_eq!(
-        created_spec.headers.get("Referer").map(String::as_str),
-        Some("https://global.example/ref")
-    );
-    assert_eq!(
-        created_spec.headers.get("Origin").map(String::as_str),
-        Some("https://global.example")
-    );
-    #[cfg(windows)]
-    assert_eq!(
-        created_spec.credential_ref.as_deref(),
-        Some(DEFAULT_COOKIE_CREDENTIAL_REF)
-    );
-    let _ = fs::remove_dir_all(root);
 }
 
 #[test]
@@ -11040,6 +9695,16 @@ fn deleting_task_and_in_flight_handoff_guards_prevent_races_without_breaking_ret
         let _deleting = coordinator
             .enter_deleting_task("task-1")
             .expect("enter deleting");
+        for action in ["delete", "delete_files"] {
+            let error = coordinator
+                .dispatch(CoreCommand::TaskAction {
+                    task_id: "task-1".into(),
+                    action: action.into(),
+                })
+                .expect_err("overlapping deletion must fail");
+            assert!(error.contains("删除中"), "{error}");
+            assert!(coordinator.is_task_deleting("task-1").unwrap());
+        }
         let err = coordinator
             .dispatch(CoreCommand::TaskAction {
                 task_id: "task-1".into(),
@@ -11055,6 +9720,11 @@ fn deleting_task_and_in_flight_handoff_guards_prevent_races_without_breaking_ret
     assert!(!coordinator
         .is_task_deleting("task-1")
         .expect("guard dropped"));
+    drop(
+        coordinator
+            .enter_deleting_task("task-1")
+            .expect("deletion can be retried after the guard drops"),
+    );
 
     // Handoff concurrency guard rejects overlapping AcceptHandoff / RejectHandoff,
     // and drops cleanly so subsequent retry succeeds.
@@ -11305,21 +9975,19 @@ fn batch_disrupted_tracks_only_fresh_transitions_and_power_action_toasts_use_cle
         .dispatch(CoreCommand::CancelPowerAction)
         .expect("cancel power action");
     assert!(
-        cancel_events.iter().any(|env| matches!(
-            &env.event,
-            CoreEvent::Toast { level, .. } if level == "power_action_cleared"
-        )),
-        "CancelPowerAction must emit power_action_cleared toast level: {cancel_events:?}"
+        cancel_events
+            .iter()
+            .any(|env| matches!(&env.event, CoreEvent::PowerActionCleared { .. })),
+        "CancelPowerAction must clear the power countdown: {cancel_events:?}"
     );
     let confirm_events = coordinator
         .dispatch(CoreCommand::ConfirmPowerAction)
         .expect("confirm idle power action");
     assert!(
-        confirm_events.iter().any(|env| matches!(
-            &env.event,
-            CoreEvent::Toast { level, .. } if level == "power_action_cleared"
-        )),
-        "ConfirmPowerAction must emit power_action_cleared toast level: {confirm_events:?}"
+        confirm_events
+            .iter()
+            .any(|env| matches!(&env.event, CoreEvent::PowerActionCleared { .. })),
+        "ConfirmPowerAction must clear the power countdown: {confirm_events:?}"
     );
 }
 
@@ -11765,7 +10433,7 @@ fn accept_handoff_override_and_probe_preserve_explicit_headers_custom_dir_and_du
 }
 
 #[test]
-fn save_site_profile_maps_proxy_sentinels_isolates_credentials_and_rejects_non_http_hosts() {
+fn save_site_profile_maps_proxy_sentinels_isolates_credentials_and_rejects_hostless_sources() {
     let root = lifecycle_test_root("save-site-profile");
     let coordinator = CoreCoordinator::new(PersistentCore::in_memory().unwrap());
     coordinator
@@ -11862,28 +10530,29 @@ fn save_site_profile_maps_proxy_sentinels_isolates_credentials_and_rejects_non_h
     );
     assert!(coordinator.default_cookie_configured().unwrap());
 
-    // 3. Magnet task without HTTP host rejects SaveSiteProfile cleanly.
-    let magnet_id = lifecycle_task(&coordinator, &root, "paused");
+    // Page-local resources have no download host to save as a site profile.
+    let local_id = lifecycle_task(&coordinator, &root, "paused");
     coordinator
         .lock()
         .unwrap()
         .replace_spec(
-            &magnet_id,
+            &local_id,
             TaskSpec {
-                url: "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567".into(),
-                resource_kind: crate::ResourceKind::Torrent,
+                url: "blob:local-source-id".into(),
+                resource_kind: crate::ResourceKind::File,
                 ..Default::default()
             },
         )
         .unwrap();
     assert!(coordinator
-        .dispatch(CoreCommand::SaveSiteProfile { task_id: magnet_id })
+        .dispatch(CoreCommand::SaveSiteProfile { task_id: local_id })
         .is_err());
     let _ = fs::remove_dir_all(root);
 }
 
 #[test]
-fn single_ended_global_auto_start_does_not_fabricate_stop_window_and_stop_start_resumes_paused() {
+fn single_ended_global_auto_start_does_not_fabricate_stop_window_and_resumes_only_schedule_paused()
+{
     let root = lifecycle_test_root("global-auto-start-stop");
     let coordinator = CoreCoordinator::new(PersistentCore::in_memory().unwrap());
     coordinator
@@ -11927,26 +10596,38 @@ fn single_ended_global_auto_start_does_not_fabricate_stop_window_and_stop_start_
             .status,
         "queued"
     );
-    coordinator.pause_active_tasks().unwrap();
-    assert_eq!(
+    // 再建一个用户手动暂停的任务：定时开始不得把它拉起。
+    coordinator
+        .dispatch(CoreCommand::CreateTask {
+            spec: TaskSpec {
+                url: "https://media.example.test/manual.bin".into(),
+                download_dir: root.to_string_lossy().into_owned(),
+                start_paused: true,
+                ..Default::default()
+            },
+        })
+        .unwrap();
+    let manual_id = "task-2".to_string();
+    let status_of = |id: &str| {
         coordinator
             .lock()
             .unwrap()
-            .snapshot(&task_id)
+            .snapshot(id)
+            .map(|task| (task.status.clone(), task.paused_by_schedule))
             .unwrap()
-            .status,
-        "paused"
-    );
+    };
+    assert_eq!(status_of(&manual_id), ("paused".to_string(), false));
 
-    coordinator.resume_paused_tasks().unwrap();
+    coordinator.pause_tasks_for_schedule().unwrap();
+    assert_eq!(status_of(&task_id), ("paused".to_string(), true));
+    assert_eq!(status_of(&manual_id), ("paused".to_string(), false));
+
+    coordinator.resume_schedule_paused_tasks().unwrap();
+    assert_eq!(status_of(&task_id), ("queued".to_string(), false));
     assert_eq!(
-        coordinator
-            .lock()
-            .unwrap()
-            .snapshot(&task_id)
-            .unwrap()
-            .status,
-        "queued"
+        status_of(&manual_id),
+        ("paused".to_string(), false),
+        "scheduled auto-start must leave user-paused tasks paused"
     );
     let _ = fs::remove_dir_all(root);
 }
@@ -12763,151 +11444,6 @@ fn g1_2_expand_create_avoids_double_category_nesting_and_untrusted_dir_false_rej
 }
 
 #[test]
-fn g1_3_and_g7_5_authenticated_http_torrent_hydrates_replay_headers_and_preserves_manual_swarm_proxy_on_bypass(
-) {
-    let root = lifecycle_test_root("g1-3-g7-5-torrent-auth-proxy");
-    fs::create_dir_all(&root).unwrap();
-
-    // Start an authenticated HTTP server serving both `/auth.torrent` and `/seed.bin`,
-    // requiring BOTH `Cookie: bt_auth=1` and `Authorization: Bearer bt-secret`.
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let addr = listener.local_addr().unwrap();
-    let payload = b"authenticated-torrent-payload-bytes".to_vec();
-    let seed_url = format!("http://{addr}/seed.bin");
-    let mut torrent_bytes = format!(
-        "d8:url-list{}:{}4:infod6:lengthi{}e4:name12:auth-item.ts12:piece lengthi64e6:pieces20:",
-        seed_url.len(),
-        seed_url,
-        payload.len()
-    )
-    .into_bytes();
-    torrent_bytes.extend_from_slice(&crate::crypto_lite::sha1(&payload));
-    torrent_bytes.extend_from_slice(b"ee");
-
-    let stop_server = Arc::new(AtomicBool::new(false));
-    let server_stop = Arc::clone(&stop_server);
-    let server_torrent = torrent_bytes.clone();
-    let server_payload = payload.clone();
-    let server = thread::spawn(move || {
-        listener.set_nonblocking(true).unwrap();
-        while !server_stop.load(Ordering::SeqCst) {
-            let Ok((mut stream, _)) = listener.accept() else {
-                thread::sleep(Duration::from_millis(10));
-                continue;
-            };
-            stream.set_nonblocking(false).unwrap();
-            let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
-            let mut reader = BufReader::new(stream.try_clone().unwrap());
-            let mut request_line = String::new();
-            let _ = reader.read_line(&mut request_line);
-            let mut has_cookie = false;
-            let mut has_auth = false;
-            loop {
-                let mut line = String::new();
-                if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
-                    break;
-                }
-                let lower = line.to_ascii_lowercase();
-                if lower.starts_with("cookie:") && line.contains("bt_auth=1") {
-                    has_cookie = true;
-                }
-                if lower.starts_with("authorization:") && line.contains("Bearer bt-secret") {
-                    has_auth = true;
-                }
-            }
-            if !has_cookie || !has_auth {
-                let _ = write!(
-                    stream,
-                    "HTTP/1.1 401 Unauthorized\r\nContent-Length: 12\r\nConnection: close\r\n\r\nunauthorized"
-                );
-                let _ = stream.flush();
-                continue;
-            }
-            let body = if request_line.contains("/seed.bin") {
-                &server_payload
-            } else {
-                &server_torrent
-            };
-            let _ = write!(
-                stream,
-                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                body.len()
-            );
-            let _ = stream.write_all(body);
-            let _ = stream.flush();
-        }
-    });
-
-    // 1. Configure `proxy_mode = "manual"` with a dead proxy `http://127.0.0.1:1`,
-    // AND `proxy_bypass = "127.0.0.1"`!
-    // Import via cURL (`G1-3` + `G7-5`):
-    // - `spec.proxy` must retain `"http://127.0.0.1:1"` for the swarm (NOT `DIRECT_PROXY_SENTINEL`!).
-    // - Admission (`validate_torrent_spec`) AND BT `.torrent` fetch must evaluate `effective_proxy`
-    //   against `spec.url` (`127.0.0.1` bypassed -> direct!) AND send hydrated Cookie + Authorization!
-    let coordinator = CoreCoordinator::new(PersistentCore::in_memory().unwrap());
-    coordinator
-        .set_settings(BTreeMap::from([
-            ("legal_terms_accepted".into(), serde_json::json!(true)),
-            (
-                "download_dir".into(),
-                serde_json::json!(root.to_string_lossy().into_owned()),
-            ),
-            ("proxy_mode".into(), serde_json::json!("manual")),
-            ("proxy_url".into(), serde_json::json!("http://127.0.0.1:1")),
-            ("proxy_bypass".into(), serde_json::json!("127.0.0.1")),
-            ("bt_enable_dht".into(), serde_json::json!(false)),
-        ]))
-        .unwrap();
-
-    let torrent_url = format!("http://{addr}/auth.torrent");
-    let curl_cmd =
-        format!("curl -b 'bt_auth=1' -H 'Authorization: Bearer bt-secret' '{torrent_url}'");
-    coordinator
-        .dispatch(CoreCommand::ImportCurl {
-            command: curl_cmd,
-            options: TaskSpec::default(),
-        })
-        .unwrap();
-
-    let spec1 = coordinator
-        .lock()
-        .unwrap()
-        .task_spec("task-1")
-        .unwrap()
-        .clone();
-    assert_eq!(
-        spec1.proxy, "http://127.0.0.1:1",
-        "Torrent spec.proxy must keep manual proxy_url for external swarm instead of baking DIRECT_PROXY_SENTINEL"
-    );
-    assert_eq!(spec1.filename, "auth-item.ts");
-    let completed = wait_for_task_status(&coordinator, "completed");
-    assert_eq!(
-        fs::read(&completed.output_path).unwrap(),
-        payload.as_slice()
-    );
-
-    // 2. Explicit `"__direct__"` on a Torrent spec must still honor `DIRECT_PROXY_SENTINEL`.
-    let explicit_direct = coordinator
-        .apply_defaults_to_spec(TaskSpec {
-            url: torrent_url,
-            resource_kind: ResourceKind::Torrent,
-            proxy: "__direct__".into(),
-            ..Default::default()
-        })
-        .unwrap();
-    assert_eq!(
-        explicit_direct.proxy,
-        crate::net_policy::DIRECT_PROXY_SENTINEL
-    );
-
-    stop_server.store(true, Ordering::SeqCst);
-    let _ = std::net::TcpStream::connect(addr);
-    let _ = server.join();
-    drop(coordinator);
-    let _ = fs::remove_dir_all(root);
-}
-
-#[test]
 fn g1_4_enabling_queue_deleting_queue_and_raising_max_active_immediately_start_queued_tasks() {
     let root = lifecycle_test_root("g1-4-queue-kick");
     fs::create_dir_all(&root).unwrap();
@@ -13416,7 +11952,7 @@ fn g5_4_and_g7_8_json_task_import_enforces_allowed_hosts_and_cast_stop_clears_mo
         ]))
         .unwrap();
 
-    // 1. G5-4: JSON task import rejects disallowed primary URL (including `.torrent` container URLs)
+    // 1. G5-4: JSON task import rejects disallowed primary URL (including imported URLs)
     // with `"地址不在允许的域名白名单中"` and strips disallowed mirrors!
     let bad_json = root.join("bad-tasks.json");
     fs::write(
@@ -13424,8 +11960,8 @@ fn g5_4_and_g7_8_json_task_import_enforces_allowed_hosts_and_cast_stop_clears_mo
         serde_json::json!({
             "schema": "hls-downloader.tasks.v1",
             "tasks": [{
-                "url": "https://blocked.example.test/evil.torrent",
-                "filename": "evil.torrent",
+                "url": "https://blocked.example.test/evil.bin",
+                "filename": "evil.bin",
                 "start_paused": true
             }]
         })
@@ -13510,7 +12046,7 @@ fn g5_4_and_g7_8_json_task_import_enforces_allowed_hosts_and_cast_stop_clears_mo
             crate::cast::control_session("stop").is_err(),
             "precondition: control_session(\"stop\") must return Err when receiver/session is unavailable"
         );
-        remember_cast_mount(&token, &loopback_url, "Secret Cast", "task-1");
+        remember_cast_mount(&coordinator, &token, &loopback_url, "Secret Cast", "task-1");
         assert!(active_cast_mount().lock().unwrap().is_some());
 
         let stop_events = if gen > 0 {
@@ -13934,7 +12470,7 @@ fn t2_r1_end_to_end_coordinator_enforces_redirect_allowed_hosts_across_all_worke
             proxy_status, 502,
             "MediaProxy must block redirect to disallowed host with 502"
         );
-        clear_cast_mount();
+        clear_cast_mount(&coordinator);
     }
 
     assert_eq!(
@@ -14330,152 +12866,6 @@ fn t2_r1_end_to_end_coordinator_switches_manual_proxy_and_bypass_across_redirect
     let _ = proxy_srv.join();
     let _ = public_srv.join();
     let _ = bypass_srv.join();
-    drop(coordinator);
-    let _ = fs::remove_dir_all(root);
-}
-
-#[test]
-fn t2_r8_magnet_metadata_proxy_preserves_global_manual_and_system_and_fails_closed_on_empty_manual()
-{
-    let root = lifecycle_test_root("t2-r8-magnet-proxy");
-    fs::create_dir_all(&root).unwrap();
-    let magnet = "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567&dn=ubuntu";
-
-    let coordinator = CoreCoordinator::new(PersistentCore::in_memory().unwrap());
-    coordinator
-        .set_settings(BTreeMap::from([
-            ("legal_terms_accepted".into(), serde_json::json!(true)),
-            (
-                "download_dir".into(),
-                serde_json::json!(root.to_string_lossy().into_owned()),
-            ),
-            ("bt_enable_dht".into(), serde_json::json!(false)),
-            ("proxy_bypass".into(), serde_json::json!("127.0.0.1")),
-        ]))
-        .unwrap();
-    coordinator
-        .lock()
-        .unwrap()
-        .store_mut()
-        .set_setting("proxy_mode", "manual")
-        .unwrap();
-    coordinator.invalidate_settings_cache();
-
-    // 1. Empty `manual` proxy MUST fail closed (`INVALID_MANUAL_PROXY`) on `magnet:` admission & file selection!
-    let empty_settings = coordinator.settings().unwrap();
-    assert_eq!(
-        resolve_torrent_metadata_proxy(&empty_settings, magnet, ""),
-        crate::net_policy::INVALID_MANUAL_PROXY
-    );
-    assert!(
-        coordinator
-            .dispatch(CoreCommand::CreateTask {
-                spec: TaskSpec {
-                    url: magnet.into(),
-                    resource_kind: crate::ResourceKind::Torrent,
-                    start_paused: true,
-                    ..Default::default()
-                },
-            })
-            .is_err(),
-        "magnet CreateTask with empty manual proxy must fail closed instead of falling back to direct"
-    );
-
-    // 2. Global `manual` proxy is preserved when `explicit_proxy` is empty:
-    //    `magnet:...&xs=http://torrent.invalid/ubuntu.torrent` MUST fetch `&xs=` via the manual proxy!
-    let payload = b"magnet-xs-via-manual-proxy";
-    let info_body = format!(
-        "d6:lengthi{}e4:name13:via-proxy.bin12:piece lengthi64e6:pieces20:",
-        payload.len()
-    );
-    let mut info_bytes = info_body.into_bytes();
-    info_bytes.extend_from_slice(&crate::crypto_lite::sha1(payload));
-    info_bytes.push(b'e');
-    let info_hash_hex = crate::crypto_lite::sha1(&info_bytes)
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect::<String>();
-    let mut torrent_bytes = b"d4:info".to_vec();
-    torrent_bytes.extend_from_slice(&info_bytes);
-    torrent_bytes.push(b'e');
-
-    let proxy_listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let proxy_addr = proxy_listener.local_addr().unwrap();
-    let proxy_hits = Arc::new(AtomicU64::new(0));
-    let proxy_hits_srv = Arc::clone(&proxy_hits);
-    let proxy_srv = thread::spawn(move || {
-        if let Ok((mut stream, _)) = proxy_listener.accept() {
-            let mut reader = BufReader::new(stream.try_clone().unwrap());
-            loop {
-                let mut line = String::new();
-                if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
-                    break;
-                }
-            }
-            proxy_hits_srv.fetch_add(1, Ordering::SeqCst);
-            let _ = write!(
-                stream,
-                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                torrent_bytes.len()
-            );
-            let _ = stream.write_all(&torrent_bytes);
-            let _ = stream.flush();
-        }
-    });
-
-    coordinator
-        .set_setting(
-            "proxy_url",
-            serde_json::json!(format!("http://{proxy_addr}")),
-        )
-        .unwrap();
-    let http_manual_settings = coordinator.settings().unwrap();
-    assert_eq!(
-        resolve_torrent_metadata_proxy(&http_manual_settings, magnet, ""),
-        format!("http://{proxy_addr}")
-    );
-    let magnet_with_xs =
-        format!("magnet:?xt=urn:btih:{info_hash_hex}&xs=http://torrent.invalid/ubuntu.torrent");
-    let ev = coordinator
-        .dispatch(CoreCommand::CreateTask {
-            spec: TaskSpec {
-                url: magnet_with_xs,
-                resource_kind: crate::ResourceKind::Torrent,
-                start_paused: true,
-                ..Default::default()
-            },
-        })
-        .unwrap();
-    let tid = created_task_id(&ev);
-    proxy_srv.join().unwrap();
-    assert_eq!(
-        proxy_hits.load(Ordering::SeqCst),
-        1,
-        "magnet &xs= metadata probe must route through global manual proxy"
-    );
-    assert_eq!(
-        coordinator.lock().unwrap().snapshot(&tid).unwrap().filename,
-        "via-proxy.bin"
-    );
-
-    coordinator
-        .set_setting("proxy_url", serde_json::json!("socks5://127.0.0.1:9050"))
-        .unwrap();
-    let socks_settings = coordinator.settings().unwrap();
-    assert_eq!(
-        resolve_torrent_metadata_proxy(&socks_settings, magnet, ""),
-        "socks5://127.0.0.1:9050"
-    );
-
-    coordinator
-        .set_setting("proxy_mode", serde_json::json!("system"))
-        .unwrap();
-    let system_settings = coordinator.settings().unwrap();
-    assert_eq!(
-        resolve_torrent_metadata_proxy(&system_settings, magnet, ""),
-        crate::net_policy::SYSTEM_PROXY_SENTINEL
-    );
-
     drop(coordinator);
     let _ = fs::remove_dir_all(root);
 }

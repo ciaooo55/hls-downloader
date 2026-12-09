@@ -1,63 +1,12 @@
 import { LineEdit } from "std-widgets.slint";
-import { Tokens, HotButton, FieldLabel, FocusRing, HotCheckBox, HotScrollView, HotComboBox, Panel } from "theme.slint";
+import { Tokens, AppButton, FieldLabel, FocusRing, HotCheckBox, HotScrollView, HotComboBox, Panel } from "theme.slint";
 import { DialogFooter } from "dialog_components.slint";
-import { NavigationItem, WorkbenchButton } from "workbench_components.slint";
-
-component WeekdayPill inherits Rectangle {
-    in property <string> label;
-    in property <string> day-name;
-    in property <bool> active: false;
-    in property <bool> enabled: true;
-    callback toggled;
-    private property <bool> focus-visible: false;
-    height: Tokens.control-height;
-    horizontal-stretch: 1;
-    min-width: 36px;
-    border-radius: Tokens.control-height / 2;
-    border-width: 1px;
-    border-color: root.active ? Tokens.accent : (touch.has-hover && root.enabled ? Tokens.border-strong : Tokens.line);
-    background: root.active
-        ? (touch.pressed && root.enabled ? Tokens.accent-pressed : touch.has-hover && root.enabled ? Tokens.accent-hover : Tokens.accent)
-        : (touch.pressed && root.enabled ? Tokens.control-pressed : touch.has-hover && root.enabled ? Tokens.control-hover : Tokens.surface);
-    opacity: root.enabled ? 1 : 0.58;
-    animate background, border-color { duration: Tokens.motion-fast; easing: ease-out; }
-    accessible-role: checkbox;
-    accessible-checkable: true;
-    accessible-checked: root.active;
-    accessible-label: root.day-name;
-    accessible-enabled: root.enabled;
-    accessible-action-default => { if root.enabled { root.toggled(); } }
-    forward-focus: focus;
-    FocusRing { x: -3px; y: -3px; width: root.width + 6px; height: root.height + 6px; radius: root.border-radius; shown: root.focus-visible && focus.has-focus; }
-    Text {
-        text: root.label;
-        color: root.active ? Tokens.on-accent : Tokens.ink;
-        font-size: 12px;
-        font-weight: root.active ? 600 : 500;
-        horizontal-alignment: center;
-        vertical-alignment: center;
-    }
-    focus := FocusScope {
-        enabled: root.enabled;
-        focus-gained(reason) => { root.focus-visible = reason == FocusReason.tab-navigation; }
-        focus-lost(reason) => { root.focus-visible = false; }
-        key-pressed(event) => {
-            if !root.enabled { return reject; }
-            if event.text == " " || event.text == Key.Return { root.toggled(); return accept; }
-            return reject;
-        }
-    }
-    touch := TouchArea {
-        enabled: root.enabled;
-        mouse-cursor: root.enabled ? pointer : default;
-        clicked => { focus.focus(); root.toggled(); }
-    }
-}
+import { NavigationItem } from "workbench_components.slint";
 
 export component QueueWindow inherits Window {
     icon: @image-url("../../assets/app-icon.png");
-    title: "下载队列"; background: Tokens.canvas;
-    default-font-family: Tokens.type-face; default-font-size: 13px;
+    title: "下载队列"; background: Tokens.dialog;
+    default-font-family: Tokens.type-face; default-font-size: Tokens.text-body;
     preferred-width: 780px; preferred-height: 580px; min-width: 640px;
     // 最小高度保证左侧队列列表至少显示约三项，列表不会被按钮挤成一行。
     min-height: 400px;
@@ -103,13 +52,13 @@ export component QueueWindow inherits Window {
                         }
                     }
                 }
-                WorkbenchButton { label: "新建队列"; icon: "new"; outlined: true; enabled: !root.busy; clicked => { root.action("add"); } }
+                AppButton { label: "新建队列"; icon: "new"; enabled: !root.busy; clicked => { root.action("add"); } }
                 HorizontalLayout {
                     spacing: 8px;
-                    WorkbenchButton { label: "上移队列"; icon: "arrow-up"; icon-only: true; outlined: true; enabled: !root.busy && root.selected > 0; clicked => { root.action("up"); } }
-                    WorkbenchButton { label: "下移队列"; icon: "arrow-down"; icon-only: true; outlined: true; enabled: !root.busy && root.selected < root.profiles.length - 1; clicked => { root.action("down"); } }
+                    AppButton { label: "上移队列"; icon: "arrow-up"; icon-only: true; enabled: !root.busy && root.selected > 0; clicked => { root.action("up"); } }
+                    AppButton { label: "下移队列"; icon: "arrow-down"; icon-only: true; enabled: !root.busy && root.selected < root.profiles.length - 1; clicked => { root.action("down"); } }
                 }
-                HotButton { label: "删除队列"; icon: "delete"; danger: true; enabled: !root.busy && root.can-remove; clicked => { root.action("remove"); } }
+                AppButton { label: "删除队列"; icon: "delete"; danger: true; enabled: !root.busy && root.can-remove; clicked => { root.action("remove"); } }
                 }
             }
             Rectangle { width: 1px; background: Tokens.line; }
@@ -122,7 +71,7 @@ export component QueueWindow inherits Window {
                     Panel {
                         VerticalLayout {
                             padding: 16px; spacing: 12px;
-                            Text { text: "队列设置"; color: Tokens.ink; font-size: 15px; font-weight: 700; }
+                            Text { text: "队列设置"; color: Tokens.ink; font-size: Tokens.text-subtitle; font-weight: 600; }
                             // 标签与输入框成组（6px），组与组之间 12px，与左右并排字段一致。
                             VerticalLayout { spacing: 6px; FieldLabel { label: "队列名称"; } LineEdit { enabled: !root.busy; text <=> root.queue-name; height: Tokens.control-height; accessible-label: "队列名称"; } }
                             HotCheckBox { enabled: !root.busy; text: "启用队列"; checked <=> root.queue-enabled; }
@@ -137,7 +86,7 @@ export component QueueWindow inherits Window {
                     Panel {
                         VerticalLayout {
                             padding: 16px; spacing: 12px;
-                            Text { text: "时间与完成动作"; color: Tokens.ink; font-size: 15px; font-weight: 700; }
+                            Text { text: "时间与完成动作"; color: Tokens.ink; font-size: Tokens.text-subtitle; font-weight: 600; }
                             HotCheckBox { enabled: !root.busy; text: "启用时间表"; checked <=> root.schedule-enabled; }
                             HorizontalLayout {
                                 spacing: 12px;
@@ -149,12 +98,12 @@ export component QueueWindow inherits Window {
                                 FieldLabel { label: "生效星期"; }
                                 HorizontalLayout {
                                     spacing: 6px;
-                                    for day[index] in ["一", "二", "三", "四", "五", "六", "日"]: WeekdayPill {
+                                    for day[index] in ["一", "二", "三", "四", "五", "六", "日"]: AppButton { horizontal-stretch: 1;
                                         label: day;
-                                        day-name: "周" + day;
-                                        active: index < root.active-day-flags.length && root.active-day-flags[index];
+                                        hint: "周" + day;
+                                        checked: index < root.active-day-flags.length && root.active-day-flags[index];
                                         enabled: !root.busy;
-                                        toggled => { root.toggle-day(index + 1); }
+                                        clicked => { root.toggle-day(index + 1); }
                                     }
                                 }
                             }
@@ -167,7 +116,7 @@ export component QueueWindow inherits Window {
                                 selected(value) => { root.completion-action = value; }
                                 height: Tokens.control-height;
                             } }
-                            Text { text: "仅在队列中的任务全部成功后触发，执行前可取消。"; color: Tokens.faint; font-size: 12px; wrap: word-wrap; }
+                            Text { text: "仅在队列中的任务全部成功后触发，执行前可取消。"; color: Tokens.faint; font-size: Tokens.text-caption; wrap: word-wrap; }
                         }
                     }
                 }
@@ -175,9 +124,9 @@ export component QueueWindow inherits Window {
         }
         DialogFooter {
             status: root.status; tone: root.status-tone;
-            HotButton { label: "取消"; enabled: !root.busy; clicked => { root.action("close"); } }
-            if root.can-assign: HotButton { label: "保存并移动所选任务"; enabled: !root.busy; clicked => { root.action("assign"); } }
-            HotButton { label: root.busy ? "保存中…" : "保存队列"; icon: "save"; primary: true; enabled: !root.busy; clicked => { root.action("save"); } }
+            AppButton { label: "取消"; enabled: !root.busy; clicked => { root.action("close"); } }
+            if root.can-assign: AppButton { label: "保存并移动所选任务"; enabled: !root.busy; clicked => { root.action("assign"); } }
+            AppButton { label: root.busy ? "保存中…" : "保存队列"; icon: "save"; primary: true; enabled: !root.busy; clicked => { root.action("save"); } }
         }
     }
 }

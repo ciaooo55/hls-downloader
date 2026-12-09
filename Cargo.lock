@@ -2300,10 +2300,16 @@ dependencies = [
 name = "hls-native-shell"
 version = "10.1.0"
 dependencies = [
+ "aes",
  "base64 0.23.1",
  "futures-util",
+ "getrandom 0.2.17",
+ "hex",
  "hls-client",
  "hls-protocol",
+ "http",
+ "md5",
+ "percent-encoding",
  "roxmltree",
  "rusqlite",
  "russh",
@@ -2312,6 +2318,8 @@ dependencies = [
  "schannel",
  "serde",
  "serde_json",
+ "sha1",
+ "sha2",
  "tokio",
  "tokio-tungstenite",
  "windows-sys 0.59.0",
@@ -2324,6 +2332,7 @@ dependencies = [
  "base64 0.23.1",
  "hls-client",
  "image",
+ "percent-encoding",
  "serde",
  "serde_json",
  "slint",
@@ -5365,9 +5374,9 @@ dependencies = [
 
 [[package]]
 name = "serde_json"
-version = "1.0.151"
+version = "1.0.157"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c841b55ecdae098c80dcae9cf767f6f8a0c2cdb3416bbef72181df4d0fe73f14"
+checksum = "debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc"
 dependencies = [
  "itoa",
  "memchr",

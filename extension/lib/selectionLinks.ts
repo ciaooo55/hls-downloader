@@ -1,7 +1,7 @@
 import { isAuthenticationNavigation, isLikelyDownloadUrl } from './clickIntent'
 import { classifyPlaybackSource, classifyResource, pageIdentity } from './resources'
 
-const TEXT_URL = /(?:https?:\/\/|magnet:\?)[^\s<>"']+/gi
+const TEXT_URL = /https?:\/\/[^\s<>"']+/gi
 const SENTENCE_PUNCTUATION = /[,.;:!?\u3002\uff0c\uff1b\uff1a\uff01\uff1f\u3001]/
 const TRAILING_CLOSERS: Record<string, string> = {
   ')': '(',
@@ -40,11 +40,6 @@ function normalizeSelectedUrl(value: string, baseUrl: string, textExtraction = f
   const raw = String(value || '').trim()
   const candidate = textExtraction ? trimSelectedUrlPunctuation(raw) : raw
   if (!candidate) return ''
-  // URI schemes are case-insensitive, but downstream resource classification
-  // uses the canonical lower-case magnet prefix. Plain selected text is not
-  // normalized by an HTMLAnchorElement first, so normalize only the scheme
-  // while preserving the exact info-hash/query bytes.
-  if (/^magnet:\?/i.test(candidate)) return candidate.replace(/^magnet:/i, 'magnet:')
   // `new URL('://broken', base)` treats the malformed value as a relative
   // path. Reject that specific scheme-less form while still allowing normal
   // relative routes whose query happens to contain `https://...`.

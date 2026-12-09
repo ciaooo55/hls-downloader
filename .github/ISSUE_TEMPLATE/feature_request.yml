@@ -18,7 +18,7 @@ body:
       options:
         - Desktop (桌面工作台、任务检视抽屉、弹窗与快捷键交互)
         - Extension (Chromium / Firefox 浏览器扩展、嗅探浮层与接管规则)
-        - Core (HTTP / FTP / SFTP / BT 多协议引擎、队列调度与代理路由)
+        - Core (HTTP / FTP / SFTP 多协议引擎、队列调度与代理路由)
         - Media (HLS / DASH 流媒体混流封装、libmpv 本地播放、字幕与局域网投屏)
         - CLI & Tooling (命令行、批量导入导出、抓站同步或安装包体验)
     validations:

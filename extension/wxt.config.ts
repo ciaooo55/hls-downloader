@@ -29,7 +29,7 @@ export default defineConfig({
       ...(browser === 'chrome' ? ['tabCapture', 'offscreen', 'activeTab'] : []),
     ],
     host_permissions: ['<all_urls>'],
-    web_accessible_resources: [{ resources: ['icon-16.png', 'icon-32.png', 'icon-48.png', 'icon-128.png', 'subtitle-pcm.js'], matches: ['<all_urls>'] }],
+    web_accessible_resources: [{ resources: ['icon-32.png', 'subtitle-pcm.js'], matches: ['<all_urls>'], use_dynamic_url: true }],
     action: { default_title: 'HLS Downloader', default_icon: { 16: 'icon-16.png', 32: 'icon-32.png', 48: 'icon-48.png' } },
     commands: {
       'send-current-page': { suggested_key: { default: 'Ctrl+Shift+Y' }, description: '嗅探当前页面' },

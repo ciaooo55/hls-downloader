@@ -4,7 +4,7 @@ import { httpOrigin } from './requestChain'
 import { isYouTubeManifestUrl, sameSiteVideoIdentity, youtubePageVideoId } from './siteManifest'
 import { removeRawQueryParameters } from './urlQuery'
 
-export type ResourceKind = 'hls' | 'dash' | 'media' | 'file' | 'magnet'
+export type ResourceKind = 'hls' | 'dash' | 'media' | 'file'
 
 export interface MediaVariant {
   url: string
@@ -76,8 +76,6 @@ export interface MediaResource {
   seenAt: number
 }
 
-export type DetectedResource = MediaResource
-
 export interface MediaAudioTrack { label: string; language: string; url?: string; default?: boolean }
 
 export function boundedConfidence(value: unknown, fallback = 0): number {
@@ -101,10 +99,10 @@ export interface DownloadClickIntent {
   filename?: string
 }
 
-const MEDIA_EXT = /\.(m3u8|mpd|mp4|webm|mkv|mov|avi|m4a|mp3|flac|wav|torrent|zip|7z|rar|exe|msi|pdf)(?:$|[?#])/i
+const MEDIA_EXT = /\.(m3u8|mpd|mp4|webm|mkv|mov|avi|m4a|mp3|flac|wav|zip|7z|rar|exe|msi|pdf)(?:$|[?#])/i
 // Ordinary downloads the desktop already owns. MEDIA_EXT stays narrower so
 // page sniffing does not promote every .docx/.apk request into the media HUD.
-const DOWNLOAD_FILE_EXT = /\.(?:m3u8?|mpd|mp4|m4v|webm|mkv|mov|avi|flv|f4v|3gp|m4a|mp3|flac|wav|ogg|opus|aac|torrent|metalink|meta4|zip|7z|rar|tar|tgz|gz|bz2|xz|zst|iso|img|exe|msi|msix|appx|apk|appimage|dmg|pkg|deb|rpm|pdf|epub|docx?|xlsx?|pptx?|csv|vsix|nupkg|whl|safetensors|gguf|onnx|cab|bin|jar)(?:$|[?#])/i
+const DOWNLOAD_FILE_EXT = /\.(?:m3u8?|mpd|mp4|m4v|webm|mkv|mov|avi|flv|f4v|3gp|m4a|mp3|flac|wav|ogg|opus|aac|metalink|meta4|zip|7z|rar|tar|tgz|gz|bz2|xz|zst|iso|img|exe|msi|msix|appx|apk|appimage|dmg|pkg|deb|rpm|pdf|epub|docx?|xlsx?|pptx?|csv|vsix|nupkg|whl|safetensors|gguf|onnx|cab|bin|jar)(?:$|[?#])/i
 // Keep this narrower than MEDIA_EXT: archive and installer downloads can
 // legitimately use terse `s`/`e` application parameters, while these paths
 // are actual media or adaptive manifests whose signatures are known to rotate.
@@ -144,7 +142,7 @@ function cleanName(value = '', pathValue = false): string {
 }
 
 /** Server MIME types that already name a file, not a page or octet-stream guess. */
-const CONCRETE_DOWNLOAD_MIME = /^(?:application\/(?:(?:x-)?(?:7z-compressed|apple-diskimage|bittorrent|bzip2|debian-package|gzip|iso9660-image|msdownload|msi|rar(?:-compressed)?|tar|zip(?:-compressed)?)|epub\+zip|force-download|gzip|java-archive|metalink4?\+xml|pdf|vnd\.(?:android\.package-archive|debian\.binary-package|microsoft\.portable-executable|ms-(?:excel|powerpoint|word)|openxmlformats-officedocument\.[a-z0-9.+-]+)|x-download|x-metalink|zip))\b/i
+const CONCRETE_DOWNLOAD_MIME = /^(?:application\/(?:(?:x-)?(?:7z-compressed|apple-diskimage|bitbzip2|debian-package|gzip|iso9660-image|msdownload|msi|rar(?:-compressed)?|tar|zip(?:-compressed)?)|epub\+zip|force-download|gzip|java-archive|metalink4?\+xml|pdf|vnd\.(?:android\.package-archive|debian\.binary-package|microsoft\.portable-executable|ms-(?:excel|powerpoint|word)|openxmlformats-officedocument\.[a-z0-9.+-]+)|x-download|x-metalink|zip))\b/i
 
 export function isConcreteDownloadMime(value = ''): boolean {
   return CONCRETE_DOWNLOAD_MIME.test(String(value || '').split(';', 1)[0].trim())
@@ -171,7 +169,6 @@ export function isPlayableMediaResource(
 ): boolean {
   if (Boolean(resource.audioUrl?.trim())) return false
   if (resource.kind === 'hls' || resource.kind === 'dash' || resource.kind === 'media') return true
-  if (resource.kind === 'magnet') return false
   const mime = String(resource.mimeType || '').split(';', 1)[0].trim().toLowerCase()
   if (mime.startsWith('video/') || mime.startsWith('audio/') || mime.includes('mpegurl') || mime.includes('dash+xml')) {
     return true
@@ -308,7 +305,6 @@ export function suggestedResourceFilename(
 }
 
 export function classifyResource(url: string, mimeType = ''): ResourceKind | null {
-  if (url.startsWith('magnet:')) return 'magnet'
   if (!url.startsWith('http://') && !url.startsWith('https://')) return null
   if (SEGMENT_EXT.test(url)) return null
   const mime = mimeType.toLowerCase()
@@ -323,7 +319,6 @@ export function classifyResource(url: string, mimeType = ''): ResourceKind | nul
   // must stay out of the overlay even when they copy player query names.
   if (PASSIVE_WEB_MIME.test(mime)) return null
   if (isCommonMediaStreamUrl(url)) return 'media'
-  if (/\.torrent(?:$|[?#])/i.test(url) || mime.includes('bittorrent')) return 'file'
   if (/\.(?:metalink|meta4)(?:$|[?#])/i.test(url) || mime.includes('metalink')) return 'file'
   return MEDIA_EXT.test(url) || mime.includes('octet-stream') ? 'file' : null
 }
@@ -727,7 +722,6 @@ export function isUsefulResource(resource: MediaResource): boolean {
   if (!resource.url || !resource.kind) return false
   if (resource.statusCode && (resource.statusCode < 200 || resource.statusCode >= 400)) return false
   if (resource.method && !['GET', 'POST'].includes(resource.method.toUpperCase())) return false
-  if (resource.kind === 'magnet') return true
   if ((resource.kind === 'hls' || resource.kind === 'dash') && isNonVideoManifest(resource)) return false
   if (resource.kind === 'hls' || resource.kind === 'dash') return true
   let path = resource.url
@@ -767,7 +761,7 @@ export function isDefaultPopupResource(resource: MediaResource): boolean {
 }
 
 export function resourceRank(resource: MediaResource): number {
-  let score = resource.kind === 'hls' ? 500 : resource.kind === 'dash' ? 480 : resource.kind === 'media' ? 300 : resource.kind === 'magnet' ? 250 : 100
+  let score = resource.kind === 'hls' ? 500 : resource.kind === 'dash' ? 480 : resource.kind === 'media' ? 300 : 100
   if (resource.variants?.length) score += 80
   if (resource.inspected) score += 15
   if (resource.isLive === true) score += 90
@@ -1226,7 +1220,7 @@ export function shouldTakeover(input: {
   if (isAuthenticationNavigation(input.url)) return false
   try {
     const url = new URL(input.url)
-    const supported = ['http:', 'https:', 'magnet:'].includes(url.protocol)
+    const supported = ['http:', 'https:'].includes(url.protocol)
       || (input.localBrowserDownload === true && ['blob:', 'data:'].includes(url.protocol))
     if (!supported) return false
     if (input.ctrlForce) return true
@@ -1290,7 +1284,18 @@ const UNSAFE_REPLAY_HEADERS = new Set([
   'transfer-encoding', 'upgrade', 'proxy-connection', '__proto__', 'constructor', 'prototype',
 ])
 
-export function replayableRequestHeaders(values: Record<string, string> | undefined): Record<string, string> {
+// As sensitive as cookies, so they follow the same per-site authorization.
+const CREDENTIAL_HEADER = /^(?:authorization|api-?key|x-api-?key|x-auth(?:-.*)?)$|token/i
+
+/**
+ * Headers safe to replay. Credential headers (Authorization, API keys, *token*)
+ * are kept only when `allowCredentials` says the user authorized this site,
+ * the same consent `authorizedCookieHosts` gives to cookies.
+ */
+export function replayableRequestHeaders(
+  values: Record<string, string> | undefined,
+  allowCredentials: boolean,
+): Record<string, string> {
   const result: Record<string, string> = {}
   const connectionFields = new Set<string>()
   const entries = Object.entries(values || {})
@@ -1303,6 +1308,7 @@ export function replayableRequestHeaders(values: Record<string, string> | undefi
   for (const [rawName, rawValue] of entries.slice(0, 64)) {
     const name = rawName.toLowerCase()
     if (!/^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/.test(rawName) || UNSAFE_REPLAY_HEADERS.has(name) || connectionFields.has(name)) continue
+    if (!allowCredentials && CREDENTIAL_HEADER.test(name)) continue
     if (typeof rawValue !== 'string' || rawValue.length > 32 * 1024 || /[^\t\x20-\x7e\x80-\xff]/.test(rawValue)) continue
     const value = rawValue.trim()
     if (!value || total + name.length + value.length > 32 * 1024) continue

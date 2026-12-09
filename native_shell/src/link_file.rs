@@ -1,4 +1,4 @@
-//! Local .url / .magnet / playlist / HTML import for the v7 Rust Core.
+//! Local .url / playlist / HTML import for the v7 Rust Core.
 
 use crate::ResourceKind;
 use std::collections::BTreeSet;
@@ -8,11 +8,10 @@ use std::path::{Path, PathBuf};
 
 pub(crate) const MAX_LINK_FILE_BYTES: u64 = 256 * 1024;
 const MEDIA_PROBE_BYTES: u64 = 4 * 1024;
-const MAX_TORRENT_FILE_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_LINK_URLS: usize = 100;
 pub(crate) const MAX_TEXT_URLS: usize = 1_000;
 const UNSUPPORTED_MEDIA_IMPORT: &str =
-    "无法将此本地媒体文件导入为下载任务，请拖入链接文件、种子（.torrent）或下载清单";
+    "无法将此本地媒体文件导入为下载任务，请拖入链接文件或下载清单";
 
 #[derive(Debug)]
 pub(crate) struct ImportedLinks {
@@ -21,7 +20,7 @@ pub(crate) struct ImportedLinks {
 }
 
 /// If `source` is a local file (or `file://` URL), expand it into download links.
-/// Remote http(s)/ftp/sftp/magnet strings return `Ok(None)` so the caller keeps them as-is.
+/// Remote http(s)/ftp/sftp strings return `Ok(None)` so the caller keeps them as-is.
 pub(crate) fn expand_source(source: &str) -> Result<Option<ImportedLinks>, String> {
     let Some(path) = local_source_path(source) else {
         return Ok(None);
@@ -37,7 +36,6 @@ pub(crate) fn local_source_path(source: &str) -> Option<PathBuf> {
     let lower = trimmed.to_ascii_lowercase();
     if lower.starts_with("http://")
         || lower.starts_with("https://")
-        || lower.starts_with("magnet:")
         || lower.starts_with("ftp://")
         || lower.starts_with("ftps://")
         || lower.starts_with("sftp://")
@@ -58,15 +56,6 @@ fn links_from_path(path: &Path) -> Result<ImportedLinks, String> {
         .and_then(|ext| ext.to_str())
         .unwrap_or("")
         .to_ascii_lowercase();
-    if ext == "torrent" {
-        if meta.len() == 0 || meta.len() > MAX_TORRENT_FILE_BYTES {
-            return Err("torrent file is empty or too large".into());
-        }
-        return Ok(ImportedLinks {
-            urls: vec![path.to_string_lossy().into_owned()],
-            kind: None,
-        });
-    }
     if meta.len() == 0 {
         return Err("link file is empty or too large".into());
     }
@@ -238,9 +227,6 @@ pub fn extract_download_urls(text: &str, suffix: &str) -> Result<Vec<String>, St
     let body = text;
     if ext == "url" || body.to_ascii_lowercase().contains("[internetshortcut]") {
         return Ok(vec![url_from_internet_shortcut(body)?]);
-    }
-    if ext == "magnet" {
-        return Ok(vec![url_from_plain_text(body)?]);
     }
     if ext == "m3u" || ext == "m3u8" {
         return extract_playlist_urls(body);
@@ -516,22 +502,18 @@ fn collect_absolute_urls(text: &str) -> Vec<String> {
         let has_valid_scheme =
             valid_left_boundary && !scheme.is_empty() && bytes[scheme_start].is_ascii_alphabetic();
         let is_hierarchical = has_valid_scheme && text[colon..].starts_with("://");
-        let is_magnet = has_valid_scheme
-            && scheme.eq_ignore_ascii_case("magnet")
-            && text[colon..].starts_with(":?");
-        if !is_hierarchical && !is_magnet {
+        if !is_hierarchical {
             cursor = colon + 1;
             continue;
         }
-        let prefix_len = (colon - scheme_start) + if is_hierarchical { 3 } else { 2 };
+        let prefix_len = (colon - scheme_start) + 3;
         let slice = &text[scheme_start..];
         let end = slice
             .find(|ch: char| {
                 ch.is_whitespace() || ch.is_control() || matches!(ch, '<' | '>' | '"' | '\'')
             })
             .unwrap_or(slice.len());
-        let supported = is_magnet
-            || scheme.eq_ignore_ascii_case("https")
+        let supported = scheme.eq_ignore_ascii_case("https")
             || scheme.eq_ignore_ascii_case("http")
             || scheme.eq_ignore_ascii_case("ftps")
             || scheme.eq_ignore_ascii_case("ftp")
@@ -566,12 +548,6 @@ fn normalize_download_url(raw: &str) -> Result<String, String> {
         return Err("unsupported link scheme".into());
     }
     let lower = url.to_ascii_lowercase();
-    if lower.starts_with("magnet:") {
-        if !lower.contains("xt=") {
-            return Err("magnet link is incomplete".into());
-        }
-        return Ok(url);
-    }
     for scheme in ["http://", "https://", "ftp://", "ftps://", "sftp://"] {
         if lower.starts_with(scheme) {
             let host = url
@@ -687,15 +663,6 @@ mod tests {
             "url"
         )
         .is_err());
-    }
-
-    #[test]
-    fn magnet_file_reads_first_link() {
-        let text = "magnet:?xt=urn:btih:abc&dn=demo\n";
-        assert_eq!(
-            extract_download_urls(text, "magnet").unwrap()[0],
-            "magnet:?xt=urn:btih:abc&dn=demo"
-        );
     }
 
     #[test]

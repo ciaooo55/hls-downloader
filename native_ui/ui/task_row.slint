@@ -1,0 +1,206 @@
+import { Tokens, HotCheckBox, AppButton, MiddleElideText, PressSurface } from "theme.slint";
+import { FileTile, StatusBadge, WorkbenchIcon } from "workbench_components.slint";
+
+export struct TaskRow {
+    id: string,
+    name: string,
+    // 显示用：name 按 split_name_tail 切成可省略的头部和始终可见的尾部。
+    name-head: string,
+    name-tail: string,
+    status: string,
+    size: string,
+    speed: string,
+    eta: string,
+    // 状态的补充原因：失败原因、按计划暂停、文件已移除；没有则为空。
+    note: string,
+    progress: float,
+    selected: bool,
+    kind: string,
+    protocol: string,
+    metadata: string,
+    status-code: string,
+    primary-action: string,
+    primary-label: string,
+}
+export struct TaskColumn { id: string, label: string, width: float }
+
+export component TaskRowContent inherits Rectangle {
+    in property <TaskRow> task;
+    in property <[TaskColumn]> columns;
+    in property <bool> compact;
+    in property <bool> compact-columns;
+    in property <bool> row-hovered;
+    in property <bool> can-reorder;
+    callback select-row(string, bool, bool);
+    callback action(string);
+    callback menu(length, length);
+    callback dragging(length);
+    callback drop(length);
+    callback end-drag();
+    private property <string> code: root.task.status-code;
+    // 选中行底色是强调色，行内文字和图标统一换成白色。
+    private property <bool> sel: root.task.selected;
+    private property <color> ink: root.sel ? Tokens.on-accent : Tokens.ink;
+    // 选中行副文字也用纯白（80% 透明度的白字压在强调色上只有 3.6:1）。
+    private property <color> sub: root.sel ? Tokens.on-accent : Tokens.faint;
+    private property <bool> processing: code == "merging" || code == "checking" || code == "processing" || code == "remuxing" || code == "finalizing";
+    private property <color> tone: root.sel ? Tokens.on-accent : code == "paused" || processing ? Tokens.warn
+        : code == "failed" || code == "canceled" ? Tokens.fail
+        : code == "completed" ? Tokens.done
+        : Tokens.accent;
+    private property <string> percent: code == "merging" || code == "remuxing" ? "合并中" : code == "checking" ? "校验中" : processing ? "处理中" : round(root.task.progress * 100) + "%";
+    private property <string> primary-icon: root.task.primary-action == "finish" ? "stop" : root.task.primary-action == "pause" ? "pause" : root.task.primary-action == "retry" ? "retry" : root.task.primary-action == "open" ? "file" : root.task.primary-action == "open_folder" ? "folder" : "play";
+    private property <bool> show-actions: root.row-hovered || root.task.selected;
+    private property <string> meta: root.task.protocol == "" ? root.task.metadata : root.task.metadata == "" ? root.task.protocol : root.task.protocol + " · " + root.task.metadata;
+
+    if root.compact: HorizontalLayout {
+        padding-left: 12px; padding-right: 8px; spacing: 12px;
+        HotCheckBox { inverse: root.sel; checked: root.task.selected; width: 20px; accessible-label: "选择 " + root.task.name; toggled => { root.select-row(root.task.id, true, false); } }
+        FileTile { kind: root.task.kind; on-accent: root.sel; y: (parent.height - self.height) / 2; }
+        VerticalLayout {
+            alignment: center; spacing: 4px; horizontal-stretch: 1; min-width: 0px;
+            Rectangle { height: name-a.preferred-height; name-a := MiddleElideText { width: parent.width; head: root.task.name-head; tail: root.task.name-tail; color: root.ink; } Tooltip { text: @markdown("\{root.task.name}"); } }
+            HorizontalLayout {
+                spacing: 8px;
+                StatusBadge { on-accent: root.sel; label: root.task.status; status-code: root.code; show-dot: false; }
+                // 有原因时显示原因（悬停看全文），否则显示大小；大小放不下就整段隐藏，不留一个孤零零的「…」。
+                Rectangle {
+                    horizontal-stretch: 1; min-width: 0px;
+                    Text {
+                        width: parent.width; height: parent.height;
+                        text: root.task.note != "" ? root.task.note : root.task.size;
+                        color: root.sub; font-size: Tokens.text-caption; overflow: elide; vertical-alignment: center;
+                        visible: root.task.note != "" || self.width >= self.preferred-width;
+                    }
+                    if root.task.note != "": Tooltip { text: @markdown("\{root.task.note}"); }
+                }
+                Text { text: root.task.speed == "—" ? "" : root.task.eta == "" ? root.task.speed : root.task.speed + " · 剩余 " + root.task.eta; color: root.ink; font-size: Tokens.text-caption; }
+            }
+            if root.code != "completed": Rectangle {
+                height: 3px; border-radius: self.height / 2; background: root.sel ? Tokens.on-accent.with-alpha(0.3) : Tokens.surface-3;
+                Rectangle {
+                    x: 0px; width: parent.width * Math.clamp(root.task.progress, 0, 1); border-radius: self.height / 2; background: root.tone;
+                    animate width { duration: Tokens.motion-slow; easing: cubic-bezier(0.32, 0.72, 0, 1); }
+                    animate background { duration: Tokens.motion; }
+                }
+            }
+        }
+        HorizontalLayout {
+            spacing: 2px; alignment: end;
+            if root.task.primary-action != "": AppButton {
+                subtle: true; inverse: root.sel; icon-only: true; icon: root.primary-icon; label: root.task.primary-label + "：" + root.task.name;
+                y: (parent.height - self.height) / 2;
+                clicked => { root.select-row(root.task.id, false, false); root.action("task:" + root.task.primary-action); }
+            }
+            AppButton {
+                subtle: true; inverse: root.sel; icon-only: true; icon: "more"; label: "更多操作：" + root.task.name;
+                y: (parent.height - self.height) / 2;
+                clicked => { if !root.task.selected { root.select-row(root.task.id, false, false); } root.menu(self.absolute-position.x, self.absolute-position.y + self.height); }
+            }
+        }
+    }
+
+    if !root.compact: HorizontalLayout {
+        spacing: 0px;
+        for column in root.columns: Rectangle {
+            width: column.width * 1px; horizontal-stretch: 0;
+
+            if column.id == "name": HorizontalLayout {
+                padding-left: 12px; padding-right: 12px; spacing: 12px;
+                HotCheckBox { inverse: root.sel; checked: root.task.selected; width: 20px; accessible-label: "选择 " + root.task.name; toggled => { root.select-row(root.task.id, true, false); } }
+                FileTile { kind: root.task.kind; on-accent: root.sel; y: (parent.height - self.height) / 2; }
+                VerticalLayout {
+                    alignment: center; spacing: 2px; horizontal-stretch: 1; min-width: 0px;
+                    Rectangle { height: name-b.preferred-height; name-b := MiddleElideText { width: parent.width; head: root.task.name-head; tail: root.task.name-tail; color: root.ink; } Tooltip { text: @markdown("\{root.task.name}"); } }
+                    if root.meta != "": Text { text: root.meta; color: root.sub; font-size: Tokens.text-caption; overflow: elide; }
+                }
+            }
+
+            // 进度：宽列是「进度条 + 右侧百分比」；紧凑列（< 140px）把百分比放到进度条上方，进度条占满整列。
+            // 宽度变化用平滑曲线过渡（Tokens.motion-slow，reduce-motion 时为 1ms）。
+            // 已完成行不画进度：「已完成」状态已经说明，满格进度条和 100% 是重复信息（紧凑行同样处理）。
+            if column.id == "progress" && root.code != "completed": Rectangle {
+                private property <bool> stacked: root.compact-columns;
+                private property <length> inner: self.width - 24px;
+                Rectangle {
+                    x: 12px;
+                    y: parent.stacked ? parent.height / 2 + 4px : (parent.height - self.height) / 2;
+                    width: parent.stacked ? parent.inner : max(0px, parent.inner - 52px);
+                    height: 4px; border-radius: self.height / 2;
+                    background: root.sel ? Tokens.on-accent.with-alpha(0.3) : Tokens.surface-3;
+                    Rectangle {
+                        x: 0px; border-radius: self.height / 2; background: root.tone;
+                        width: root.task.progress <= 0 ? 0px : max(parent.height, parent.width * Math.clamp(root.task.progress, 0, 1));
+                        animate width { duration: Tokens.motion-slow; easing: cubic-bezier(0.32, 0.72, 0, 1); }
+                        animate background { duration: Tokens.motion; }
+                    }
+                }
+                Text {
+                    x: parent.stacked ? 12px : parent.width - 12px - self.width;
+                    y: parent.stacked ? parent.height / 2 - 4px - self.height : (parent.height - self.height) / 2;
+                    width: 44px;
+                    text: root.percent; color: root.sub; font-size: Tokens.text-caption;
+                    horizontal-alignment: parent.stacked ? left : right;
+                }
+            }
+
+            if column.id == "status": VerticalLayout {
+                alignment: center; padding-left: 12px; padding-right: 8px; spacing: 2px;
+                StatusBadge { on-accent: root.sel; label: root.task.status; status-code: root.code; show-dot: column.width >= 100; }
+                // 第二行：进行中显示剩余时间，否则显示原因（失败原因、按计划暂停、文件已移除），悬停看全文。
+                if root.task.eta != "" || root.task.note != "": Rectangle {
+                    height: second-line.preferred-height;
+                    second-line := Text {
+                        width: parent.width;
+                        text: root.task.eta != "" ? "剩余 " + root.task.eta : root.task.note;
+                        color: root.sub; font-size: Tokens.text-caption; overflow: elide;
+                    }
+                    if root.task.eta == "": Tooltip { text: @markdown("\{root.task.note}"); }
+                }
+            }
+
+            if column.id == "size" || column.id == "speed": Text {
+                x: 12px; width: parent.width - self.x - 4px;
+                text: column.id == "size" ? root.task.size : root.task.speed;
+                color: column.id == "speed" && root.task.speed != "—" ? root.ink : root.sub;
+                font-size: Tokens.text-caption; vertical-alignment: center; overflow: elide;
+            }
+
+            // 行内操作悬停或选中时淡入（不做 if 切换，避免出现/消失生硬）；隐藏时不可见也不可点。
+            if column.id == "actions": HorizontalLayout {
+                spacing: 2px; padding-left: 4px; alignment: start;
+                opacity: root.show-actions ? 1 : 0;
+                visible: self.opacity > 0;
+                animate opacity { duration: Tokens.motion-fast; easing: cubic-bezier(0.32, 0.72, 0, 1); }
+                if root.task.primary-action != "": AppButton {
+                    subtle: true; inverse: root.sel; icon-only: true; icon: root.primary-icon; label: root.task.primary-label + "：" + root.task.name;
+                    y: (parent.height - self.height) / 2;
+                    clicked => { root.select-row(root.task.id, false, false); root.action("task:" + root.task.primary-action); }
+                }
+                AppButton {
+                    subtle: true; inverse: root.sel; icon-only: true; icon: "more"; label: "更多操作：" + root.task.name;
+                    y: (parent.height - self.height) / 2;
+                    clicked => { if !root.task.selected { root.select-row(root.task.id, false, false); } root.menu(self.absolute-position.x, self.absolute-position.y + self.height); }
+                }
+                if root.can-reorder: Rectangle {
+                    width: Tokens.control-height; height: Tokens.control-height; y: (parent.height - self.height) / 2;
+                    PressSurface {
+                        pressed: drag.pressed;
+                        fill: drag.pressed ? Tokens.control-pressed : drag.has-hover ? Tokens.control-hover : transparent;
+                    }
+                    WorkbenchIcon { name: "drag"; ink: root.sub; width: 14px; height: 14px; x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; }
+                    Tooltip { text: @markdown("拖动调整队列顺序"); }
+                    drag := TouchArea {
+                        mouse-cursor: self.pressed ? grabbing : grab; accessible-role: button; accessible-label: "拖动调整队列顺序";
+                        pointer-event(event) => {
+                            if event.kind == PointerEventKind.move && self.pressed { root.dragging(self.mouse-y - self.pressed-y); }
+                            if event.kind == PointerEventKind.up || event.kind == PointerEventKind.cancel { root.end-drag(); }
+                            if event.kind == PointerEventKind.up && event.button == PointerEventButton.left { root.drop(self.mouse-y - self.pressed-y); }
+                        }
+                    }
+                }
+            }
+        }
+        Rectangle { horizontal-stretch: 1; }
+    }
+}

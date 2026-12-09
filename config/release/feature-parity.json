@@ -15,7 +15,7 @@
     "partial": "主要路径可用，但未达到 v3 行为或发布门禁",
     "blocked": "缺少真实实现或发布级验证"
   },
-  "release_ready": true,
+  "release_ready": false,
   "browser_hover_download_support": {
     "youtube_sabr_vod": "仅通过 SABR 播放、无可用清单或媒体直链的 YouTube 点播暂不支持下载；悬停主播放器（含嵌入播放）时浮条仅提示「该视频未提供可下载媒体源」，不提供下载按钮。",
     "youtube_manifest": "能够识别可用 HLS/DASH 清单的 YouTube 视频（如部分直播）仍可通过浮条下载。"
@@ -132,7 +132,7 @@
     {
       "id": "import.file_picker_and_drop",
       "status": "verified",
-      "v3_entry": "dropImport/importLinkPath/importTorrentPath",
+      "v3_entry": "dropImport/importLinkPath",
       "native_entry": "native_ui/src/file_dialogs.rs; native_ui/src/workbench.rs",
       "core_command": "import_paths",
       "state_event": "task_created/error",
@@ -217,15 +217,6 @@
       "native_entry": "native_ui/src/media_controller.rs; native_ui/src/cast_tools.rs",
       "core_command": "player_control/control_cast",
       "state_event": "player_session/cast_session",
-      "verification": "历史验证范围见 git:27fd2d06b8426356ded1372c31d11265ca4c436f:config/release/feature-parity.json 中的本项；当前验证见 docs/validation/current-evidence.json。"
-    },
-    {
-      "id": "torrent.multi_file_selection",
-      "status": "verified",
-      "v3_entry": "torrent metadata and file selection",
-      "native_entry": "native_ui/src/resource_tools.rs; native_ui/ui/resource_tools.slint",
-      "core_command": "probe_torrent/select_torrent_files/create_task",
-      "state_event": "torrent_probe_result/torrent_selection_result",
       "verification": "历史验证范围见 git:27fd2d06b8426356ded1372c31d11265ca4c436f:config/release/feature-parity.json 中的本项；当前验证见 docs/validation/current-evidence.json。"
     },
     {
@@ -358,10 +349,10 @@
     }
   ],
   "summary": {
-    "verified": 31,
+    "verified": 30,
     "partial": 2,
     "blocked": 0,
-    "total": 33
+    "total": 32
   },
   "free_edition_scope": {
     "platform": "Windows x64",
@@ -374,5 +365,6 @@
       "enterprise_auth"
     ],
     "current_implementation_report": "docs/validation/native-feature-mapping.md"
-  }
+  },
+  "worktree_change_note": "2026-12-08: Integrated R4 Slint UI/theme polish, Core/Extension security and reliability improvements, failed-task HUD fixes, and open_folder_on_complete while preserving local subtitle translation, TVBox/browser media push, site crawl, and ZIP preview. Existing verified entries remain historical evidence; current build has not completed release acceptance."
 }

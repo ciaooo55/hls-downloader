@@ -43,7 +43,8 @@ pub fn columns(viewport: f32) -> Vec<Column> {
     }
     columns.push(Column {
         id: "actions",
-        label: "操作",
+        // 行内操作只在悬停/选中时出现，列头不写字（列宽保留，悬停时表格不跳动）。
+        label: "",
         width: if compact { 96.0 } else { 104.0 },
     });
     columns[0].width = (viewport - columns.iter().map(|column| column.width).sum::<f32>()).max(0.0);

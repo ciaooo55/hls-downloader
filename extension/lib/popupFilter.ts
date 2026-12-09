@@ -16,7 +16,7 @@ function pathnameSuffix(url: string): string {
 
 export function classifyResourceCategory(item: Pick<MediaResource, 'kind' | 'mimeType' | 'url'>): Exclude<ResourceFilterCategory, 'all'> {
   if (item.kind === 'hls' || item.kind === 'dash') return 'stream'
-  if (item.kind === 'file' || item.kind === 'magnet') return 'file'
+  if (item.kind === 'file') return 'file'
   const mime = (item.mimeType || '').toLowerCase()
   const suffix = pathnameSuffix(item.url)
   if (mime.startsWith('audio/') || AUDIO_EXT.test(suffix)) return 'audio'

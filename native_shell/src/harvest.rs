@@ -13,7 +13,7 @@ const DEFAULT_EXTS: &[&str] = &[
     "mp4", "mkv", "webm", "mov", "avi", "m4v", "ts", "flv", "mp3", "m4a", "aac", "flac", "wav",
     "ogg", "opus", "zip", "7z", "rar", "tar", "gz", "bz2", "xz", "iso", "exe", "msi", "msix",
     "appx", "dmg", "apk", "deb", "rpm", "pdf", "epub", "doc", "docx", "xls", "xlsx", "ppt", "pptx",
-    "m3u8", "mpd", "m3u", "torrent", "bin", "meta4", "metalink",
+    "m3u8", "mpd", "m3u", "bin", "meta4", "metalink",
 ];
 
 pub fn harvest_html(html: &str, base: &str) -> Vec<HarvestLink> {
@@ -159,11 +159,6 @@ fn find_abs(text: &str) -> Option<usize> {
             if pos >= 3 && bytes[pos - 3..pos].eq_ignore_ascii_case(b"ftp") {
                 return Some(pos - 3);
             }
-        } else if bytes.get(pos..pos + 2) == Some(b":?")
-            && pos >= 6
-            && bytes[pos - 6..pos].eq_ignore_ascii_case(b"magnet")
-        {
-            return Some(pos - 6);
         }
         cursor = pos + 1;
     }
@@ -268,15 +263,6 @@ fn has_absolute_scheme(value: &str) -> bool {
 }
 
 fn to_link(url: &str) -> Option<HarvestLink> {
-    if url.to_ascii_lowercase().starts_with("magnet:") {
-        return Some(HarvestLink {
-            url: url.to_string(),
-            filename: "torrent".into(),
-            extension: "torrent".into(),
-            category: "torrent".into(),
-            size_hint: 0,
-        });
-    }
     let path = url.split(['?', '#']).next().unwrap_or(url);
     let filename = path
         .rsplit('/')
@@ -306,7 +292,6 @@ pub fn category_for(extension: &str) -> &'static str {
         "pdf" | "epub" | "doc" | "docx" | "xls" | "xlsx" | "ppt" | "pptx" => "document",
         "exe" | "msi" | "msix" | "appx" | "dmg" | "apk" | "deb" | "rpm" => "program",
         "m3u8" | "mpd" | "m3u" => "playlist",
-        "torrent" => "torrent",
         _ => "other",
     }
 }
@@ -390,13 +375,12 @@ mod tests {
 
     #[test]
     fn harvests_href_and_absolute_file_links() {
-        let html = r#"<html><a href="/files/a.mp4">a</a><a href="https://cdn.test/b.zip">b</a><a href="/about">no</a> magnet:?xt=urn:btih:abc</html>"#;
+        let html = r#"<html><a href="/files/a.mp4">a</a><a href="https://cdn.test/b.zip">b</a><a href="/about">no</a></html>"#;
         let links = harvest_html(html, "https://site.test/page");
         assert!(links.iter().any(|item| item.url.ends_with("/files/a.mp4")));
         assert!(links.iter().any(|item| item.url.ends_with("/b.zip")));
         assert!(links.iter().any(|item| item.category == "video"));
         assert!(links.iter().any(|item| item.category == "archive"));
-        assert!(links.iter().any(|item| item.category == "torrent"));
         assert!(links
             .iter()
             .all(|item| item.url != "https://site.test/about"));
@@ -528,7 +512,7 @@ mod tests {
             "8 MiB valid tail scan took {:?}",
             started.elapsed()
         );
-        assert_eq!(extracted.len(), 5);
+        assert_eq!(extracted.len(), 4);
 
         let capped = format!(
             "{}https://cdn.test/unreachable.mp4",

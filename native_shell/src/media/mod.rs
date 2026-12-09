@@ -1,15 +1,20 @@
 //! HLS / DASH playlist helpers and FFmpeg mux.
 
+mod checkpoint;
 mod dash;
 #[cfg(test)]
 mod harness;
 mod hls;
+mod identity;
 mod merge;
 pub(crate) mod preview;
+mod retry;
 pub(crate) use merge::{
     hls_input_options, locate_ffmpeg, mux_av_with_offset, set_configured_ffmpeg,
 };
+mod start_time;
 mod subtitles;
+mod transfer;
 
 // Inputs probed as individual audio/video files must not open nested manifests.
 pub(crate) const SINGLE_FILE_DEMUXERS: &str =
@@ -30,16 +35,31 @@ pub(crate) fn with_media_headers<R>(
     if !replay.is_empty()
         || !headers
             .keys()
-            .any(|name| crate::download_worker::sensitive_header_name(name))
+            .any(|name| crate::credentials::sensitive_header_name(name))
     {
         return run();
     }
     let protected: std::collections::BTreeMap<_, _> = headers
         .iter()
-        .filter(|(name, _)| crate::download_worker::sensitive_header_name(name))
+        .filter(|(name, _)| crate::credentials::sensitive_header_name(name))
         .collect();
     let context = serde_json::json!({"_task_url": url, "request_headers": protected}).to_string();
     crate::with_replay_json(&context, run)
+}
+
+/// An RFC 3339 / ISO 8601 date-time (`2026-12-05T10:00:00.250Z`) as Unix
+/// seconds with its fraction, for program date-times and server clocks.
+pub(crate) fn parse_rfc3339_seconds(value: &str) -> Option<f64> {
+    let value = value.trim();
+    let whole = crate::net_policy::parse_rfc3339_epoch(value)? as f64;
+    let fraction = match value.split_once('.') {
+        Some((_, tail)) => {
+            let digits: String = tail.chars().take_while(char::is_ascii_digit).collect();
+            format!("0.{digits}").parse::<f64>().unwrap_or(0.0)
+        }
+        None => 0.0,
+    };
+    Some(whole + fraction)
 }
 
 /// RFC 3986 §5.2.4 `remove_dot_segments` on the path component of a URI.
@@ -108,7 +128,7 @@ pub(crate) fn resolve_http_uri(base: &str, reference: &str) -> String {
     if lower.starts_with("http://") || lower.starts_with("https://") {
         return inherit_access_query(base, reference);
     }
-    if has_absolute_scheme(reference) {
+    if crate::http_engine::has_absolute_scheme(reference) {
         return String::new();
     }
     if let Some(rest) = reference.strip_prefix("//") {
@@ -271,20 +291,6 @@ fn hls_access_query_name(name: &str) -> bool {
                 | "hdl"
                 | "hash"
         )
-}
-
-fn has_absolute_scheme(reference: &str) -> bool {
-    let bytes = reference.as_bytes();
-    if !bytes.first().is_some_and(u8::is_ascii_alphabetic) {
-        return false;
-    }
-    let mut index = 1;
-    while index < bytes.len()
-        && (bytes[index].is_ascii_alphanumeric() || matches!(bytes[index], b'+' | b'.' | b'-'))
-    {
-        index += 1;
-    }
-    bytes.get(index) == Some(&b':')
 }
 
 pub(crate) use dash::parse_mpd_document;

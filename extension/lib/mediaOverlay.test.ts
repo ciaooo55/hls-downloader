@@ -212,7 +212,7 @@ describe('manual page rescan', () => {
   it('replays MSE evidence and re-reads media elements without opening the panel', () => {
     const content = readFileSync(fileURLToPath(new URL('../entrypoints/content.ts', import.meta.url)), 'utf8')
     const branch = content.slice(content.indexOf("message?.type === 'rescan-media'"), content.indexOf("message?.type === 'rescan-media'") + 1_300)
-    expect(branch).toContain('__hls_downloader_replay__')
+    expect(branch).toContain('new Event(bridge.replay)')
     expect(branch).toContain("querySelectorAll<HTMLVideoElement | HTMLAudioElement>('video,audio')")
     expect(branch).toContain("performance.getEntriesByType('resource')")
     expect(branch).toContain('Promise.all([...pendingResourceWrites])')
