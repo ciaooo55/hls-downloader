@@ -967,8 +967,9 @@ export component WorkbenchWindow inherits Window {
             private property <bool> context: false;
             in property <bool> context-open: root.context-open;
             in property <bool> tools-open: root.tools-open;
-            changed context-open => { if self.context-open { self.context = true; } }
-            changed tools-open => { if self.tools-open { self.context = false; } }
+            // 每次打开都从顶部开始：上次在矮窗口里滚动过的位置不带到下一次，否则窗口变大后顶部的菜单项会被裁掉。
+            changed context-open => { if self.context-open { self.context = true; menu-scroll.viewport-y = 0px; } }
+            changed tools-open => { if self.tools-open { self.context = false; menu-scroll.viewport-y = 0px; } }
             // 菜单离窗口边缘至少留 8px。
             private property <length> base-y: min(max(8px, self.context ? root.context-y : root.tools-y), root.height - self.height - 8px);
             width: 244px; height: min(menu-layout.preferred-height, root.height - 16px);
@@ -983,7 +984,7 @@ export component WorkbenchWindow inherits Window {
             transform-origin: { x: self.context ? 0px : self.width, y: 0px };
             transform-scale: root.tools-open || root.context-open || Tokens.reduce-motion ? 100% : 94%;
             animate transform-scale-x, transform-scale-y { duration: Tokens.motion; easing: cubic-bezier(0.34, 1.56, 0.64, 1); }
-            HotScrollView {
+            menu-scroll := HotScrollView {
                 horizontal-scrollbar-policy: always-off;
                 // 只有窗口太矮、菜单放不下时才出现滚动条。
                 vertical-scrollbar-policy: menu-layout.preferred-height > root.height - 16px ? ScrollBarPolicy.as-needed : ScrollBarPolicy.always-off;
