@@ -177,8 +177,18 @@ class NativeWorkbenchAccessibilityTests(unittest.TestCase):
     def test_toolbar_layout_rejects_menu_entry_outside_window(self):
         state = {"open": False}
         window = self._workbench(620, self._menu(420), state)
-        with self.assertRaises(AssertionError):
+        def check_once(check, timeout=None):
+            found = check()
+            if not found:
+                raise TimeoutError("not reached")
+            return found
+
+        with patch.object(a11y, "wait", side_effect=check_once), \
+                patch.object(a11y, "wait_window_layout"), \
+                patch.object(a11y, "_scroll_menu_down") as scrolled, \
+                self.assertRaisesRegex(TimeoutError, "not reached by scrolling"):
             a11y.toolbar_layout(window, self._rect(0, 0, 620, 480))
+        self.assertTrue(scrolled.called)
         self.assertFalse(state["open"])
 
     def test_menu_item_ignores_disabled_entries_of_a_closed_menu(self):
