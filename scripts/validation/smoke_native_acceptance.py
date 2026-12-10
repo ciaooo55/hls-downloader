@@ -335,6 +335,9 @@ def main():
             report['drag_reorder']['unselected_reordered'] = wait_optional(lambda: queue_order() == expected, 5) is True
             if not report['drag_reorder']['unselected_reordered']:
                 report['drag_reorder']['after_unselected'] = queue_order()
+                report['drag_reorder']['selection_after_unselected'] = [e.element_info.name
+                    for e in main_window.descendants(control_type='Text') if e.element_info.name.startswith('已选')]
+                send_keys('{ESC}')
                 rows = sorted(main_window.descendants(control_type='ListItem'), key=lambda r: r.rectangle().top)
                 rows[0].click_input()
                 wait(lambda: any(e.element_info.name == '已选 1 项' for e in main_window.descendants()))
