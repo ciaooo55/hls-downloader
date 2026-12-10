@@ -10,7 +10,7 @@ if ([String]::IsNullOrWhiteSpace($env:GH_TOKEN)) { throw 'An Actions-read GH_TOK
 $repo = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $sha = (& git -C $repo rev-parse HEAD).Trim()
 $tree = (& git -C $repo rev-parse 'HEAD^{tree}').Trim()
-$runs = & gh.exe api "repos/$Repository/actions/workflows/package-v7-candidate.yml/runs?head_sha=$sha&status=success&per_page=100" | ConvertFrom-Json
+$runs = & gh.exe api "repos/$Repository/actions/workflows/package-v7-candidate.yml/runs?head_sha=$sha&per_page=100" | ConvertFrom-Json
 if ($LASTEXITCODE -ne 0) { throw 'Could not query authenticated candidate runs.' }
 $run = @($runs.workflow_runs | Where-Object { $_.head_sha -eq $sha -and $_.head_branch -eq 'main' -and $_.event -eq 'workflow_dispatch' -and $_.conclusion -eq 'success' } | Sort-Object run_number -Descending | Select-Object -First 1)
 if ($run.Count -ne 1) { throw "No successful candidate and MSI lifecycle run exists for main $sha." }
@@ -28,9 +28,9 @@ try {
         @{ Workflow = 'verify-v7-candidate-browsers.yml'; Title = "Browser candidate $($run[0].id)"; Artifact = "HLSDownloader-browser-regression-$sha"; Directory = 'browser-regression' },
         @{ Workflow = 'verify-v7-native-candidate.yml'; Title = "Native candidate $($run[0].id) (full)"; Artifact = "HLSDownloader-v7-native-acceptance-$sha"; Directory = 'native-regression' }
     )) {
-        $checks = & gh.exe api --paginate --slurp "repos/$Repository/actions/workflows/$($check.Workflow)/runs?head_sha=$sha&branch=main&event=workflow_dispatch&status=success&per_page=100" | ConvertFrom-Json
+        $checks = & gh.exe api --paginate --slurp "repos/$Repository/actions/workflows/$($check.Workflow)/runs?head_sha=$sha&branch=main&event=workflow_dispatch&per_page=100" | ConvertFrom-Json
         if ($LASTEXITCODE -ne 0) { throw "Could not query $($check.Workflow)." }
-        $checkRun = @($checks.workflow_runs | Where-Object { $_.display_title -ceq $check.Title } | Sort-Object run_number -Descending | Select-Object -First 1)
+        $checkRun = @($checks.workflow_runs | Where-Object { $_.display_title -ceq $check.Title -and $_.conclusion -eq 'success' } | Sort-Object run_number -Descending | Select-Object -First 1)
         if ($checkRun.Count -ne 1) { throw "No successful '$($check.Title)' run exists for main $sha." }
         $metadata = & gh.exe api "repos/$Repository/actions/runs/$($checkRun[0].id)/artifacts?per_page=100" | ConvertFrom-Json
         if ($LASTEXITCODE -ne 0) { throw 'Could not query regression artifacts.' }

@@ -5,10 +5,10 @@ $ErrorActionPreference = 'Stop'
 if (-not $AssertScript) { $AssertScript = Join-Path $PSScriptRoot '..\release\assert-v7-exact-main-workflows.ps1' }
 $sha = 'a' * 40
 $fixtureRuns = @(
-    [pscustomobject]@{ name = 'v7 CI'; path = '.github/workflows/ci.yml'; event = 'push'; head_branch = 'main'; head_sha = $sha; run_number = 1; conclusion = 'success' },
-    [pscustomobject]@{ name = 'v7 Candidate Package'; path = '.github/workflows/package-v7-candidate.yml'; event = 'workflow_dispatch'; head_branch = 'main'; head_sha = $sha; run_number = 1; conclusion = 'success' },
-    [pscustomobject]@{ name = 'Maintenance Security'; path = '.github/workflows/maintenance-security.yml'; event = 'push'; head_branch = 'main'; head_sha = $sha; run_number = 1; conclusion = 'success' },
-    [pscustomobject]@{ name = 'Rust Security'; path = '.github/workflows/rust-security.yml'; event = 'push'; head_branch = 'main'; head_sha = $sha; run_number = 1; conclusion = 'success' }
+    [pscustomobject]@{ name = 'v7 CI'; path = '.github/workflows/ci.yml'; event = 'push'; head_branch = 'main'; head_sha = $sha; run_number = 1; status = 'completed'; conclusion = 'success' },
+    [pscustomobject]@{ name = 'v7 Candidate Package'; path = '.github/workflows/package-v7-candidate.yml'; event = 'workflow_dispatch'; head_branch = 'main'; head_sha = $sha; run_number = 1; status = 'completed'; conclusion = 'success' },
+    [pscustomobject]@{ name = 'Maintenance Security'; path = '.github/workflows/maintenance-security.yml'; event = 'push'; head_branch = 'main'; head_sha = $sha; run_number = 1; status = 'completed'; conclusion = 'success' },
+    [pscustomobject]@{ name = 'Rust Security'; path = '.github/workflows/rust-security.yml'; event = 'push'; head_branch = 'main'; head_sha = $sha; run_number = 1; status = 'completed'; conclusion = 'success' }
 )
 
 # Replace only the GitHub response; execute the real gate without network/builds.
@@ -26,6 +26,7 @@ foreach ($case in @(
     @{ Index = 1; Field = 'head_sha'; Value = ('b' * 40) },
     @{ Index = 1; Field = 'head_branch'; Value = 'other' },
     @{ Index = 1; Field = 'path'; Value = '.github/workflows/other.yml' },
+    @{ Index = 1; Field = 'status'; Value = 'in_progress' },
     @{ Index = 1; Field = 'conclusion'; Value = 'failure' }
 )) {
     $run = $fixtureRuns[$case.Index]
@@ -39,4 +40,4 @@ foreach ($case in @(
     } finally { $run.($case.Field) = $original }
     if (-not $rejected) { throw "Gate accepted invalid $($case.Field)=$($case.Value)." }
 }
-Write-Output 'PASS: manual candidate accepted; wrong event, SHA, branch, path and failure rejected.'
+Write-Output 'PASS: manual candidate accepted; wrong event, SHA, branch, path, unfinished run and failure rejected.'
