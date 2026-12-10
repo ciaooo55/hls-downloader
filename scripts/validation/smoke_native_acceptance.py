@@ -314,19 +314,26 @@ def main():
                 return [t['task_id'] for t in sorted(core.snapshot()['tasks'],
                     key=lambda t: (t['queue_index'], t['task_id']))]
 
-            def drag_first_row_down(found):
+            def drag_first_row_down(found, tag='x'):
+                from PIL import ImageGrab
+                def shot(name):
+                    ImageGrab.grab().save(args.report.with_name(f'drag-{tag}-{name}.png'))
                 handle, row_height = found
                 r = handle.rectangle()
                 start = ((r.left+r.right)//2, (r.top+r.bottom)//2)
                 # Settle on the handle and move in steps, as a real drag does.
                 mouse.move(coords=start)
                 time.sleep(0.3)
+                shot('0-hover')
                 mouse.press(coords=start)
                 for step in range(1, 5):
                     time.sleep(0.1)
                     mouse.move(coords=(start[0], start[1]+row_height*step//4))
+                    shot(f'{step}-move')
                 time.sleep(0.1)
                 mouse.release(coords=(start[0], start[1]+row_height))
+                time.sleep(0.3)
+                shot('5-released')
                 return {'handle': [r.left, r.top, r.right, r.bottom], 'row_height': row_height}
             probe = found[0].rectangle()
             mouse.move(coords=((probe.left+probe.right)//2, (probe.top+probe.bottom)//2))
@@ -340,7 +347,7 @@ def main():
             before = queue_order()
             expected = [before[1], before[0], before[2], before[3]]
             report['drag_reorder'] = {'screen_width': screen_width, 'before': before,
-                                      'unselected': drag_first_row_down(found)}
+                                      'unselected': drag_first_row_down(found, 'unselected')}
             report['drag_reorder']['unselected_reordered'] = wait_optional(lambda: queue_order() == expected, 5) is True
             if not report['drag_reorder']['unselected_reordered']:
                 report['drag_reorder']['after_unselected'] = queue_order()
@@ -359,7 +366,7 @@ def main():
                     if not handles or not first.top <= handles[0].rectangle().top < first.bottom:
                         return None
                     return handles[0], rows[1].rectangle().top - first.top
-                report['drag_reorder']['selected'] = drag_first_row_down(wait(selected_drag_handle, 10))
+                report['drag_reorder']['selected'] = drag_first_row_down(wait(selected_drag_handle, 10), 'selected')
                 wait(lambda: queue_order() == expected)
             report['checks'].append({'name': 'drag_queue_order_via_ui', 'passed': True, 'order': expected})
             export = root/'任务 导出.json'
