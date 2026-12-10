@@ -163,10 +163,10 @@ class NativeWorkbenchAccessibilityTests(unittest.TestCase):
         state = {"open": False}
         window = self._workbench(620, self._menu(120), state, below_fold=("设置… (Ctrl+,)",))
 
-        def scroll(_window):
+        def scroll(_window, _wheel_dist):
             state["scrolled"] = True
 
-        with patch.object(a11y, "_scroll_menu_down", side_effect=scroll) as scrolled, \
+        with patch.object(a11y, "_scroll_menu", side_effect=scroll) as scrolled, \
                 patch.object(a11y.time, "sleep"):
             locations = a11y.toolbar_layout(window, self._rect(0, 0, 620, 480))
         scrolled.assert_called_once()
@@ -185,7 +185,7 @@ class NativeWorkbenchAccessibilityTests(unittest.TestCase):
 
         with patch.object(a11y, "wait", side_effect=check_once), \
                 patch.object(a11y, "wait_window_layout"), \
-                patch.object(a11y, "_scroll_menu_down") as scrolled, \
+                patch.object(a11y, "_scroll_menu") as scrolled, \
                 self.assertRaisesRegex(TimeoutError, "not reached by scrolling"):
             a11y.toolbar_layout(window, self._rect(0, 0, 620, 480))
         self.assertTrue(scrolled.called)

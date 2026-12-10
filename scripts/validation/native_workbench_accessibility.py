@@ -110,7 +110,7 @@ def _menu_entries(window):
             if button.is_enabled() and button.is_visible()]
 
 
-def _scroll_menu_down(window):
+def _scroll_menu(window, wheel_dist):
     from pywinauto import mouse
     # Wheel over the middle exposed entry: the first and last ones may be clipped by the menu edge,
     # so their centres can lie outside the menu.
@@ -118,13 +118,13 @@ def _scroll_menu_down(window):
     if not rects:
         return
     anchor = rects[len(rects) // 2]
-    mouse.scroll(coords=((anchor.left + anchor.right) // 2, (anchor.top + anchor.bottom) // 2), wheel_dist=-2)
+    mouse.scroll(coords=((anchor.left + anchor.right) // 2, (anchor.top + anchor.bottom) // 2), wheel_dist=wheel_dist)
 
 
 def _find_menu_item(window, name, bounds=None):
     """Return (entry, scrolled). A window shorter than the menu scrolls it; entries below the fold
-    are absent from the accessibility tree until the menu is scrolled to them. The menu opens at
-    its top, so the search only ever scrolls down."""
+    are absent from the accessibility tree until the menu is scrolled to them. The menu
+    keeps its scroll position between openings, so the search scrolls down first, then back up."""
     open_more_menu(window, bounds)
 
     def reached():
@@ -137,9 +137,9 @@ def _find_menu_item(window, name, bounds=None):
     except TimeoutError:
         pass
     seen = []
-    for _ in range(12):
+    for step in range(24):
         seen.append([(entry, rect.top, rect.bottom) for entry, rect in _menu_entries(window)])
-        _scroll_menu_down(window)
+        _scroll_menu(window, -2 if step < 12 else 2)
         try:
             return wait(reached, 1), True
         except TimeoutError:
