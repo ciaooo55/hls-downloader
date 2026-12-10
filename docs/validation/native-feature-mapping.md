@@ -1,6 +1,6 @@
 # 原生迁移功能映射
 
-> **当前版本状态**：当前源码已冻结用于 [11.0.0](../releases/v11.0.0.md) 正式发布（`config/release/feature-parity.json` 中 `release_ready=true`，`audit_state=v11_0_0_release_ready`）；最新已发布正式版为 [10.1.0](../releases/v10.1.0.md)（提交 `45ac123458d3470bfd393f5bd2857e1b4b159109`）。同源成品身份与验收范围以对应发布的 `ARTIFACT-MANIFEST.json`、`RELEASE-EVIDENCE.json` 及 [当前验证表](current-evidence.json) 为准。下文 7.0.6 说明及逐项表为 7.0.x 迁移阶段的历史记录。
+> **当前版本状态**：最新已发布正式版为 [11.0.0](../releases/v11.0.0.md)（提交 `1df0ff6b370f7f3834516e64496efc710492151f`）。同源成品身份与验收范围以该发布的 `ARTIFACT-MANIFEST.json`、`RELEASE-EVIDENCE.json` 及 [当前验证表](current-evidence.json) 为准。下文 7.0.6 说明及逐项表为 7.0.x 迁移阶段的历史记录。
 
 源清单：`config/release/feature-parity.json`。11.0.0 移除 BitTorrent／Magnet 后，当前规范清单为 32 项（`architecture.single_core` 至 `http.active_tail_split`）。下表是迁移阶段的历史记录，共 35 行：当时的 33 项规范功能（含已移除的 `torrent.multi_file_selection`）加 2 项传输专项追踪（`http.coordinated_range_stop`、`http.ipv6_download`）。历史正式版 [v7.0.6](https://github.com/ciaooo55/hls-downloader/releases/tag/v7.0.6) 的受测源码为 `1c1dc06b7dc63e9c728ae75e5dcff9772781cd7d`；当前成品范围、组件身份及限制以对应版本的发布附件和 [当前验证表](current-evidence.json) 为准。之后的源码修复单独记录，不能据此声称已发布安装包包含新改动。
 
