@@ -75,8 +75,10 @@ MORE_MENU = '更多'
 TOOLBAR_ACTIONS = ('新建下载', MORE_MENU)
 # Reached through the "更多" menu; the R4 toolbar has no direct buttons for them.
 MENU_ACTIONS = ('导入任务…', '导出任务…', '设置… (Ctrl+,)')
-# First menu entry. It is enabled only while the menu is open.
-_MENU_PROBE = '批量添加'
+# Entries that are enabled whenever the menu is open and disabled while it is closed. They span the
+# menu from top to bottom, so at least one is exposed at any scroll position.
+_MENU_PROBES = ('批量添加', '导入 cURL', '抓站项目…', 'ZIP 预览…', '导入任务…', '导出任务…',
+                '管理队列…', '投屏到电视', '设置… (Ctrl+,)')
 
 
 def _enabled_button(window, name):
@@ -87,7 +89,8 @@ def _enabled_button(window, name):
 
 
 def more_menu_is_open(window):
-    return _enabled_button(window, _MENU_PROBE) is not None
+    return any(button.element_info.name in _MENU_PROBES and button.is_enabled()
+               for button in window.descendants(control_type='Button'))
 
 
 def open_more_menu(window, bounds=None):
