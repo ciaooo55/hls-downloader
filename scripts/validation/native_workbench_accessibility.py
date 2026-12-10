@@ -70,48 +70,59 @@ def visible_button(window, name, bounds=None):
     return None
 
 
-def toolbar_button(window, name, bounds=None):
-    """Resolve an action, opening the narrow tools menu when necessary."""
-    button = visible_button(window, name, bounds)
-    if button is not None or name not in ('导入', '导出'):
-        return button or wait(lambda: visible_button(window, name, bounds), 10), 'toolbar'
-    menu_name = name + '任务'
-    button = visible_button(window, menu_name, bounds)
-    if button is not None:
-        return button, 'tools-menu'
-    wait(lambda: visible_button(window, '工具', bounds), 10).invoke()
+MORE_MENU = '更多'
+# Present in the R4 toolbar at every supported window width.
+TOOLBAR_ACTIONS = ('新建下载', MORE_MENU)
+# Reached through the "更多" menu; the R4 toolbar has no direct buttons for them.
+MENU_ACTIONS = ('导入任务…', '导出任务…', '设置… (Ctrl+,)')
+# First menu entry. It is enabled only while the menu is open.
+_MENU_PROBE = '批量添加'
 
-    def resolved():
-        menu_item = visible_button(window, menu_name, bounds)
-        if menu_item is not None:
-            return menu_item, 'tools-menu'
-        direct = visible_button(window, name, bounds)
-        if direct is not None:
-            return direct, 'toolbar'
-        return None
 
-    button, location = wait(resolved, 10)
-    if location == 'toolbar' and visible_button(window, '批量添加') is not None:
-        wait(lambda: visible_button(window, '工具', bounds), 10).invoke()
-        wait(lambda: visible_button(window, '批量添加') is None, 10)
-    return button, location
+def _enabled_button(window, name):
+    for button in window.descendants(control_type='Button'):
+        if button.element_info.name == name and button.is_enabled():
+            return button
+    return None
+
+
+def more_menu_is_open(window):
+    return _enabled_button(window, _MENU_PROBE) is not None
+
+
+def open_more_menu(window, bounds=None):
+    if not more_menu_is_open(window):
+        wait(lambda: visible_button(window, MORE_MENU, bounds), 10).invoke()
+        wait(lambda: more_menu_is_open(window), 10)
+
+
+def close_more_menu(window, bounds=None):
+    if more_menu_is_open(window):
+        wait(lambda: visible_button(window, MORE_MENU, bounds), 10).invoke()
+        wait(lambda: not more_menu_is_open(window), 10)
+
+
+def menu_item(window, name, bounds=None):
+    """Open the "更多" menu and return one enabled entry. Invoking the entry closes the menu."""
+    open_more_menu(window, bounds)
+    return wait(lambda: _enabled_button(window, name), 10)
 
 
 def toolbar_layout(window, bounds):
     """Check that each action is reachable and stays within the native window."""
     wait_window_layout(window, bounds)
     locations = {}
-    for name in ('新建', '设置', '工具', '导入', '导出'):
-        button, location = toolbar_button(window, name, bounds)
-        try:
-            rectangle = button.rectangle()
-            assert button.is_visible() and button.is_enabled() and in_bounds(rectangle, bounds), (
-                name, location, bounds, rectangle)
-            locations[name] = location
-        finally:
-            if location == 'tools-menu':
-                wait(lambda: visible_button(window, '工具', bounds), 10).invoke()
-                wait(lambda: visible_button(window, name + '任务') is None, 10)
+    for name in TOOLBAR_ACTIONS:
+        wait(lambda: visible_button(window, name, bounds), 10)
+        locations[name] = 'toolbar'
+    try:
+        for name in MENU_ACTIONS:
+            rectangle = menu_item(window, name, bounds).rectangle()
+            assert bounds.left <= rectangle.left < rectangle.right <= bounds.right, (name, bounds, rectangle)
+            # A window shorter than the menu scrolls it, so lower entries may sit below the fold.
+            locations[name] = 'more-menu' if in_bounds(rectangle, bounds) else 'more-menu-scrolled'
+    finally:
+        close_more_menu(window, bounds)
     return locations
 
 
