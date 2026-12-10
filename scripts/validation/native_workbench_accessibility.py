@@ -102,10 +102,26 @@ def close_more_menu(window, bounds=None):
         wait(lambda: not more_menu_is_open(window), 10)
 
 
+def _scroll_menu_down(window):
+    from pywinauto import mouse
+    anchor = _enabled_button(window, _MENU_PROBE).rectangle()
+    mouse.scroll(coords=((anchor.left + anchor.right) // 2, (anchor.top + anchor.bottom) // 2), wheel_dist=-10)
+
+
+def _find_menu_item(window, name, bounds=None):
+    """Return (entry, scrolled). A window shorter than the menu scrolls it; entries below the fold
+    are absent from the accessibility tree until the menu is scrolled to them."""
+    open_more_menu(window, bounds)
+    try:
+        return wait(lambda: _enabled_button(window, name), 2), False
+    except TimeoutError:
+        _scroll_menu_down(window)
+        return wait(lambda: _enabled_button(window, name), 10), True
+
+
 def menu_item(window, name, bounds=None):
     """Open the "更多" menu and return one enabled entry. Invoking the entry closes the menu."""
-    open_more_menu(window, bounds)
-    return wait(lambda: _enabled_button(window, name), 10)
+    return _find_menu_item(window, name, bounds)[0]
 
 
 def toolbar_layout(window, bounds):
@@ -117,10 +133,11 @@ def toolbar_layout(window, bounds):
         locations[name] = 'toolbar'
     try:
         for name in MENU_ACTIONS:
-            rectangle = menu_item(window, name, bounds).rectangle()
-            assert bounds.left <= rectangle.left < rectangle.right <= bounds.right, (name, bounds, rectangle)
-            # A window shorter than the menu scrolls it, so lower entries may sit below the fold.
-            locations[name] = 'more-menu' if in_bounds(rectangle, bounds) else 'more-menu-scrolled'
+            button, scrolled = _find_menu_item(window, name, bounds)
+            assert in_bounds(button.rectangle(), bounds), (name, bounds, button.rectangle())
+            locations[name] = 'more-menu-scrolled' if scrolled else 'more-menu'
+            # Reopen for the next entry so every lookup starts from the unscrolled menu.
+            close_more_menu(window, bounds)
     finally:
         close_more_menu(window, bounds)
     return locations

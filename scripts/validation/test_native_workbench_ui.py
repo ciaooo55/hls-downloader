@@ -119,9 +119,10 @@ class NativeWorkbenchAccessibilityTests(unittest.TestCase):
     def _rect(self, left, top, right, bottom):
         return SimpleNamespace(left=left, top=top, right=right, bottom=bottom)
 
-    def _workbench(self, width, menu_rects, state):
+    def _workbench(self, width, menu_rects, state, below_fold=()):
         def toggle_menu():
             state["open"] = not state["open"]
+            state["scrolled"] = False
 
         def descendants(control_type=None):
             items = [
@@ -129,22 +130,26 @@ class NativeWorkbenchAccessibilityTests(unittest.TestCase):
                 _FakeButton("更多", self._rect(width - 260, 45, width - 232, 73), on_invoke=toggle_menu),
             ]
             if state["open"]:
-                # The closed menu is hidden, so its entries leave the accessibility tree.
-                items += [_FakeButton(name, rect) for name, rect in menu_rects.items()]
+                # The closed menu is hidden, so its entries leave the accessibility tree,
+                # as do entries below the fold of a menu that has not been scrolled.
+                items += [_FakeButton(name, rect) for name, rect in menu_rects.items()
+                          if state.get("scrolled") or name not in below_fold]
             return items
 
         return SimpleNamespace(descendants=descendants)
 
+    def _menu(self, left):
+        return {
+            "批量添加": self._rect(left, 80, left + 240, 110),
+            "导入任务…": self._rect(left, 230, left + 240, 260),
+            "导出任务…": self._rect(left, 261, left + 240, 291),
+            "设置… (Ctrl+,)": self._rect(left, 420, left + 240, 450),
+        }
+
     def test_toolbar_layout_reaches_menu_actions_and_closes_menu(self):
-        bounds = self._rect(0, 0, 1400, 820)
         state = {"open": False}
-        window = self._workbench(1400, {
-            "批量添加": self._rect(900, 80, 1140, 110),
-            "导入任务…": self._rect(900, 230, 1140, 260),
-            "导出任务…": self._rect(900, 261, 1140, 291),
-            "设置… (Ctrl+,)": self._rect(900, 560, 1140, 590),
-        }, state)
-        locations = a11y.toolbar_layout(window, bounds)
+        window = self._workbench(1400, self._menu(900), state)
+        locations = a11y.toolbar_layout(window, self._rect(0, 0, 1400, 820))
         self.assertEqual(locations, {
             "新建下载": "toolbar",
             "更多": "toolbar",
@@ -154,31 +159,26 @@ class NativeWorkbenchAccessibilityTests(unittest.TestCase):
         })
         self.assertFalse(state["open"])
 
-    def test_toolbar_layout_records_entries_below_the_fold_of_a_short_window(self):
-        bounds = self._rect(0, 0, 620, 480)
+    def test_toolbar_layout_scrolls_short_window_menu_to_entries_below_the_fold(self):
         state = {"open": False}
-        window = self._workbench(620, {
-            "批量添加": self._rect(120, 80, 360, 110),
-            "导入任务…": self._rect(120, 230, 360, 260),
-            "导出任务…": self._rect(120, 261, 360, 291),
-            "设置… (Ctrl+,)": self._rect(120, 560, 360, 590),
-        }, state)
-        locations = a11y.toolbar_layout(window, bounds)
+        window = self._workbench(620, self._menu(120), state, below_fold=("设置… (Ctrl+,)",))
+
+        def scroll(_window):
+            state["scrolled"] = True
+
+        with patch.object(a11y, "_scroll_menu_down", side_effect=scroll) as scrolled, \
+                patch.object(a11y.time, "sleep"):
+            locations = a11y.toolbar_layout(window, self._rect(0, 0, 620, 480))
+        scrolled.assert_called_once()
         self.assertEqual(locations["导出任务…"], "more-menu")
         self.assertEqual(locations["设置… (Ctrl+,)"], "more-menu-scrolled")
         self.assertFalse(state["open"])
 
-    def test_toolbar_layout_rejects_menu_entry_outside_window_width(self):
-        bounds = self._rect(0, 0, 620, 480)
+    def test_toolbar_layout_rejects_menu_entry_outside_window(self):
         state = {"open": False}
-        window = self._workbench(620, {
-            "批量添加": self._rect(420, 80, 660, 110),
-            "导入任务…": self._rect(420, 230, 660, 260),
-            "导出任务…": self._rect(420, 261, 660, 291),
-            "设置… (Ctrl+,)": self._rect(420, 300, 660, 330),
-        }, state)
+        window = self._workbench(620, self._menu(420), state)
         with self.assertRaises(AssertionError):
-            a11y.toolbar_layout(window, bounds)
+            a11y.toolbar_layout(window, self._rect(0, 0, 620, 480))
         self.assertFalse(state["open"])
 
     def test_menu_item_ignores_disabled_entries_of_a_closed_menu(self):
