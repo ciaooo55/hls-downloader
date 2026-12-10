@@ -96,7 +96,8 @@ def run(args):
                         time.sleep(.7)
                         assert not state_now()["labels"], "Unmatched source must stay absent"
                         continue
-                    state = wait(lambda: (s if (s := state_now())["labels"] == ["下载视频"] else None),
+                    primary_label = "录制直播" if mode == "ll-hls-mse" else "下载视频"
+                    state = wait(lambda: (s if (s := state_now())["labels"] == [primary_label] else None),
                                  f"{mode}: hovered player did not get exactly one actionable control")
                     identities.extend(state["resourceIds"])
                     if mode == "direct":

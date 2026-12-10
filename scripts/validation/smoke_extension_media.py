@@ -687,6 +687,8 @@ def run(
                     if state.get("marker") == "1" and frames_ready and playing and main_ready:
                         break
                     time.sleep(0.2)
+                # The LL-HLS fixture has no ENDLIST, so its one-click control records a live stream.
+                primary_label = '录制直播' if mode == 'll-hls-mse' else '下载视频'
                 # Each player exposes its control only while hovered. Record the
                 # successive hovers instead of expecting simultaneous buttons.
                 hovered = []
@@ -699,7 +701,7 @@ def run(
                         hover_deadline = time.monotonic() + 10
                         while True:
                             sample = _current_frame_overlay_state(driver)
-                            if sample['labels'] == ['下载视频'] or mode == 'dash-unknown-mse':
+                            if sample['labels'] == [primary_label] or mode == 'dash-unknown-mse':
                                 break
                             if time.monotonic() >= hover_deadline:
                                 raise AssertionError(f'{mode}: hovered player has no unique control: {sample}')
@@ -728,7 +730,7 @@ def run(
                         raise AssertionError(f"{mode}: 无关清单被误绑定到播放器: {state}")
                     results.append({**state, "mode": mode, "passed": True})
                     continue
-                if "下载视频" not in state.get("labels", []):
+                if primary_label not in state.get("labels", []):
                     raise AssertionError(f"{mode}: 当前播放器没有得到唯一一键资源: {state}")
                 if mode in {'dual-source','srcdoc'}:
                     if state.get('resourceIds') != [_resource_id(state['videos'][0]['src'])]:
