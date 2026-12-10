@@ -277,24 +277,33 @@ def main():
             wait(lambda: any(e.element_info.name == '已选 4 项' for e in main_window.descendants()))
             send_keys('{ESC}')
             report['checks'].append({'name': 'keyboard_shift_range_and_multi_select', 'passed': True})
-            def drag_handles():
-                return sorted([e for e in main_window.descendants(control_type='Button')
-                               if e.element_info.name == '拖动调整队列顺序'], key=lambda e: e.rectangle().top)
-            # Rows carry drag handles only in the wide table layout, which is wider than the hosted
-            # display. Hang the window off the left edge so the handles at its right edge stay on screen.
+            # Rows carry a drag handle only in the wide table layout, which is wider than the hosted
+            # display. Hang the window off the left edge so the handle at its right edge stays on screen.
             user32 = ctypes.WinDLL('user32', use_last_error=True)
             user32.SetWindowPos.argtypes = [wintypes.HWND, wintypes.HWND, ctypes.c_int, ctypes.c_int,
                                            ctypes.c_int, ctypes.c_int, wintypes.UINT]
             screen_width = user32.GetSystemMetrics(0)
             assert user32.SetWindowPos(main_window.handle, None, min(0, screen_width-1400), 0, 1400, 700, 0x0004)
-            if not wait_optional(drag_handles, 5):
+
+            def hovered_drag_handle():
+                # Row actions, the handle included, are exposed only for the hovered or selected row.
+                rows = sorted(main_window.descendants(control_type='ListItem'), key=lambda r: r.rectangle().top)
+                if len(rows) != 4:
+                    return None
+                first = rows[0].rectangle()
+                mouse.move(coords=((first.left+first.right)//2, (first.top+first.bottom)//2))
+                handles = [e for e in main_window.descendants(control_type='Button')
+                           if e.element_info.name == '拖动调整队列顺序' and e.is_visible()]
+                return (handles[0], rows[1].rectangle().top - first.top) if len(handles) == 1 else None
+            found = wait_optional(hovered_drag_handle, 5)
+            if found is None:
                 # Handles also need queue order, the default sort.
                 menu_item(main_window, '按队列顺序排列').invoke()
+                found = wait(hovered_drag_handle, 10)
+            handle, row_height = found
             before = sorted(core.snapshot()['tasks'], key=lambda t: (t['queue_index'], t['task_id']))
-            handles = wait(lambda: (found if len(found := drag_handles()) == 4 else None), 10)
-            r = handles[0].rectangle()
+            r = handle.rectangle()
             start = ((r.left+r.right)//2, (r.top+r.bottom)//2)
-            row_height = handles[1].rectangle().top - r.top
             mouse.press(coords=start)
             mouse.move(coords=(start[0], start[1]+row_height//2))
             mouse.move(coords=(start[0], start[1]+row_height))
