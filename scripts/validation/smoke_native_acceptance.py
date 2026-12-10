@@ -21,9 +21,19 @@ import traceback
 import uuid
 import zipfile
 
-from smoke_v7_resource_boundaries import Core, wait
+from smoke_v7_resource_boundaries import Core, wait as wait_until
 from validation_workspace import test_tmp
-from native_workbench_accessibility import select_tab, toolbar_button, toolbar_layout
+from native_workbench_accessibility import menu_item, select_tab, toolbar_layout
+
+
+def wait(check, *args):
+    def settled():
+        try:
+            return check()
+        except KeyError:
+            # pywinauto raises KeyError(None) for an element that is torn down mid-enumeration.
+            return None
+    return wait_until(settled, *args)
 
 
 def main():
@@ -104,6 +114,12 @@ def main():
                  'enabled': e.is_enabled(), 'visible': e.is_visible(),
                  'bounds': bounds(e)} for e in window.descendants()]
 
+    def wait_optional(check, timeout):
+        try:
+            return wait(check, timeout)
+        except TimeoutError:
+            return None
+
     def window(title):
         def find():
             found = desktop.windows(process=ui.pid, title=title, visible_only=True)
@@ -164,11 +180,11 @@ def main():
             report['checks'].append({'name': 'accessible_workbench', 'passed': True,
                                      'title': main_window.window_text()})
             save()
-            press(main_window, '设置')
+            menu_item(main_window, '设置… (Ctrl+,)').invoke()
             settings = window('设置')
             report['settings_tree'] = tree(settings)
             press(settings, '取消')
-            press(main_window, '新建')
+            press(main_window, '新建下载')
             editor = window('新建下载')
             report['editor_tree'] = tree(editor)
             save()
@@ -206,16 +222,16 @@ def main():
             report['details_tree'] = tree(details)
             press(details, '关闭')
             report['checks'].append({'name': 'keyboard_task_details', 'passed': True})
-            press(main_window, '设置')
+            menu_item(main_window, '设置… (Ctrl+,)').invoke()
             settings = window('设置')
             report['settings_tree'] = tree(settings)
             select_tab(control(settings, '下载', 'TabItem'))
-            type_field(settings, '默认并发连接数', '3')
+            type_field(settings, '每个任务的连接数', '3')
             press(settings, '保存设置')
             wait(lambda: core.call({'type': 'load_settings', 'request_id': 12})['default_concurrency'] == 3)
             press(settings, '取消')
             report['checks'].append({'name': 'save_native_settings_persists_to_core', 'passed': True})
-            press(main_window, '管理队列')
+            menu_item(main_window, '管理队列…').invoke()
             queues = window('下载队列')
             press(queues, '新建队列')
             control(queues, '队列名称', 'Edit').set_edit_text('原生验收队列')
@@ -225,8 +241,7 @@ def main():
             report['queue_profile'] = profiles[0]
             press(queues, '取消')
             report['checks'].append({'name': 'create_named_queue_via_ui', 'passed': True})
-            press(main_window, '工具')
-            press(main_window, 'ZIP 内容预览')
+            menu_item(main_window, 'ZIP 预览…').invoke()
             resources = window('ZIP 内容预览')
             control(resources, '资源来源', 'Edit').set_edit_text(f'http://127.0.0.1:{server.server_port}/bundle.zip')
             press(resources, '读取 / 发现')
@@ -234,8 +249,7 @@ def main():
             report['zip_tree'] = tree(resources)
             press(resources, '关闭')
             report['checks'].append({'name': 'remote_zip_preview_via_ui', 'passed': True})
-            press(main_window, '工具')
-            press(main_window, '抓站与同步项目')
+            menu_item(main_window, '抓站项目…').invoke()
             crawl = window('抓站与同步项目')
             control(crawl, '资源来源', 'Edit').set_edit_text(f'http://127.0.0.1:{server.server_port}/index.html')
             press(crawl, '读取 / 发现')
@@ -251,8 +265,7 @@ def main():
                              for t in core.snapshot()['tasks']), 30)
             press(crawl, '关闭')
             report['checks'].append({'name': 'crawl_create_discover_enqueue_via_ui', 'passed': True})
-            press(main_window, '工具')
-            press(main_window, '批量添加')
+            menu_item(main_window, '批量添加').invoke()
             batch = window('批量添加')
             type_field(batch, '下载地址', '\n'.join(
                 f'http://127.0.0.1:{server.server_port}/batch-{n}.bin' for n in (1, 2)))
@@ -274,31 +287,60 @@ def main():
             wait(lambda: any(e.element_info.name == '已选 4 项' for e in main_window.descendants()))
             send_keys('{ESC}')
             report['checks'].append({'name': 'keyboard_shift_range_and_multi_select', 'passed': True})
-            press(main_window, '工具')
-            press(main_window, '队列顺序')
-            before = sorted(core.snapshot()['tasks'], key=lambda t: (t['queue_index'], t['task_id']))
-            handles = sorted([e for e in main_window.descendants(control_type='Button')
-                              if e.element_info.name == '调整任务队列顺序'], key=lambda e: e.rectangle().top)
-            assert len(handles) == 4, tree(main_window)
-            r = handles[0].rectangle()
+            # Rows carry a drag handle only in the wide table layout, which is wider than the hosted
+            # display. Hang the window off the left edge so the handle at its right edge stays on screen.
+            user32 = ctypes.WinDLL('user32', use_last_error=True)
+            user32.SetWindowPos.argtypes = [wintypes.HWND, wintypes.HWND, ctypes.c_int, ctypes.c_int,
+                                           ctypes.c_int, ctypes.c_int, wintypes.UINT]
+            screen_width = user32.GetSystemMetrics(0)
+            assert user32.SetWindowPos(main_window.handle, None, min(0, screen_width-1400), 0, 1400, 700, 0x0004)
+
+            def hovered_drag_handle():
+                # Row actions, the handle included, are exposed only for the hovered or selected row.
+                rows = sorted(main_window.descendants(control_type='ListItem'), key=lambda r: r.rectangle().top)
+                if len(rows) != 4:
+                    return None
+                first = rows[0].rectangle()
+                mouse.move(coords=((first.left+first.right)//2, (first.top+first.bottom)//2))
+                handles = [e for e in main_window.descendants(control_type='Button')
+                           if e.element_info.name == '拖动调整队列顺序' and e.is_visible()]
+                return (handles[0], rows[1].rectangle().top - first.top) if len(handles) == 1 else None
+            found = wait_optional(hovered_drag_handle, 5)
+            if found is None:
+                # Handles also need queue order, the default sort.
+                menu_item(main_window, '按队列顺序排列').invoke()
+                found = wait(hovered_drag_handle, 10)
+            handle, row_height = found
+            before = [t['task_id'] for t in sorted(core.snapshot()['tasks'],
+                key=lambda t: (t['queue_index'], t['task_id']))]
+            r = handle.rectangle()
             start = ((r.left+r.right)//2, (r.top+r.bottom)//2)
+            # Rest on the handle of the unselected row before pressing: it must stay available
+            # while the pointer is on it. Then move in steps, as a real drag does.
+            mouse.move(coords=start)
+            time.sleep(0.5)
+            assert any(e.element_info.name == '拖动调整队列顺序' and e.is_visible()
+                       for e in main_window.descendants(control_type='Button')), tree(main_window)
             mouse.press(coords=start)
-            mouse.move(coords=(start[0], start[1]+64))
-            mouse.release(coords=(start[0], start[1]+64))
-            expected = [before[1]['task_id'], before[0]['task_id'], before[2]['task_id'], before[3]['task_id']]
+            for step in range(1, 5):
+                time.sleep(0.1)
+                mouse.move(coords=(start[0], start[1]+row_height*step//4))
+            time.sleep(0.1)
+            mouse.release(coords=(start[0], start[1]+row_height))
+            report['drag_reorder'] = {'handle': [r.left, r.top, r.right, r.bottom], 'row_height': row_height,
+                                      'screen_width': screen_width}
+            expected = [before[1], before[0], before[2], before[3]]
             wait(lambda: [t['task_id'] for t in sorted(core.snapshot()['tasks'],
                 key=lambda t: (t['queue_index'], t['task_id']))] == expected)
             report['checks'].append({'name': 'drag_queue_order_via_ui', 'passed': True, 'order': expected})
             export = root/'任务 导出.json'
-            export_button, _ = toolbar_button(main_window, '导出')
-            export_button.invoke()
+            menu_item(main_window, '导出任务…').invoke()
             choose_file(export)
             wait(export.is_file)
             assert url in export.read_text(encoding='utf-8-sig')
             links = root/'导入 链接.txt'
             links.write_text(f'http://127.0.0.1:{server.server_port}/imported.bin\n', encoding='utf-8')
-            import_button, _ = toolbar_button(main_window, '导入')
-            import_button.invoke()
+            menu_item(main_window, '导入任务…').invoke()
             choose_file(links)
             imported = wait(lambda: next((t for t in core.snapshot()['tasks']
                 if t['url'].endswith('/imported.bin') and t['status'] == 'completed'), None), 30)

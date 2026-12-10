@@ -119,79 +119,94 @@ class NativeWorkbenchAccessibilityTests(unittest.TestCase):
     def _rect(self, left, top, right, bottom):
         return SimpleNamespace(left=left, top=top, right=right, bottom=bottom)
 
-    def test_toolbar_layout_uses_direct_buttons_on_wide_window(self):
-        bounds = self._rect(0, 0, 1400, 820)
-        tools_invoked = []
-        buttons = [
-            _FakeButton("新建", self._rect(100, 50, 180, 86)),
-            _FakeButton("导入", self._rect(1020, 50, 1060, 86)),
-            _FakeButton("导出", self._rect(1070, 50, 1110, 86)),
-            _FakeButton("工具", self._rect(1160, 50, 1200, 86), on_invoke=lambda: tools_invoked.append(1)),
-            _FakeButton("设置", self._rect(1280, 50, 1320, 86)),
-        ]
-        window = SimpleNamespace(descendants=lambda control_type=None: buttons)
-        locations = a11y.toolbar_layout(window, bounds)
-        self.assertEqual(locations, {
-            "新建": "toolbar",
-            "设置": "toolbar",
-            "工具": "toolbar",
-            "导入": "toolbar",
-            "导出": "toolbar",
-        })
-        self.assertEqual(tools_invoked, [])
+    def _workbench(self, width, menu_rects, state, below_fold=()):
+        def toggle_menu():
+            state["open"] = not state["open"]
+            state["scrolled"] = False
 
-    def test_toolbar_layout_opens_and_closes_tools_menu_on_narrow_window(self):
-        bounds = self._rect(0, 0, 620, 480)
+        def descendants(control_type=None):
+            items = [
+                _FakeButton("新建下载", self._rect(width - 400, 45, width - 300, 73)),
+                _FakeButton("更多", self._rect(width - 260, 45, width - 232, 73), on_invoke=toggle_menu),
+            ]
+            if state["open"]:
+                # The closed menu is hidden, so its entries leave the accessibility tree,
+                # as do entries below the fold of a menu that has not been scrolled.
+                items += [_FakeButton(name, rect) for name, rect in menu_rects.items()
+                          if state.get("scrolled") or name not in below_fold]
+            return items
+
+        return SimpleNamespace(descendants=descendants)
+
+    def _menu(self, left):
+        return {
+            "批量添加": self._rect(left, 80, left + 240, 110),
+            "导入任务…": self._rect(left, 230, left + 240, 260),
+            "导出任务…": self._rect(left, 261, left + 240, 291),
+            "设置… (Ctrl+,)": self._rect(left, 420, left + 240, 450),
+        }
+
+    def test_toolbar_layout_reaches_menu_actions_and_closes_menu(self):
+        state = {"open": False}
+        window = self._workbench(1400, self._menu(900), state)
+        locations = a11y.toolbar_layout(window, self._rect(0, 0, 1400, 820))
+        self.assertEqual(locations, {
+            "新建下载": "toolbar",
+            "更多": "toolbar",
+            "导入任务…": "more-menu",
+            "导出任务…": "more-menu",
+            "设置… (Ctrl+,)": "more-menu",
+        })
+        self.assertFalse(state["open"])
+
+    def test_toolbar_layout_scrolls_short_window_menu_to_entries_below_the_fold(self):
+        state = {"open": False}
+        window = self._workbench(620, self._menu(120), state, below_fold=("设置… (Ctrl+,)",))
+
+        def scroll(_window, _wheel_dist):
+            state["scrolled"] = True
+
+        with patch.object(a11y, "_scroll_menu", side_effect=scroll) as scrolled, \
+                patch.object(a11y.time, "sleep"):
+            locations = a11y.toolbar_layout(window, self._rect(0, 0, 620, 480))
+        scrolled.assert_called_once()
+        self.assertEqual(locations["导出任务…"], "more-menu")
+        self.assertEqual(locations["设置… (Ctrl+,)"], "more-menu-scrolled")
+        self.assertFalse(state["open"])
+
+    def test_toolbar_layout_rejects_menu_entry_outside_window(self):
+        state = {"open": False}
+        window = self._workbench(620, self._menu(420), state)
+        def check_once(check, timeout=None):
+            found = check()
+            if not found:
+                raise TimeoutError("not reached")
+            return found
+
+        with patch.object(a11y, "wait", side_effect=check_once), \
+                patch.object(a11y, "wait_window_layout"), \
+                patch.object(a11y, "_scroll_menu") as scrolled, \
+                self.assertRaisesRegex(TimeoutError, "not reached by scrolling"):
+            a11y.toolbar_layout(window, self._rect(0, 0, 620, 480))
+        self.assertTrue(scrolled.called)
+        self.assertFalse(state["open"])
+
+    def test_menu_item_ignores_disabled_entries_of_a_closed_menu(self):
         state = {"open": False}
 
-        def toggle_tools():
+        def toggle_menu():
             state["open"] = not state["open"]
 
         def descendants(control_type=None):
-            items = [
-                _FakeButton("新建", self._rect(100, 50, 136, 86)),
-                _FakeButton("工具", self._rect(510, 50, 546, 86), on_invoke=toggle_tools),
-                _FakeButton("设置", self._rect(552, 50, 588, 86)),
-                # A disabled menu item while closed must never satisfy toolbar_button.
-                _FakeButton("导入任务", self._rect(360, 100, 560, 132), visible=True, enabled=state["open"]),
-                _FakeButton("导出任务", self._rect(360, 134, 560, 166), visible=True, enabled=state["open"]),
+            return [
+                _FakeButton("更多", self._rect(700, 45, 728, 73), on_invoke=toggle_menu),
+                _FakeButton("批量添加", self._rect(500, 80, 740, 110), enabled=state["open"]),
+                _FakeButton("导入任务…", self._rect(500, 230, 740, 260), enabled=state["open"]),
             ]
-            return items
 
         window = SimpleNamespace(descendants=descendants)
-        locations = a11y.toolbar_layout(window, bounds)
-        self.assertEqual(locations, {
-            "新建": "toolbar",
-            "设置": "toolbar",
-            "工具": "toolbar",
-            "导入": "tools-menu",
-            "导出": "tools-menu",
-        })
-        self.assertFalse(state["open"])
-
-    def test_toolbar_button_recovers_when_wide_layout_lands_after_opening_tools(self):
-        bounds = self._rect(0, 0, 1400, 820)
-        state = {"open": False, "wide": False}
-
-        def toggle_tools():
-            state["open"] = not state["open"]
-            state["wide"] = True
-
-        def descendants(control_type=None):
-            items = [
-                _FakeButton("工具", self._rect(1160, 50, 1200, 86), on_invoke=toggle_tools),
-            ]
-            if state["wide"]:
-                items.append(_FakeButton("导入", self._rect(1020, 50, 1060, 86)))
-            if state["open"]:
-                items.append(_FakeButton("批量添加", self._rect(1100, 100, 1300, 132)))
-            return items
-
-        window = SimpleNamespace(descendants=descendants)
-        button, location = a11y.toolbar_button(window, "导入", bounds)
-        self.assertEqual(button.element_info.name, "导入")
-        self.assertEqual(location, "toolbar")
-        self.assertFalse(state["open"])
+        self.assertEqual(a11y.menu_item(window, "导入任务…").element_info.name, "导入任务…")
+        self.assertTrue(state["open"])
 
     def test_select_tab_prefers_selection_item_and_falls_back_to_invoke(self):
         class FakeNoPattern(Exception):

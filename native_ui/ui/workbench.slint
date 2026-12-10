@@ -657,23 +657,24 @@ export component WorkbenchWindow inherits Window {
                                                                     if self.pressed && root.box-selecting { task-area.update-selection(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y); }
                                                                 }
                                                                 double-clicked => { root.action("details"); }
-                                                            }
-                                                            TaskRowContent {
-                                                                height: root.row-height; y: 0px;
-                                                                task: row; columns: root.columns;
-                                                                compact: root.compact-task-rows; compact-columns: root.compact-columns;
-                                                                row-hovered: row-touch.has-hover; can-reorder: root.sort-column == "queue";
-                                                                select-row(id, control, shift) => { root.select-row(id, control, shift); }
-                                                                action(action) => { root.action(action); }
-                                                                menu(x, y) => { root.context-x = x; root.context-y = y; root.context-open = true; }
-                                                                dragging(offset) => {
-                                                                    root.drag-source-index = index;
-                                                                    root.drag-target-index = abs(offset) >= root.row-height * 0.4 ? max(0, min(root.tasks.length - 1, index + round(offset / root.row-height))) : -1;
-                                                                }
-                                                                end-drag => { root.drag-source-index = -1; root.drag-target-index = -1; }
-                                                                drop(offset) => {
-                                                                    if abs(offset) >= root.row-height * 0.4 {
-                                                                        root.place-row(row.id, root.tasks[max(0, min(root.tasks.length - 1, index + round(offset / root.row-height)))].id);
+                                                                // 行内容是悬停区域的子元素：指针移到行内按钮或拖动手柄上时，这一行仍算悬停，按钮不会消失。
+                                                                TaskRowContent {
+                                                                    height: root.row-height; y: 0px;
+                                                                    task: row; columns: root.columns;
+                                                                    compact: root.compact-task-rows; compact-columns: root.compact-columns;
+                                                                    row-hovered: row-touch.has-hover; can-reorder: root.sort-column == "queue";
+                                                                    select-row(id, control, shift) => { root.select-row(id, control, shift); }
+                                                                    action(action) => { root.action(action); }
+                                                                    menu(x, y) => { root.context-x = x; root.context-y = y; root.context-open = true; }
+                                                                    dragging(offset) => {
+                                                                        root.drag-source-index = index;
+                                                                        root.drag-target-index = abs(offset) >= root.row-height * 0.4 ? max(0, min(root.tasks.length - 1, index + round(offset / root.row-height))) : -1;
+                                                                    }
+                                                                    end-drag => { root.drag-source-index = -1; root.drag-target-index = -1; }
+                                                                    drop(offset) => {
+                                                                        if abs(offset) >= root.row-height * 0.4 {
+                                                                            root.place-row(row.id, root.tasks[max(0, min(root.tasks.length - 1, index + round(offset / root.row-height)))].id);
+                                                                        }
                                                                     }
                                                                 }
                                                             }
