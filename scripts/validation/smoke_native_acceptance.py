@@ -328,6 +328,15 @@ def main():
                 time.sleep(0.1)
                 mouse.release(coords=(start[0], start[1]+row_height))
                 return {'handle': [r.left, r.top, r.right, r.bottom], 'row_height': row_height}
+            probe = found[0].rectangle()
+            mouse.move(coords=((probe.left+probe.right)//2, (probe.top+probe.bottom)//2))
+            samples = []
+            for _ in range(12):
+                time.sleep(0.05)
+                samples.append(sum(1 for e in main_window.descendants(control_type='Button')
+                                   if e.element_info.name == '拖动调整队列顺序' and e.is_visible()))
+            report['hover_on_handle_samples'] = samples
+            found = wait(hovered_drag_handle, 10)
             before = queue_order()
             expected = [before[1], before[0], before[2], before[3]]
             report['drag_reorder'] = {'screen_width': screen_width, 'before': before,
@@ -341,7 +350,16 @@ def main():
                 rows = sorted(main_window.descendants(control_type='ListItem'), key=lambda r: r.rectangle().top)
                 rows[0].click_input()
                 wait(lambda: any(e.element_info.name == '已选 1 项' for e in main_window.descendants()))
-                report['drag_reorder']['selected'] = drag_first_row_down(wait(hovered_drag_handle, 10))
+                def selected_drag_handle():
+                    rows = sorted(main_window.descendants(control_type='ListItem'), key=lambda r: r.rectangle().top)
+                    handles = sorted([e for e in main_window.descendants(control_type='Button')
+                                      if e.element_info.name == '拖动调整队列顺序' and e.is_visible()],
+                                     key=lambda e: e.rectangle().top)
+                    first = rows[0].rectangle()
+                    if not handles or not first.top <= handles[0].rectangle().top < first.bottom:
+                        return None
+                    return handles[0], rows[1].rectangle().top - first.top
+                report['drag_reorder']['selected'] = drag_first_row_down(wait(selected_drag_handle, 10))
                 wait(lambda: queue_order() == expected)
             report['checks'].append({'name': 'drag_queue_order_via_ui', 'passed': True, 'order': expected})
             export = root/'任务 导出.json'
