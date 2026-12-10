@@ -1,6 +1,6 @@
 # 文档索引
 
-桌面程序及浏览器扩展请从 [GitHub Releases](https://github.com/ciaooo55/hls-downloader/releases/latest) 获取。当前版本为 [10.1.0](releases/v10.1.0.md)；历史 [10.0.0](releases/v10.0.0.md)、[7.0.9](releases/v7.0.9.md) 与 [7.0.10](releases/v7.0.10.md) 发布说明保留在 `releases/` 目录供参考。
+桌面程序及浏览器扩展请从 [GitHub Releases](https://github.com/ciaooo55/hls-downloader/releases/latest) 获取。当前版本为 [11.0.0](releases/v11.0.0.md)；历史 [10.1.0](releases/v10.1.0.md)、[10.0.0](releases/v10.0.0.md)、[7.0.9](releases/v7.0.9.md) 与 [7.0.10](releases/v7.0.10.md) 发布说明保留在 `releases/` 目录供参考。
 
 文档目录按职责划分：`guides/` 为用户功能与配置指南，`architecture/` 为系统架构与维护契约，`releases/` 为版本说明与发布流程，`validation/` 为功能映射与当前验证索引。维护脚本见 [脚本索引](../scripts/README.md)，版本化配置契约见 [配置说明](../config/README.md)。
 
@@ -38,7 +38,7 @@
 | --- | --- |
 | [验证状态说明](validation/v7-verification.md) | 当前已发布版本与开发分支验证状态概览 |
 | [当前验证索引](validation/current-evidence.json) | 最新已发布正式版的源码提交与自动化检查记录 |
-| [原生功能映射](validation/native-feature-mapping.md) | 33 项规范功能契约与传输特性的模块映射记录 |
+| [原生功能映射](validation/native-feature-mapping.md) | 规范功能契约与传输特性的模块映射记录 |
 | [正式发布流水线](releases/v7-release-runner.md)、[发布操作顺序](releases/v7-release-runbook-local.md) | Hosted Windows 候选构建、门禁验收与正式发布流程 |
 | [发布就绪边界](architecture/formal-release-readiness.md) | 功能契约、构建快照与正式发布门禁的职责划分 |
 | [浏览器媒体推送门禁](architecture/browser-media-push-release-gate.md) | 浏览器到局域网接收端的端到端验证要求 |

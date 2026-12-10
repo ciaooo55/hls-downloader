@@ -11,8 +11,8 @@
 - 上轮要求认领的浏览器媒体回归门禁 `CR-P1-5` 已合入。云端也已提交对 #160、#161 的独立复核。详见 [PR #163](https://github.com/ciaooo55/hls-downloader/pull/163)、[PR #164](https://github.com/ciaooo55/hls-downloader/pull/164) 和[云端复核回执](docs/sync/CLOUD_REPORT.md)。
 
 - **发布与安全红线（不可违背）**：
-  1. **严禁**擅自打 `v10.1.0`（或任何版本）Git 标签，**严禁**触发 Release 工作流；
-  2. **严禁**将 `config/release/feature-parity.json` 中的 `"release_ready": false` 改为 `true`；
+  1. **严禁**擅自打任何版本的 Git 标签或触发 Release 工作流。例外：主人于 2026-12-10 明确授权 `v11.0.0` 发布，按 `release-v7.yml` 的 `workflow_dispatch` 流程执行，不手工打标签或上传产物；
+  2. **严禁**擅自将 `config/release/feature-parity.json` 中的 `"release_ready": false` 改为 `true`。`v11.0.0` 的冻结（`release_ready=true`、`audit_state=v11_0_0_release_ready`）属于上述授权范围，发布完成后的后续开发应恢复为 `false`；
   3. **严禁**直接推送 `main` 或强推覆盖他人分支，所有变更必须走 PR 并跑绿 GitHub CI（`v7 CI`、`Rust Security`、`Maintenance Security`）；
   4. **严禁**弱化任何安全不变式：`native_ui/src/file_dialogs.rs` 打开白名单、ZIP 路径穿越/双头/符号链接防护、SSRF/私网拦截、代理 fail-closed 策略、凭据与站点授权隔离、更新包签名校验与未签名回退边界。
 
@@ -66,7 +66,7 @@
 - **开放非冲突模块（源码深度审计 + 回归补测 + 实锤修复）**：
   1. **FTP / SFTP 引擎**：`native_shell/src/ftp_engine.rs`、`native_shell/src/sftp_engine.rs`、`native_shell/src/sftp_live.rs`、`native_shell/src/sftp_loopback.rs`；
   2. **免费版爬虫 / 远程 ZIP 预览 / 导入解析器**：`native_shell/src/crawl.rs`、`native_shell/src/zip_preview.rs`、`native_shell/src/metalink.rs`、`native_shell/src/link_file.rs`、`native_shell/src/curl_import.rs`；
-  3. **BT / 镜像 / 校验 / 安全扫描模块**：`native_shell/src/torrent_engine.rs`、`native_shell/src/mirrors.rs`、`native_shell/src/checksum.rs`、`native_shell/src/av_scan.rs`；
+  3. **镜像 / 校验 / 安全扫描模块**：`native_shell/src/mirrors.rs`、`native_shell/src/checksum.rs`、`native_shell/src/av_scan.rs`；
   4. **协议契约单测（不破坏既有 wire schema）**：`crates/protocol/src/*`。
 - **动工前约定**：开分支前请先在 `docs/sync/CLOUD_REPORT.md` 第三节登记 `cloud/<topic>` 与计划锁定文件清单，严格避开 `LOCKED_LOCAL` 与 `NEXT_LOCAL_PLANNED`。
 

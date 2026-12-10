@@ -31,7 +31,7 @@ Unlike downloaders whose transfers live inside the UI window, HLS Downloader run
 
 For Windows x64, visit [GitHub Releases](https://github.com/ciaooo55/hls-downloader/releases/latest) and download **Windows-x64.exe** (or choose **MSI** for managed deployment, or **Portable ZIP** for no-install use). For browser download takeover and media sniffing, install the matching **Chromium** (Chrome / Edge) or **Firefox** extension from the same release.
 
-The latest published version is [10.1.0](docs/releases/v10.1.0.md); the current source targets [11.0.0](docs/releases/v11.0.0.md). Windows installers are currently unsigned, so updates are installed manually by running the new installer; the Firefox extension is provided unsigned alongside its build source, as permanent installation in standard Firefox requires Mozilla signing.
+The current version is [11.0.0](docs/releases/v11.0.0.md). Windows installers are currently unsigned, so updates are installed manually by running the new installer; the Firefox extension is provided unsigned alongside its build source, as permanent installation in standard Firefox requires Mozilla signing.
 
 The setup wizard supports choosing a custom installation directory. By default, downloads are saved to your Windows `Downloads` Known Folder (including folders relocated to another drive) and can be changed in Settings or per download.
 
