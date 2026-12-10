@@ -12,7 +12,7 @@ HLS Downloader 采用 **常驻后台引擎 + 按需原生界面 + 浏览器 Nati
 
 | 模块目录 | Crate / 包名 | 核心职责与所有权边界 |
 | --- | --- | --- |
-| `native_shell/` | `hls-native-shell` | **常驻 Rust Core 守护引擎**。SQLite（WAL 模式）任务数据库、活动传输状态机（HTTP/HTTPS、HLS、DASH、FTP/FTPS、SFTP、BitTorrent）、FFmpeg 混流、本地播放代理与局域网投屏服务的**唯一持有者**；通过 Win32 Job Object 托管外部子进程生命周期。 |
+| `native_shell/` | `hls-native-shell` | **常驻 Rust Core 守护引擎**。SQLite（WAL 模式）任务数据库、活动传输状态机（HTTP/HTTPS、HLS、DASH、FTP/FTPS、SFTP）、FFmpeg 混流、本地播放代理与局域网投屏服务的**唯一持有者**；通过 Win32 Job Object 托管外部子进程生命周期。 |
 | `native_ui/` | `hls-native-ui` | **按需启动的 Slint 原生桌面端（Presenter）**。承载主工作台、右侧非模态任务检视抽屉、新建/批量任务窗、确认/双模式进度/完成弹窗、设置中心与播放器界面。**严禁直接链接或读写 SQLite 与传输引擎**，一切状态读写均通过 Overlapped Named Pipe IPC 与 Core 通信。 |
 | `crates/protocol/` | `hls-protocol` | 版本化 v7 IPC 协议契约、任务/抓站数据结构与 4 字节小端帧 JSON 编解码（仅依赖 `serde` 系列，保持极简依赖图）。 |
 | `crates/client/` | `hls-client` | 共享轻量客户端基础设施：命名管道传输与重连、Core 按需拉起、单实例锁、配置与便携版路径解析、Windows DPAPI 凭据加密保险库（`credential_vault.rs`）、窗口与剪贴板/OLE 辅助。 |
