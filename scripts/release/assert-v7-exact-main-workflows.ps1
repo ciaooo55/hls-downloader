@@ -23,7 +23,7 @@ $headers = @{
     'X-GitHub-Api-Version' = '2022-11-28'
     'User-Agent' = 'hls-downloader-exact-main-workflow-assertion'
 }
-$uri = "https://api.github.com/repos/$Repository/actions/runs?head_sha=$Sha&status=completed&per_page=100"
+$uri = "https://api.github.com/repos/$Repository/actions/runs?head_sha=$Sha&per_page=100"
 $runs = Invoke-RestMethod -Method Get -Uri $uri -Headers $headers
 $requiredWorkflows = @(
     [pscustomobject]@{ Name = 'v7 CI'; Path = '.github/workflows/ci.yml'; Event = 'push' },
@@ -39,6 +39,7 @@ foreach ($required in $requiredWorkflows) {
                 $_.name -eq $required.Name -and
                 $_.path -eq $required.Path -and
                 $_.event -eq $required.Event -and
+                $_.status -eq 'completed' -and
                 $_.head_branch -eq 'main' -and
                 $_.head_sha -eq $Sha
             } |
