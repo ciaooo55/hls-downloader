@@ -21,9 +21,19 @@ import traceback
 import uuid
 import zipfile
 
-from smoke_v7_resource_boundaries import Core, wait
+from smoke_v7_resource_boundaries import Core, wait as wait_until
 from validation_workspace import test_tmp
 from native_workbench_accessibility import menu_item, select_tab, toolbar_layout
+
+
+def wait(check, *args):
+    def settled():
+        try:
+            return check()
+        except KeyError:
+            # pywinauto raises KeyError(None) for an element that is torn down mid-enumeration.
+            return None
+    return wait_until(settled, *args)
 
 
 def main():
