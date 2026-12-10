@@ -304,9 +304,15 @@ def main():
             before = sorted(core.snapshot()['tasks'], key=lambda t: (t['queue_index'], t['task_id']))
             r = handle.rectangle()
             start = ((r.left+r.right)//2, (r.top+r.bottom)//2)
+            # Settle the pointer on the handle first and move in steps, as a real drag does;
+            # a press that arrives together with the jump can land before the handle is hit-testable.
+            mouse.move(coords=start)
+            time.sleep(0.3)
             mouse.press(coords=start)
-            mouse.move(coords=(start[0], start[1]+row_height//2))
-            mouse.move(coords=(start[0], start[1]+row_height))
+            for step in range(1, 5):
+                time.sleep(0.1)
+                mouse.move(coords=(start[0], start[1]+row_height*step//4))
+            time.sleep(0.1)
             mouse.release(coords=(start[0], start[1]+row_height))
             report['drag_reorder'] = {'handle': [r.left, r.top, r.right, r.bottom], 'row_height': row_height,
                                       'screen_width': screen_width}
