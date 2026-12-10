@@ -310,64 +310,28 @@ def main():
                 # Handles also need queue order, the default sort.
                 menu_item(main_window, '按队列顺序排列').invoke()
                 found = wait(hovered_drag_handle, 10)
-            def queue_order():
-                return [t['task_id'] for t in sorted(core.snapshot()['tasks'],
-                    key=lambda t: (t['queue_index'], t['task_id']))]
-
-            def drag_first_row_down(found, tag='x'):
-                from PIL import ImageGrab
-                def shot(name):
-                    ImageGrab.grab().save(args.report.with_name(f'drag-{tag}-{name}.png'))
-                handle, row_height = found
-                r = handle.rectangle()
-                start = ((r.left+r.right)//2, (r.top+r.bottom)//2)
-                # Settle on the handle and move in steps, as a real drag does.
-                mouse.move(coords=start)
-                time.sleep(0.3)
-                shot('0-hover')
-                mouse.press(coords=start)
-                for step in range(1, 5):
-                    time.sleep(0.1)
-                    mouse.move(coords=(start[0], start[1]+row_height*step//4))
-                    shot(f'{step}-move')
+            handle, row_height = found
+            before = [t['task_id'] for t in sorted(core.snapshot()['tasks'],
+                key=lambda t: (t['queue_index'], t['task_id']))]
+            r = handle.rectangle()
+            start = ((r.left+r.right)//2, (r.top+r.bottom)//2)
+            # Rest on the handle of the unselected row before pressing: it must stay available
+            # while the pointer is on it. Then move in steps, as a real drag does.
+            mouse.move(coords=start)
+            time.sleep(0.5)
+            assert any(e.element_info.name == '拖动调整队列顺序' and e.is_visible()
+                       for e in main_window.descendants(control_type='Button')), tree(main_window)
+            mouse.press(coords=start)
+            for step in range(1, 5):
                 time.sleep(0.1)
-                mouse.release(coords=(start[0], start[1]+row_height))
-                time.sleep(0.3)
-                shot('5-released')
-                return {'handle': [r.left, r.top, r.right, r.bottom], 'row_height': row_height}
-            probe = found[0].rectangle()
-            mouse.move(coords=((probe.left+probe.right)//2, (probe.top+probe.bottom)//2))
-            samples = []
-            for _ in range(12):
-                time.sleep(0.05)
-                samples.append(sum(1 for e in main_window.descendants(control_type='Button')
-                                   if e.element_info.name == '拖动调整队列顺序' and e.is_visible()))
-            report['hover_on_handle_samples'] = samples
-            found = wait(hovered_drag_handle, 10)
-            before = queue_order()
+                mouse.move(coords=(start[0], start[1]+row_height*step//4))
+            time.sleep(0.1)
+            mouse.release(coords=(start[0], start[1]+row_height))
+            report['drag_reorder'] = {'handle': [r.left, r.top, r.right, r.bottom], 'row_height': row_height,
+                                      'screen_width': screen_width}
             expected = [before[1], before[0], before[2], before[3]]
-            report['drag_reorder'] = {'screen_width': screen_width, 'before': before,
-                                      'unselected': drag_first_row_down(found, 'unselected')}
-            report['drag_reorder']['unselected_reordered'] = wait_optional(lambda: queue_order() == expected, 5) is True
-            if not report['drag_reorder']['unselected_reordered']:
-                report['drag_reorder']['after_unselected'] = queue_order()
-                report['drag_reorder']['selection_after_unselected'] = [e.element_info.name
-                    for e in main_window.descendants(control_type='Text') if e.element_info.name.startswith('已选')]
-                send_keys('{ESC}')
-                rows = sorted(main_window.descendants(control_type='ListItem'), key=lambda r: r.rectangle().top)
-                rows[0].click_input()
-                wait(lambda: any(e.element_info.name == '已选 1 项' for e in main_window.descendants()))
-                def selected_drag_handle():
-                    rows = sorted(main_window.descendants(control_type='ListItem'), key=lambda r: r.rectangle().top)
-                    handles = sorted([e for e in main_window.descendants(control_type='Button')
-                                      if e.element_info.name == '拖动调整队列顺序' and e.is_visible()],
-                                     key=lambda e: e.rectangle().top)
-                    first = rows[0].rectangle()
-                    if not handles or not first.top <= handles[0].rectangle().top < first.bottom:
-                        return None
-                    return handles[0], rows[1].rectangle().top - first.top
-                report['drag_reorder']['selected'] = drag_first_row_down(wait(selected_drag_handle, 10), 'selected')
-                wait(lambda: queue_order() == expected)
+            wait(lambda: [t['task_id'] for t in sorted(core.snapshot()['tasks'],
+                key=lambda t: (t['queue_index'], t['task_id']))] == expected)
             report['checks'].append({'name': 'drag_queue_order_via_ui', 'passed': True, 'order': expected})
             export = root/'任务 导出.json'
             menu_item(main_window, '导出任务…').invoke()
