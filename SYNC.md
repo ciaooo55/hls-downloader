@@ -4,10 +4,10 @@
 
 ## 元信息
 
-- **同步序号** `#9`，核对日期 `2026-12-08`（UTC+8）。
-- **核对基线** `origin/main@73a3cdba`。本轮下载优先改造与 R4 整合提交到 `wip/download-first-r4-integration`，通过 PR 同步；不直接推送 `main`。
-- **当前源码状态**：已整合 R4 原生界面与 Core 改进，保留本地字幕、TVBox、抓站、ZIP 预览和浏览器媒体移交；完整移除 BT。实现、采用取舍和实际验证见 [R4 整合记录](docs/architecture/download-first-review/r4-integration-20261208.md)。下述发布验收与 PR #160–#192 记录属于历史版本，不代表本轮源码已完成发布验收。
-- **发布基线**：`v10.1.0` 已在 `main@45ac1234` 完成同源 `v7 CI`、`Rust Security`、`Maintenance Security`、候选包（含 10.0.0 → 10.1.0 MSI 真实升级与故障回滚）、浏览器接管回归、原生桌面与 30 分钟长稳压测以及正式发布工作流（`#46854563706`），`docs/validation/current-evidence.json` 与 `scripts/validation/verify-v7-msi-lifecycle.ps1` 已同步更新为 `v10.1.0` 基准。
+- **同步序号** `#10`，核对日期 `2026-12-11`（UTC+8）。
+- **核对基线** `origin/main@1df0ff6b`（已正式发布 [v11.0.0](https://github.com/ciaooo55/hls-downloader/releases/tag/v11.0.0)）。改动通过 PR 同步；不直接推送 `main`。
+- **当前源码状态**：已整合 R4 原生界面与 Core 改进，保留本地字幕、TVBox、抓站、ZIP 预览和浏览器媒体移交；完整移除 BT。实现、采用取舍和实际验证见 [R4 整合记录](docs/architecture/download-first-review/r4-integration-20261208.md)。下述 PR #160–#192 记录属于历史版本。
+- **发布基线**：`v11.0.0` 已在 `main@1df0ff6b` 完成同源 `v7 CI`、`Rust Security`、`Maintenance Security`、候选包（含 10.1.0 → 11.0.0 MSI 真实升级与故障回滚）、浏览器接管回归、独立安装器回归、原生桌面与 30 分钟长稳压测以及正式发布工作流（`#48672549027`），`docs/validation/current-evidence.json` 与 `scripts/validation/verify-v7-msi-lifecycle.ps1` 已同步更新为 `v11.0.0` 基准。发布后正式 MSI 的 Windows 冒烟验收见 [11.0.0 正式 MSI 冒烟验收](docs/validation/v11.0.0-msi-smoke.md)：卸载后安装目录残留 2 个界面状态文件；播放器声音输出和实体投屏未验证。
 - 上轮要求认领的浏览器媒体回归门禁 `CR-P1-5` 已合入。云端也已提交对 #160、#161 的独立复核。详见 [PR #163](https://github.com/ciaooo55/hls-downloader/pull/163)、[PR #164](https://github.com/ciaooo55/hls-downloader/pull/164) 和[云端复核回执](docs/sync/CLOUD_REPORT.md)。
 
 - **发布与安全红线（不可违背）**：
@@ -42,8 +42,9 @@
 | 打包与下载接管 | #178 将随包分发的 VC 运行库纳入 SBOM。#179 更新浏览器验收契约，说明可重放 GET 的接管条件，以及 POST、一次性请求和受限凭据响应的保全方式。#180 补齐 EXE 卸载失败时的文件占用提示。 |
 | 媒体与导入 | #181 修正 HTTP 回环测试中完整请求的计数。#182 为缺少可下载源的 YouTube 点播增加悬停提示，纯 SABR 点播仍不支持下载。#183 在拖入本地媒体时提示用户改用链接文件、种子或下载清单。 |
 | 10.1.0 发布整合 | #192 整合 #184、#186–#191（含 Rust/扩展安全依赖修复、站点 Cookie 授权与设置保全、媒体输入范围与导入导出边界），并冻结发布 [v10.1.0](https://github.com/ciaooo55/hls-downloader/releases/tag/v10.1.0)（`main@45ac1234`）。 |
+| 11.0.0 发布 | #196 播放分离与原生控件稳定，#197 整合下载优先架构与 R4 原生界面并移除 BT，#198 版本号与发布说明，#199 发布冻结，#200 升级 `p521` 与 `css-what`，#201、#202 验收脚本适配当前界面（#202 同时修复未选中行的行内按钮与拖动手柄在指针移上去时消失），#203 发布门禁在本地判定运行状态。正式发布 [v11.0.0](https://github.com/ciaooo55/hls-downloader/releases/tag/v11.0.0)（`main@1df0ff6b`）。 |
 
-当前公开发布为 `v10.1.0`（`main@45ac1234`），验收证据与 MSI 升级基准已同步记录于[验收证据](docs/validation/current-evidence.json)与[当前验证状态](docs/validation/v7-verification.md)。
+当前公开发布为 `v11.0.0`（`main@1df0ff6b`），验收证据与 MSI 升级基准已同步记录于[验收证据](docs/validation/current-evidence.json)与[当前验证状态](docs/validation/v7-verification.md)。
 
 - **对 `net_policy.rs:28-29` 的既定设计结论（继续生效）**：`GLOBAL_CONNECTION_LIMIT = 128` 与 `PER_HOST_CONNECTION_LIMIT = 24` 维持 `http_engine.rs` `run_job_once` 任务级槽位语义，**严禁**将 `acquire()` 塞入 `fetch_range` 以免父任务持槽引发 worker 饥饿/自锁。
 

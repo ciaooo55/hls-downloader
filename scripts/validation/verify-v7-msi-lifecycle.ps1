@@ -8,8 +8,8 @@ param(
     [string]$CandidateManifestPath,
 
     [string]$OldMsiPath = '',
-    [string]$OldMsiUrl = 'https://github.com/ciaooo55/hls-downloader/releases/download/v10.1.0/HLSDownloader-10.1.0-Windows-x64.msi',
-    [string]$OldMsiSha256 = '98c124dfadac1f7d44b82c8400870705253def047ddb91f11f66d2efaff48f44',
+    [string]$OldMsiUrl = 'https://github.com/ciaooo55/hls-downloader/releases/download/v11.0.0/HLSDownloader-11.0.0-Windows-x64.msi',
+    [string]$OldMsiSha256 = '1d17ababad8c65378fa1bf8f2b0ac8bf5e527952cdfd74b4af4387ff0c857b34',
     [string]$InstallDir = '',
     [ValidateSet('Direct', 'Wmi')]
     [string]$ApplicationLaunchMode = 'Direct',
@@ -243,7 +243,7 @@ try {
     $candidateHash = (Get-FileHash -LiteralPath $candidate -Algorithm SHA256).Hash.ToLowerInvariant()
     Add-Step 'candidate-manifest-sha256' ($candidateHash -eq ([string]$manifest.artifacts.msi.sha256).ToLowerInvariant()) $candidateHash
 
-    $old = if ($OldMsiPath) { (Resolve-Path -LiteralPath $OldMsiPath).Path } else { Join-Path $artifacts 'HLSDownloader-10.1.0-Windows-x64.msi' }
+    $old = if ($OldMsiPath) { (Resolve-Path -LiteralPath $OldMsiPath).Path } else { Join-Path $artifacts 'HLSDownloader-11.0.0-Windows-x64.msi' }
     if (-not (Test-Path -LiteralPath $old -PathType Leaf)) { Invoke-WebRequest -Uri $OldMsiUrl -OutFile $old -UseBasicParsing }
     if ($OldMsiSha256 -notmatch '^[0-9a-fA-F]{64}$') { throw "Old MSI SHA-256 is invalid: $OldMsiSha256" }
     $oldHash = (Get-FileHash -LiteralPath $old -Algorithm SHA256).Hash.ToLowerInvariant()

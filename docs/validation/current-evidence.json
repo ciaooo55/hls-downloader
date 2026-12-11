@@ -1,21 +1,21 @@
 {
-  "version": "10.1.0",
+  "version": "11.0.0",
   "status": "published",
-  "source_commit": "45ac123458d3470bfd393f5bd2857e1b4b159109",
-  "release": "https://github.com/ciaooo55/hls-downloader/releases/tag/v10.1.0",
+  "source_commit": "1df0ff6b370f7f3834516e64496efc710492151f",
+  "release": "https://github.com/ciaooo55/hls-downloader/releases/tag/v11.0.0",
   "checks": {
-    "candidate": "https://github.com/ciaooo55/hls-downloader/actions/runs/46837654408",
-    "ci": "https://github.com/ciaooo55/hls-downloader/actions/runs/46837555790",
-    "rust_security": "https://github.com/ciaooo55/hls-downloader/actions/runs/46837555747",
-    "maintenance_security": "https://github.com/ciaooo55/hls-downloader/actions/runs/46837555817",
-    "browser": "https://github.com/ciaooo55/hls-downloader/actions/runs/46849391192",
-    "installer": "https://github.com/ciaooo55/hls-downloader/actions/runs/46846696726",
-    "native": "https://github.com/ciaooo55/hls-downloader/actions/runs/46846688368",
-    "release": "https://github.com/ciaooo55/hls-downloader/actions/runs/46854563706",
-    "installed_browser_launch": "https://github.com/ciaooo55/hls-downloader/actions/runs/46854563706"
+    "candidate": "https://github.com/ciaooo55/hls-downloader/actions/runs/48657238098",
+    "ci": "https://github.com/ciaooo55/hls-downloader/actions/runs/48657219243",
+    "rust_security": "https://github.com/ciaooo55/hls-downloader/actions/runs/48657219276",
+    "maintenance_security": "https://github.com/ciaooo55/hls-downloader/actions/runs/48657219229",
+    "browser": "https://github.com/ciaooo55/hls-downloader/actions/runs/48665213919",
+    "installer": "https://github.com/ciaooo55/hls-downloader/actions/runs/48665222354",
+    "native": "https://github.com/ciaooo55/hls-downloader/actions/runs/48665217827",
+    "release": "https://github.com/ciaooo55/hls-downloader/actions/runs/48672549027",
+    "installed_browser_launch": "https://github.com/ciaooo55/hls-downloader/actions/runs/48672549027"
   },
-  "release_evidence": "https://github.com/ciaooo55/hls-downloader/releases/download/v10.1.0/RELEASE-EVIDENCE.json",
-  "feature_parity": "https://github.com/ciaooo55/hls-downloader/releases/download/v10.1.0/FEATURE-PARITY.json",
-  "scope": "Windows x64. Windows installers are unsigned. Firefox permanent installation requires Mozilla signing. Physical casting/TVBox, cloud subtitle quality, audible sound output, and physical multi-monitor switching were not verified.",
+  "release_evidence": "https://github.com/ciaooo55/hls-downloader/releases/download/v11.0.0/RELEASE-EVIDENCE.json",
+  "feature_parity": "https://github.com/ciaooo55/hls-downloader/releases/download/v11.0.0/FEATURE-PARITY.json",
+  "scope": "Windows x64. Windows installers are unsigned. Firefox permanent installation requires Mozilla signing. Physical casting/TVBox, cloud subtitle quality, audible sound output, and physical multi-monitor switching were not verified. Post-release smoke of the published MSI (fresh install, launch, HTTPS and HLS download, 10.1.0 upgrade, uninstall) is recorded in docs/validation/v11.0.0-msi-smoke.md; uninstall leaves two runtime UI state files in the install directory.",
   "history": "git log -p -- docs/validation/current-evidence.json"
 }
