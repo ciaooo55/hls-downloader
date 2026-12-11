@@ -64,6 +64,15 @@ jobs:
             & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File .\scripts\validation\verify-v7-msi-lifecycle.ps1 -Scenario $scenario -ApplicationLaunchMode Wmi -CandidateManifestPath artifacts/candidate-installer-regression/candidate/ARTIFACT-MANIFEST.json
             if ($LASTEXITCODE -ne 0) { throw "MSI lifecycle failed: $scenario" }
           }
+      - name: Verify MSI uninstall leaves no install directory
+        if: ${{ !inputs.exe_only }}
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          foreach ($scenario in @('Fresh', 'Upgrade', 'UpgradeRemoval')) {
+            & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File .\scripts\validation\verify-v7-msi-uninstall-residue.ps1 -Scenario $scenario -CandidateManifestPath artifacts/candidate-installer-regression/candidate/ARTIFACT-MANIFEST.json
+            if ($LASTEXITCODE -ne 0) { throw "MSI uninstall residue check failed: $scenario" }
+          }
       - name: Verify EXE installation, shortcut and browser startup
         shell: pwsh
         run: |
@@ -87,6 +96,8 @@ jobs:
             artifacts/v7-productization/msi-lifecycle/*.json
             artifacts/v7-productization/msi-lifecycle/*.log
             artifacts/v7-productization/msi-lifecycle/*-checkpoint/*.json
+            artifacts/v7-productization/msi-uninstall-residue/*.json
+            artifacts/v7-productization/msi-uninstall-residue/*.log
             artifacts/v7-productization/exe-startup/**
             artifacts/v7-productization/custom-pipe-maintenance/**
             !artifacts/v7-productization/exe-startup/fresh-default/*/extension/**

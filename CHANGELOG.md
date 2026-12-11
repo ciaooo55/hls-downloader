@@ -11,6 +11,9 @@
 ### 变更 (Changed)
 - **用户协议与隐私政策**：删去 BT、magnet 和 P2P 相关条款（该功能已在 11.0.0 移除），协议版本更新为 `2026-12-11-cn-1`。升级后首次启动时，软件按协议第十二节把本机记录的协议版本更新为新版本，不弹出确认窗口。
 
+### 修复 (Fixed)
+- **卸载残留**：卸载后不再留下 `%LOCALAPPDATA%\HLSDownloader` 目录及其中的 `tray-close-hint.marker`、`window-geometry.properties`；升级时这两个窗口状态文件照常保留。
+
 ## [11.0.0] - 2026-12-10
 
 > 完整发布说明见 [docs/releases/v11.0.0.md](docs/releases/v11.0.0.md)。

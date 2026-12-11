@@ -121,6 +121,9 @@ try {
   $payload
   <DirectoryRef Id="INSTALLDIR"><Component Id="NativeInstallDirectory" Guid="{316F862E-04E5-4142-BB81-0650127923C0}" Win64="yes">
    <RegistryValue Root="HKCU" Key="Software\HLS Downloader\Native" Name="InstallDir" Type="string" Value="[INSTALLDIR]" KeyPath="yes" />
+   <RemoveFile Id="RemoveTrayCloseHint" Property="V7_UI_STATE_DIR" Name="tray-close-hint.marker" On="uninstall" />
+   <RemoveFile Id="RemoveWindowGeometry" Property="V7_UI_STATE_DIR" Name="window-geometry.properties" On="uninstall" />
+   <RemoveFolder Id="RemoveUiStateFolder" Property="V7_UI_STATE_DIR" On="uninstall" />
   </Component></DirectoryRef>
   <DirectoryRef Id="AppMenu"><Component Id="NativeShortcuts" Guid="{7574B620-2C3C-42D6-9A8A-30544961A98B}" Win64="yes">
    <Shortcut Id="StartMenuShortcut" Name="HLS Downloader" Target="[INSTALLDIR]HLSDownloader.exe" WorkingDirectory="INSTALLDIR" Icon="AppIcon" />
@@ -129,7 +132,9 @@ try {
   <Feature Id="ProductFeature" Title="HLS Downloader" Level="1">$references<ComponentRef Id="NativeInstallDirectory" /><ComponentRef Id="NativeShortcuts" /></Feature>
   <Binary Id="V7InstallerHelper" SourceFile="$(Escape-Xml $preflight)" />
   <CustomAction Id="V7StopRunningApplications" BinaryKey="V7InstallerHelper" ExeCommand="&quot;[V7_EXISTING_INSTALLDIR]\.&quot;" Return="check" />
-  <InstallExecuteSequence><RemoveExistingProducts After="InstallInitialize" /><Custom Action="V7StopRunningApplications" Before="InstallValidate">V7_EXISTING_INSTALLDIR AND (JP_UPGRADABLE_FOUND OR Installed) AND NOT UPGRADINGPRODUCTCODE</Custom></InstallExecuteSequence>
+  <!-- The Presenter keeps its window state in %LOCALAPPDATA%\HLSDownloader. Only a real uninstall removes it; the old product's removal during an upgrade leaves the property unset. -->
+  <CustomAction Id="V7SetUiStateDir" Property="V7_UI_STATE_DIR" Value="[LocalAppDataFolder]HLSDownloader\" />
+  <InstallExecuteSequence><RemoveExistingProducts After="InstallInitialize" /><Custom Action="V7SetUiStateDir" After="InstallValidate">REMOVE~="ALL" AND NOT UPGRADINGPRODUCTCODE</Custom><Custom Action="V7StopRunningApplications" Before="InstallValidate">V7_EXISTING_INSTALLDIR AND (JP_UPGRADABLE_FOUND OR Installed) AND NOT UPGRADINGPRODUCTCODE</Custom></InstallExecuteSequence>
   <UI><Error Id="1722">!(loc.HlsCustomActionFailure)</Error></UI>
   <UIRef Id="WixUI_InstallDir" /><Property Id="WIXUI_INSTALLDIR" Value="INSTALLDIR" /><WixVariable Id="WixUILicenseRtf" Value="$(Escape-Xml $licensePath)" />
  </Product>

@@ -392,6 +392,16 @@ if ($installerSource -notmatch 'Join-Path \$PSScriptRoot ''wixstdba\\HyperlinkTh
     $installerSource -notmatch '<CustomAction Id="V7StopRunningApplications"[^>]+Return="check"') {
     throw 'The EXE must embed the Chinese theme and the MSI must still stop on a failed preflight.'
 }
+foreach ($needle in @(
+    '<RemoveFile Id="RemoveTrayCloseHint" Property="V7_UI_STATE_DIR" Name="tray-close-hint.marker" On="uninstall" />',
+    '<RemoveFile Id="RemoveWindowGeometry" Property="V7_UI_STATE_DIR" Name="window-geometry.properties" On="uninstall" />',
+    '<RemoveFolder Id="RemoveUiStateFolder" Property="V7_UI_STATE_DIR" On="uninstall" />',
+    '<Custom Action="V7SetUiStateDir" After="InstallValidate">REMOVE~="ALL" AND NOT UPGRADINGPRODUCTCODE</Custom>'
+)) {
+    if (-not $installerSource.Contains($needle)) {
+        throw "The MSI must remove the Presenter window state on a real uninstall only: $needle"
+    }
+}
 [xml]$installerErrors = Get-Content -LiteralPath (Join-Path $repo 'scripts\build\InstallerErrors.zh-CN.wxl') -Raw -Encoding UTF8
 $msiError = $installerErrors.DocumentElement.SelectSingleNode("*[local-name()='String' and @Id='HlsCustomActionFailure']")
 if ($installerSource -notmatch '<Error Id="1722">!\(loc\.HlsCustomActionFailure\)</Error>' -or
