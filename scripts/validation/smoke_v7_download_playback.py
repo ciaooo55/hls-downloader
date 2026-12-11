@@ -240,7 +240,7 @@ def run(args):
                 assert created, value
                 return created
 
-            setting({'legal_terms_accepted': True, 'legal_terms_version': '2026-08-06-cn-1',
+            setting({'legal_terms_accepted': True, 'legal_terms_version': '2026-12-11-cn-1',
                      'download_complete_popup_enabled': False, 'download_progress_window_enabled': False,
                      'av_scan_enabled': False, 'auto_retry_failed_max': 0})
             measure('core_idle')

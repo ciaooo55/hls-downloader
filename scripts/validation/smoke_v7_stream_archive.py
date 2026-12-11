@@ -91,7 +91,7 @@ def run(args):
                     r = send(ipc, {'type': 'command', 'request_id': 2, 'command': value})
                     assert r.get('type') != 'error', r
                     return r
-                send(ipc, {'type': 'store_settings', 'request_id': 1, 'values': {'legal_terms_accepted': True, 'legal_terms_version': '2026-08-06-cn-1', 'download_complete_popup_enabled': False, 'download_progress_window_enabled': False, 'av_scan_enabled': False}})
+                send(ipc, {'type': 'store_settings', 'request_id': 1, 'values': {'legal_terms_accepted': True, 'legal_terms_version': '2026-12-11-cn-1', 'download_complete_popup_enabled': False, 'download_progress_window_enabled': False, 'av_scan_enabled': False}})
                 def create(route, filename, **extras):
                     r = command({'kind': 'create_task', 'spec': {'url': f'http://127.0.0.1:{server.server_port}{route}?id={uuid.uuid4().hex}', 'filename': filename, 'resource_kind': 'file', 'concurrency': 1, 'allow_duplicate': True, 'proxy': 'hls-downloader://direct-proxy', **extras}})
                     return next(e['event']['snapshot']['task_id'] for e in r['events'] if e['event']['kind'] == 'task_created')

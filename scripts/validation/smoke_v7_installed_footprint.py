@@ -366,7 +366,7 @@ def run(args):
             assert Path(settings['download_dir']) == expected, settings['download_dir']
             record('default download directory matches Windows Known Folder', str(expected))
             send(ipc, {'type': 'store_settings', 'request_id': 2, 'values': {
-                'legal_terms_accepted': True, 'legal_terms_version': '2026-08-06-cn-1',
+                'legal_terms_accepted': True, 'legal_terms_version': '2026-12-11-cn-1',
                 'av_scan_enabled': False, 'download_progress_window_enabled': False,
                 'download_complete_popup_enabled': False}})
             url = 'https://interactive-examples.mdn.mozilla.net/media/cc0-videos/flower.webm'

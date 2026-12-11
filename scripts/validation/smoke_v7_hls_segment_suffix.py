@@ -104,7 +104,7 @@ def run(args):
                                        creationflags=subprocess.CREATE_NO_WINDOW)
         with connect(port) as ipc:
             send(ipc, {'type': 'store_settings', 'request_id': 1, 'values': {
-                'legal_terms_accepted': True, 'legal_terms_version': '2026-08-06-cn-1',
+                'legal_terms_accepted': True, 'legal_terms_version': '2026-12-11-cn-1',
                 'download_complete_popup_enabled': False, 'download_progress_window_enabled': False,
                 'av_scan_enabled': False, 'auto_retry_failed_max': 0}})
             work_root = root / 'downloads'
