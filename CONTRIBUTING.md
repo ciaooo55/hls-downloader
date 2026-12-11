@@ -153,4 +153,5 @@ python.exe -m unittest discover -s scripts/validation -p test_native_workbench_u
 3. **补充测试与验证**：
    - 修复 Bug 或调整协议/状态机时，请在对应模块补充可离线复现的单元测试或回归测试。
    - 如修改了 `config/release/feature-parity.json` 引用的测试函数名，请同步更新并运行 `verify-v7-feature-parity.ps1` 确保测试证据引用全部可解析。
+   - **界面或按钮文案改动必须在合入前跑候选验收**。原生界面验收（`verify-v7-native-candidate.yml`）和浏览器接管回归（`verify-v7-candidate-browsers.yml`）按控件名称和按钮文案操作真实界面，只能手动触发，不在 PR 检查里；`v7 CI` 只检查这些脚本的语法和单元测试。改动 `native_ui/ui/`、扩展弹窗或其中的可见文案后，请在 PR 分支上依次手动运行 `v7 Candidate Package`、`v7 Native Candidate Acceptance`（改了扩展界面时再加 `v7 Candidate Browser Regression`），把后两者的 `candidate_run_id` 填为分支候选包的运行编号，并在 PR 描述里附上运行链接。验收脚本因界面变化而失败时，在同一个 PR 里更新脚本，不要留到发布前。
 4. **提交 PR**：按 [Pull Request 模板](.github/pull_request_template.md) 完整填写变更摘要、影响模块、本地验证记录与安全自检清单，确保所有 GitHub Actions CI 检查绿灯通过。
