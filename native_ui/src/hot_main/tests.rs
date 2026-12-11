@@ -2643,3 +2643,49 @@ fn failed_task_hud_retains_reason_handles_early_failure_and_dismisses_cleanly() 
     assert_eq!(remaining.task_id, "active-dl");
     assert_eq!(remaining.status, "downloading");
 }
+
+#[test]
+fn failed_task_without_filename_shows_title_in_progress_hud() {
+    use super::{render_progress_hud, task_display_name, PresenterRuntimeSettings, ProgressWindow};
+    use slint::ComponentHandle;
+
+    crate::offscreen::OffscreenPlatform::init_test();
+
+    let failed = TaskSnapshot {
+        task_id: "task-1".into(),
+        title: "retry-test.bin".into(),
+        status: "failed".into(),
+        ..Default::default()
+    };
+    assert_eq!(task_display_name(&failed), "retry-test.bin");
+    assert_eq!(
+        task_display_name(&TaskSnapshot {
+            filename: "saved.bin".into(),
+            ..failed.clone()
+        }),
+        "saved.bin"
+    );
+    assert_eq!(
+        task_display_name(&TaskSnapshot {
+            title: String::new(),
+            ..failed.clone()
+        }),
+        "task-1"
+    );
+
+    let progress = ProgressWindow::new().unwrap();
+    render_progress_hud(
+        &progress.as_weak(),
+        PresenterRuntimeSettings {
+            show_progress: true,
+            ..Default::default()
+        },
+        &failed,
+        (1, 1),
+        "",
+        None,
+        None,
+    );
+    assert!(progress.get_failed());
+    assert_eq!(progress.get_filename().as_str(), "retry-test.bin");
+}
