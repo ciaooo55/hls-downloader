@@ -2277,7 +2277,7 @@ dependencies = [
 
 [[package]]
 name = "hls-client"
-version = "11.0.0"
+version = "11.0.1"
 dependencies = [
  "hls-protocol",
  "serde",
@@ -2287,7 +2287,7 @@ dependencies = [
 
 [[package]]
 name = "hls-native-clients"
-version = "11.0.0"
+version = "11.0.1"
 dependencies = [
  "hls-client",
  "serde",
@@ -2298,7 +2298,7 @@ dependencies = [
 
 [[package]]
 name = "hls-native-shell"
-version = "11.0.0"
+version = "11.0.1"
 dependencies = [
  "aes",
  "base64 0.23.1",
@@ -2327,7 +2327,7 @@ dependencies = [
 
 [[package]]
 name = "hls-native-ui"
-version = "11.0.0"
+version = "11.0.1"
 dependencies = [
  "base64 0.23.1",
  "hls-client",
@@ -2344,7 +2344,7 @@ dependencies = [
 
 [[package]]
 name = "hls-protocol"
-version = "11.0.0"
+version = "11.0.1"
 dependencies = [
  "serde",
  "serde_json",
