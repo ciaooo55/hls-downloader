@@ -162,7 +162,7 @@ impl Workbench {
         } else {
             0
         };
-        window.set_filename(task.filename.clone().into());
+        window.set_filename(crate::task_display_name(task).into());
         window.set_can_open_folder(task_action_allowed(task, "open_folder"));
         window.set_status(crate::task_status_label(&task.status).into());
         window.set_transfer(crate::format_transfer(task, active_speed).into());
