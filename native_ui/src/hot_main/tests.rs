@@ -1199,6 +1199,67 @@ fn progress_window_fixture_populates_compact_and_expanded_offscreen() {
 }
 
 #[test]
+fn duplicate_detection_ignores_shared_placeholder_url_of_browser_local_files() {
+    use super::DuplicateMatchKind;
+    use std::collections::HashMap;
+
+    let placeholder = "data:application/octet-stream,";
+    let imported = TaskSnapshot {
+        task_id: "task-local-1".into(),
+        url: placeholder.into(),
+        source_page_url: "http://127.0.0.1:18765/page".into(),
+        download_dir: r"C:\Users\Admin\Downloads".into(),
+        filename: "normal-link (2).bin".into(),
+        output_path: r"C:\Users\Admin\Downloads\normal-link (2).bin".into(),
+        resource_kind: ResourceKind::File,
+        status: "completed".into(),
+        ..Default::default()
+    };
+    let local_offer = |filename: &str| ResourceOffer {
+        url: placeholder.into(),
+        local_source_path: Some(format!(r"C:\Users\Admin\Downloads\{filename}")),
+        source_page_url: "http://127.0.0.1:18765/page".into(),
+        filename: filename.into(),
+        resource_kind: ResourceKind::File,
+        ..Default::default()
+    };
+    let tasks = std::slice::from_ref(&imported);
+    let dir = r"C:\Users\Admin\Downloads";
+
+    // 另一个文件：占位地址相同，但不是重复任务。
+    assert!(find_duplicate_match(
+        tasks,
+        &HashMap::new(),
+        &local_offer("post-download.bin"),
+        dir,
+        "post-download.bin",
+    )
+    .is_none());
+
+    // 目标路径真的撞上已有任务时仍然提示。
+    let found = find_duplicate_match(
+        tasks,
+        &HashMap::new(),
+        &local_offer("normal-link (2).bin"),
+        dir,
+        "normal-link (2).bin",
+    )
+    .expect("same page and filename must still be reported");
+    assert_eq!(found.task.task_id, "task-local-1");
+
+    // 没有本地源文件的普通交接仍按地址判重。
+    let remote = ResourceOffer {
+        url: placeholder.into(),
+        filename: "other.bin".into(),
+        resource_kind: ResourceKind::File,
+        ..Default::default()
+    };
+    let found = find_duplicate_match(tasks, &HashMap::new(), &remote, dir, "other.bin")
+        .expect("offers without a local source keep URL matching");
+    assert_eq!(found.kind, DuplicateMatchKind::SameUrl);
+}
+
+#[test]
 fn duplicate_detection_catches_rotating_github_release_urls_and_target_path_matches() {
     use super::{format_duplicate_notice, url_without_signing_params, DuplicateMatchKind};
     use std::collections::HashMap;
