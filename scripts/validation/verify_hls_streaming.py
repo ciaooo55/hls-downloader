@@ -151,7 +151,7 @@ def run(args):
                   'HLS_V7_CURL_IMPERSONATE': str(args.curl) if args.curl else '',
                   'TEMP': str(root), 'TMP': str(root)}) as core:
             core.call({'type': 'store_settings', 'request_id': 4, 'values': {
-                'legal_terms_accepted': True, 'legal_terms_version': '2026-08-06-cn-1', 'keep_temp_files': True}})
+                'legal_terms_accepted': True, 'legal_terms_version': '2026-12-11-cn-1', 'keep_temp_files': True}})
             for kind in kinds:
                 created = core.command({'kind': 'create_task', 'spec': {
                     'url': f'http://127.0.0.1:{server.server_port}/{kind}/index.m3u8?{signature}',

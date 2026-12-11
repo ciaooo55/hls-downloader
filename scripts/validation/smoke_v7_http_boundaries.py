@@ -73,7 +73,7 @@ def run(args):
             with (args.report.with_suffix('.core.log')).open('wb') as log:
                 process=subprocess.Popen([str(args.engine.resolve())],env=env,stdout=log,stderr=log,creationflags=subprocess.CREATE_NO_WINDOW)
             with connect(port) as ipc:
-                r=send(ipc,{'type':'store_settings','request_id':1,'values':{'legal_terms_accepted':True,'legal_terms_version':'2026-08-06-cn-1','download_complete_popup_enabled':False,'download_progress_window_enabled':False,'av_scan_enabled':False}})
+                r=send(ipc,{'type':'store_settings','request_id':1,'values':{'legal_terms_accepted':True,'legal_terms_version':'2026-12-11-cn-1','download_complete_popup_enabled':False,'download_progress_window_enabled':False,'av_scan_enabled':False}})
                 assert r['type']!='error',r
                 def download(route,filename='fixture.mp4',**extras):
                     spec={'url':f'http://127.0.0.1:{server.server_port}{route}','resource_kind':'file','filename':filename,'allow_duplicate':True,'concurrency':1,**extras}

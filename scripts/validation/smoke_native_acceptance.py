@@ -166,7 +166,7 @@ def main():
     try:
         with Core(engine, root) as core:
             core.call({'type': 'store_settings', 'request_id': 11, 'values': {
-                'legal_terms_accepted': True, 'legal_terms_version': '2026-08-06-cn-1'}})
+                'legal_terms_accepted': True, 'legal_terms_version': '2026-12-11-cn-1'}})
             env = {**os.environ, 'HLS_V7_DATA_DIR': str(root/'data'),
                    'HLS_V7_DOWNLOAD_DIR': str(root/'downloads'), 'HLS_V7_CORE_TCP': '1',
                    'HLS_V7_CORE_BIND': f'127.0.0.1:{core.port}',
