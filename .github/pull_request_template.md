@@ -21,6 +21,7 @@
 - [ ] `cargo test`（`native_shell`、`hls-protocol`、`hls-client`、`hls-native-clients`、`native_ui`）
 - [ ] `pnpm --dir extension test` 与 `pnpm --dir extension run build`（如涉及 `extension/`）
 - [ ] 仓库契约门禁（`validate-powershell.ps1`、`verify-native-boundaries.ps1`、`verify-v7-feature-parity.ps1`、`verify-v7-version-contract.ps1`）
+- [ ] 界面或按钮文案改动：已在本分支手动运行 `v7 Candidate Package` 与 `v7 Native Candidate Acceptance`（改了扩展界面时加 `v7 Candidate Browser Regression`）并附运行链接；不涉及界面可不勾选
 
 ## 安全与边界自检
 
