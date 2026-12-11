@@ -396,7 +396,7 @@ foreach ($needle in @(
     '<RemoveFile Id="RemoveTrayCloseHint" Property="V7_UI_STATE_DIR" Name="tray-close-hint.marker" On="uninstall" />',
     '<RemoveFile Id="RemoveWindowGeometry" Property="V7_UI_STATE_DIR" Name="window-geometry.properties" On="uninstall" />',
     '<RemoveFolder Id="RemoveUiStateFolder" Property="V7_UI_STATE_DIR" On="uninstall" />',
-    '<Custom Action="V7SetUiStateDir" Before="CostInitialize">REMOVE~="ALL" AND NOT UPGRADINGPRODUCTCODE</Custom>'
+    '<Custom Action="V7SetUiStateDir" After="InstallValidate">REMOVE~="ALL" AND NOT UPGRADINGPRODUCTCODE</Custom>'
 )) {
     if (-not $installerSource.Contains($needle)) {
         throw "The MSI must remove the Presenter window state on a real uninstall only: $needle"

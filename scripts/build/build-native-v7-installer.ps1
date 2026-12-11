@@ -134,7 +134,7 @@ try {
   <CustomAction Id="V7StopRunningApplications" BinaryKey="V7InstallerHelper" ExeCommand="&quot;[V7_EXISTING_INSTALLDIR]\.&quot;" Return="check" />
   <!-- The Presenter keeps its window state in %LOCALAPPDATA%\HLSDownloader. Only a real uninstall removes it; the old product's removal during an upgrade leaves the property unset. -->
   <CustomAction Id="V7SetUiStateDir" Property="V7_UI_STATE_DIR" Value="[LocalAppDataFolder]HLSDownloader\" />
-  <InstallExecuteSequence><RemoveExistingProducts After="InstallInitialize" /><Custom Action="V7SetUiStateDir" Before="CostInitialize">REMOVE~="ALL" AND NOT UPGRADINGPRODUCTCODE</Custom><Custom Action="V7StopRunningApplications" Before="InstallValidate">V7_EXISTING_INSTALLDIR AND (JP_UPGRADABLE_FOUND OR Installed) AND NOT UPGRADINGPRODUCTCODE</Custom></InstallExecuteSequence>
+  <InstallExecuteSequence><RemoveExistingProducts After="InstallInitialize" /><Custom Action="V7SetUiStateDir" After="InstallValidate">REMOVE~="ALL" AND NOT UPGRADINGPRODUCTCODE</Custom><Custom Action="V7StopRunningApplications" Before="InstallValidate">V7_EXISTING_INSTALLDIR AND (JP_UPGRADABLE_FOUND OR Installed) AND NOT UPGRADINGPRODUCTCODE</Custom></InstallExecuteSequence>
   <UI><Error Id="1722">!(loc.HlsCustomActionFailure)</Error></UI>
   <UIRef Id="WixUI_InstallDir" /><Property Id="WIXUI_INSTALLDIR" Value="INSTALLDIR" /><WixVariable Id="WixUILicenseRtf" Value="$(Escape-Xml $licensePath)" />
  </Product>
