@@ -38,6 +38,7 @@
 | --- | --- |
 | [验证状态说明](validation/v7-verification.md) | 当前已发布版本与开发分支验证状态概览 |
 | [当前验证索引](validation/current-evidence.json) | 最新已发布正式版的源码提交与自动化检查记录 |
+| [11.0.0 正式 MSI 冒烟验收](validation/v11.0.0-msi-smoke.md) | 发布后用正式 MSI 在 Windows 上做的冒烟验收结果、残留与未覆盖范围 |
 | [原生功能映射](validation/native-feature-mapping.md) | 规范功能契约与传输特性的模块映射记录 |
 | [正式发布流水线](releases/v7-release-runner.md)、[发布操作顺序](releases/v7-release-runbook-local.md) | Hosted Windows 候选构建、门禁验收与正式发布流程 |
 | [发布就绪边界](architecture/formal-release-readiness.md) | 功能契约、构建快照与正式发布门禁的职责划分 |

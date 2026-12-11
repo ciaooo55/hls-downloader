@@ -221,7 +221,7 @@ def run(args):
             for _ in range(3): invoke('list')
             assert len(owned_cores()) == 1
             response = ipc({'type':'store_settings', 'request_id':1, 'values':{
-                'legal_terms_accepted':True, 'legal_terms_version':'2026-08-06-cn-1',
+                'legal_terms_accepted':True, 'legal_terms_version':'2026-12-11-cn-1',
                 'download_dir':str(args.work/'downloads'), 'temp_dir':str(args.work/'tmp'),
                 'download_progress_window_enabled':False, 'download_complete_popup_enabled':False,
                 'default_concurrency':2, 'queue_max_active':2}})

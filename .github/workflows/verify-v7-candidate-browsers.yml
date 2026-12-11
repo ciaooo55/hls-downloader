@@ -140,7 +140,7 @@ jobs:
                   time.sleep(.25)
           else:
               raise RuntimeError('Installed desktop did not start its Core')
-          r = p.request({'type':'store_settings', 'request_id':1, 'values':{'legal_terms_accepted':True, 'legal_terms_version':'2026-08-06-cn-1', 'download_progress_window_enabled':False, 'download_complete_popup_enabled':False}})
+          r = p.request({'type':'store_settings', 'request_id':1, 'values':{'legal_terms_accepted':True, 'legal_terms_version':'2026-12-11-cn-1', 'download_progress_window_enabled':False, 'download_complete_popup_enabled':False}})
           p.close()
           assert r['type'] == 'settings', r
           '@ | python -

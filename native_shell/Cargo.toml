@@ -1,6 +1,6 @@
 [package]
 name = "hls-native-shell"
-version = "11.0.0"
+version = "11.0.1"
 edition = "2021"
 description = "HLS Downloader 10.1.0 Rust Core, download engines, IPC, and Native Messaging"
 publish = false

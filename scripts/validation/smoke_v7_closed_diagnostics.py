@@ -57,7 +57,7 @@ def run(args):
                 report['snapshot_response_type'] = response['type']
                 assert response['type'] == 'snapshot', response
                 response = send(ipc, {'type':'store_settings','request_id':4,'values':{
-                    'legal_terms_accepted':True,'legal_terms_version':'2026-08-06-cn-1',
+                    'legal_terms_accepted':True,'legal_terms_version':'2026-12-11-cn-1',
                     'download_complete_popup_enabled':False,'download_progress_window_enabled':False,
                     'av_scan_enabled':False}})
                 assert response.get('type') != 'error', response

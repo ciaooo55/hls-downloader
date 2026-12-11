@@ -10,7 +10,7 @@ use serde_json::Value;
 /// Active v7 product contract.
 pub const V7_PROTOCOL_NAME: &str = "hls-downloader-v7-core";
 pub const V7_PROTOCOL_VERSION: u32 = 1;
-pub const LEGAL_TERMS_VERSION: &str = "2026-08-06-cn-1";
+pub const LEGAL_TERMS_VERSION: &str = "2026-12-11-cn-1";
 pub const DEFAULT_QUEUE_ID: &str = "default";
 
 /// Sequenced event shared by the resident Core and IPC-only clients.

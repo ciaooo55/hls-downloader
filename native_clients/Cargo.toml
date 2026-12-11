@@ -1,6 +1,6 @@
 [package]
 name = "hls-native-clients"
-version = "11.0.0"
+version = "11.0.1"
 edition = "2021"
 publish = false
 
