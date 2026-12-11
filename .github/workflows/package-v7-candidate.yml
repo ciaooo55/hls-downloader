@@ -177,6 +177,16 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw "MSI lifecycle failed: $scenario" }
           }
 
+      - name: Verify MSI uninstall leaves no install directory
+        id: msi_uninstall_residue
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          foreach ($scenario in @('Fresh', 'Upgrade', 'UpgradeRemoval')) {
+            & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File .\scripts\validation\verify-v7-msi-uninstall-residue.ps1 -Scenario $scenario -CandidateManifestPath artifacts\v7-productization\candidate\ARTIFACT-MANIFEST.json
+            if ($LASTEXITCODE -ne 0) { throw "MSI uninstall residue check failed: $scenario" }
+          }
+
       - name: Upload MSI lifecycle evidence
         if: always() && steps.msi_lifecycle.outcome != 'skipped'
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
@@ -186,6 +196,8 @@ jobs:
             artifacts/v7-productization/msi-lifecycle/*.json
             artifacts/v7-productization/msi-lifecycle/*.log
             artifacts/v7-productization/msi-lifecycle/*-checkpoint/*.json
+            artifacts/v7-productization/msi-uninstall-residue/*.json
+            artifacts/v7-productization/msi-uninstall-residue/*.log
           if-no-files-found: error
           retention-days: 14
 

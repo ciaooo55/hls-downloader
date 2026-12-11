@@ -18,6 +18,8 @@
 
 使用 Windows 正常卸载流程移除产品。卸载程序与删除下载成品是不同操作；不应清空“下载”文件夹、共享浏览器配置、工具链缓存或浏览器注册表父键。清理 Native Messaging 时只处理确属本产品且已失效的叶子登记。
 
+卸载会一并删除界面写在 `%LOCALAPPDATA%\HLSDownloader` 里的窗口状态（`tray-close-hint.marker`、`window-geometry.properties`）和该目录本身；升级不删除它们。用户数据目录 `%LOCALAPPDATA%\HLS Downloader\v7` 在卸载后保留。
+
 ## 构建与验收
 
 候选构建用于收集证据；正式构建另有 canonical completeness、readiness、同提交证据和干净工作树门禁，见 [发布 runner](../releases/v7-release-runner.md)。构建成功不能替代安装验收。

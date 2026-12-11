@@ -6,6 +6,13 @@
 
 ---
 
+## [未发布]
+
+### 修复 (Fixed)
+- **卸载残留**：卸载后不再留下 `%LOCALAPPDATA%\HLSDownloader` 目录及其中的 `tray-close-hint.marker`、`window-geometry.properties`；升级时这两个窗口状态文件照常保留。
+
+---
+
 ## [11.0.0] - 2026-12-10
 
 > 完整发布说明见 [docs/releases/v11.0.0.md](docs/releases/v11.0.0.md)。
