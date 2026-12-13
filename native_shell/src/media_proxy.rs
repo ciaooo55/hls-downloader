@@ -78,7 +78,7 @@ fn is_always_forbidden_media_ip(ip: std::net::IpAddr) -> bool {
     }
 }
 
-pub(crate) fn is_loopback_media_host(host: &str) -> bool {
+fn is_loopback_media_host(host: &str) -> bool {
     let trimmed = host.trim_end_matches('.').trim_matches(['[', ']']);
     if let Ok(ip) = trimmed.parse::<std::net::IpAddr>() {
         return match ip {
