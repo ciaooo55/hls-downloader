@@ -2,7 +2,7 @@
 
 use super::*;
 
-impl NativeHostSession {
+impl<B: HostBackend> NativeHostSession<B> {
     pub(super) fn offer(
         &mut self,
         message: &Value,
@@ -35,10 +35,10 @@ impl NativeHostSession {
                     json!({"ok": true, "handoff": public_handoff(&existing, task.as_ref())}),
                 );
             }
-        } else if matches!(&self.core, HostCore::Remote(_)) {
+        } else {
             // Confirm the Core pipe is still live before admitting or launching UI,
             // so a stale session after tray Shutdown cannot spawn an orphan UI.
-            self.core.handle(CoreCommand::Ping)?;
+            self.core.confirm_live()?;
         }
 
         let owned_credential_ref = self.persist_browser_context(payload)?;
@@ -324,18 +324,5 @@ impl NativeHostSession {
                 .unwrap_or(false),
         })?;
         self.handoff_status(&json!({"handoff_id": id}))
-    }
-
-    #[cfg(test)]
-    pub(super) fn persist_handoff(&mut self, handoff: &Handoff) -> Result<(), String> {
-        let encoded = serde_json::to_string(handoff)
-            .map_err(|error| format!("encode v6 handoff {}: {error}", handoff.id))?;
-        self.core.save_handoff(
-            &handoff.id,
-            &encoded,
-            &handoff.status,
-            handoff.task_id.as_deref(),
-            handoff.created_at_ms,
-        )
     }
 }

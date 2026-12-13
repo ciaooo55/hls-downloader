@@ -2,7 +2,7 @@
 
 use super::*;
 
-impl NativeHostSession {
+impl<B: HostBackend> NativeHostSession<B> {
     pub(super) fn media_push(&mut self, message: &Value) -> Result<Value, String> {
         let kind = match message.get("kind").and_then(Value::as_str) {
             Some(kind @ ("tvbox" | "cast")) => kind,
@@ -68,8 +68,8 @@ impl NativeHostSession {
                     "location": existing.location,
                 }));
             }
-        } else if matches!(&self.core, HostCore::Remote(_)) {
-            self.core.handle(CoreCommand::Ping).map_err(|error| {
+        } else {
+            self.core.confirm_live().map_err(|error| {
                 if is_pipe_transport_error(&error) {
                     format!("precommit:{error}")
                 } else {
@@ -188,13 +188,6 @@ impl NativeHostSession {
         if self.media_push_ui_request_id.as_deref() == Some(request_id) {
             return;
         }
-        #[cfg(test)]
-        let result = if let Some(opener) = self.workbench_opener.as_mut() {
-            opener()
-        } else {
-            self.core.open_workbench()
-        };
-        #[cfg(not(test))]
         let result = self.core.open_workbench();
         match result {
             Ok(()) => {
