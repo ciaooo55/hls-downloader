@@ -668,31 +668,29 @@ impl CoreCoordinator {
         };
         let output_missing = spec
             .and_then(|spec| TaskPaths::for_task(&task_id, &spec).ok())
-            .map(|paths| !resolved_snapshot_output(task.as_ref(), &paths).exists())
+            .map(|paths| !resolved_snapshot_output(task.as_ref(), &paths).is_file())
             .unwrap_or(true);
         let action = crate::duplicate::suggest_duplicate_action(status, output_missing);
-        match action {
+        let (action, message) = match action {
             "resume" | "retry" | "start" if !start_paused => {
                 let events = self.dispatch_inner(CoreCommand::TaskAction {
                     task_id: task_id.clone(),
                     action: action.into(),
                 })?;
                 self.start_next_queued(false)?;
-                Ok(events)
+                return Ok(events);
             }
-            "resume" | "retry" | "start" => self.lock()?.emit(CoreEvent::DuplicateOffered {
-                task_id,
-                action: "none".into(),
-                output_missing,
-                message: format!("已有相同链接任务（{status} / 已按暂停模式保留）"),
-            }),
-            other => self.lock()?.emit(CoreEvent::DuplicateOffered {
-                task_id,
-                action: other.into(),
-                output_missing,
-                message: format!("已有相同链接任务（{status} / {other}）"),
-            }),
-        }
+            "open" => ("open", "该文件已下载，可在任务列表中打开"),
+            "focus" => ("focus", "该链接已有任务正在进行，可在任务列表中查看进度"),
+            "resume" | "retry" | "start" => ("none", "已有相同链接的任务，已保留原状态"),
+            _ => ("none", "任务列表中已有相同链接"),
+        };
+        self.lock()?.emit(CoreEvent::DuplicateOffered {
+            task_id,
+            action: action.into(),
+            output_missing,
+            message: message.into(),
+        })
     }
 }
 

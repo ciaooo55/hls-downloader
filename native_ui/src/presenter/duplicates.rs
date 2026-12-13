@@ -95,7 +95,13 @@ pub(crate) fn find_duplicate_match_with_remux<'a>(
     let want_url = canonical_url(&offer.url);
     let offer_variant = VariantSelection::from_offer(offer);
     let is_adaptive = is_adaptive_kind(offer.resource_kind);
-    if !want_url.is_empty() {
+    // 浏览器已完成的本地文件（POST、带 Cookie 的 GET 等）共用同一个占位地址，
+    // 地址相同不代表是同一个文件；这类交接只按来源页面和目标路径判重。
+    let url_identifies_resource = offer
+        .local_source_path
+        .as_deref()
+        .is_none_or(|path| path.trim().is_empty());
+    if url_identifies_resource && !want_url.is_empty() {
         if let Some(task) = tasks.iter().find(|task| {
             if task.resource_kind != offer.resource_kind || canonical_url(&task.url) != want_url {
                 return false;
@@ -130,7 +136,7 @@ pub(crate) fn find_duplicate_match_with_remux<'a>(
 
     // 4. Same URL after stripping rotating presigned CDN query params + same filename.
     let offer_stripped_url = url_without_signing_params(&offer.url);
-    if !offer_stripped_url.is_empty() && !offer_name_lower.is_empty() {
+    if url_identifies_resource && !offer_stripped_url.is_empty() && !offer_name_lower.is_empty() {
         if let Some(task) = tasks.iter().filter(same_kind).find(|task| {
             task.filename.trim().to_lowercase() == offer_name_lower
                 && url_without_signing_params(&task.url) == offer_stripped_url

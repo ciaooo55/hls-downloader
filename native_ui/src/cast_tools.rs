@@ -730,10 +730,17 @@ impl CastTools {
                         st.session_url.clear();
                     }
                     st.active = *active;
+                    if !st.active && st.notice_tone == "success" {
+                        st.notice.clear();
+                    }
                     if !title.is_empty() {
                         st.session_label = format!("{title} · {device}");
                     }
-                    st.session_status = status.clone();
+                    st.session_status = if !st.active && status == "STOPPED" {
+                        "投屏已停止".into()
+                    } else {
+                        status.clone()
+                    };
                     if !media_url.is_empty() || !active {
                         st.session_url = media_url.clone();
                     }
@@ -888,8 +895,13 @@ impl CastTools {
                 self.update_state(|st| {
                     st.busy = false;
                     st.page = "session".into();
-                    st.notice_tone = "success".into();
-                    st.notice = "已提交到接收端".into();
+                    // A newer stop event can arrive before the connect reply.
+                    if st.active {
+                        st.notice_tone = "success".into();
+                        st.notice = "已提交到接收端".into();
+                    } else if st.notice_tone == "info" {
+                        st.notice.clear();
+                    }
                 });
                 if !device.is_empty() {
                     self.command(
@@ -1013,6 +1025,57 @@ fn clock(seconds: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stop_clears_cast_success_even_with_a_late_connect_reply() {
+        crate::offscreen::OffscreenPlatform::init_test();
+        let (tx, _rx) = mpsc::sync_channel(8);
+        let cast =
+            CastTools::with_sender(WorkbenchWindow::new().unwrap(), tx, Rc::new(|| 1), false)
+                .unwrap();
+        let session = |sequence, active: bool| EventEnvelope {
+            sequence,
+            event: CoreEvent::CastSession {
+                active,
+                session_generation: 1,
+                status: if active { "正在投屏" } else { "STOPPED" }.into(),
+                title: String::new(),
+                device: String::new(),
+                task_id: String::new(),
+                media_url: String::new(),
+                device_kind: String::new(),
+                supported_actions: Vec::new(),
+                playing: active,
+                paused: false,
+                position_seconds: 0,
+                duration_seconds: 0,
+                position_available: false,
+            },
+        };
+        let connect_reply = |request_id| {
+            cast.pending.borrow_mut().insert(
+                request_id,
+                Pending::Connect {
+                    push: String::new(),
+                    device: String::new(),
+                },
+            );
+            cast.response(&CorePipeResponse::Events {
+                request_id,
+                events: vec![session(1, true)],
+            });
+        };
+        connect_reply(1);
+        assert!(!cast.state.borrow().notice.is_empty());
+        cast.event(&session(2, false));
+        assert!(cast.state.borrow().notice.is_empty());
+        connect_reply(2);
+        assert!(!cast.state.borrow().active);
+        assert!(cast.state.borrow().notice.is_empty());
+        cast.set_notice("error", "连接中断");
+        cast.event(&session(3, false));
+        assert_eq!(cast.state.borrow().notice, "连接中断");
+    }
 
     #[test]
     fn cast_window_is_lazy_and_show_during_discover_updates_mode_and_task() {

@@ -30,7 +30,23 @@ pub(crate) fn run_visual_fixture(kind: &str, dark: bool) -> Result<(), Box<dyn s
             write_ready_marker();
             slint::run_event_loop_until_quit()?;
         }
-        "settings" | "settings-appearance" => {
+        "browser-install" => {
+            let window = SystemWindow::new()?;
+            crate::native_window::apply_dialog_theme(&window, dark);
+            window.global::<Tokens>().set_reduce_motion(true);
+            window.set_browser_status("浏览器扩展未连接".into());
+            let details = crate::system_tools::format_chromium_onboarding_details(
+                r"D:\Applications\HLS Downloader\extensions\chromium\unpacked\hls-downloader-browser-integration-11.0.1",
+                true,
+                true,
+                None,
+            );
+            window.set_content(details.into());
+            window.show()?;
+            write_ready_marker();
+            slint::run_event_loop_until_quit()?;
+        }
+        "settings" | "settings-appearance" | "settings-long-path" => {
             let window = SettingsWindow::new()?;
             crate::native_window::apply_dialog_theme(&window, dark);
             window.global::<Tokens>().set_reduce_motion(true);
@@ -80,7 +96,11 @@ pub(crate) fn run_visual_fixture(kind: &str, dark: bool) -> Result<(), Box<dyn s
                     SettingField {
                         key: "download_dir".into(),
                         label: "默认保存位置".into(),
-                        value: r"D:\下载".into(),
+                        value: if kind == "settings-long-path" {
+                            r"D:\课程资料\2026\视频素材与课件\下载归档\Media-Downloads-December\已完成"
+                        } else {
+                            r"D:\下载"
+                        }.into(),
                         kind: "directory".into(),
                         section: "保存位置".into(),
                         ..Default::default()
@@ -146,37 +166,96 @@ pub(crate) fn run_visual_fixture(kind: &str, dark: bool) -> Result<(), Box<dyn s
             write_ready_marker();
             slint::run_event_loop_until_quit()?;
         }
-        "workbench" => {
-            let tasks = (0..1000)
-                .map(|index| TaskSnapshot {
-                    task_id: format!("fixture-{index:04}"),
-                    filename: if index < 2 {
-                        format!("旅行纪录片 · 山间的早晨 · 中文字幕 {index:04}.mp4")
-                    } else {
-                        format!("示例视频 {index:04}.mp4")
-                    },
-                    status: if index % 3 == 0 {
-                        "completed"
-                    } else {
-                        "downloading"
-                    }
-                    .into(),
-                    queue_index: index,
-                    downloaded_bytes: if index % 3 == 0 {
-                        128 * 1024 * 1024
-                    } else {
-                        32 * 1024 * 1024
-                    },
-                    total_bytes: Some(128 * 1024 * 1024),
-                    speed_bytes_per_sec: if index % 3 == 0 { 0 } else { 1024 * 1024 },
-                    available_actions: if index % 3 == 0 {
-                        vec!["open".into(), "open_folder".into(), "delete".into()]
-                    } else {
-                        vec!["pause".into(), "cancel".into()]
-                    },
-                    ..Default::default()
-                })
-                .collect();
+        "editor" | "editor-batch" => {
+            let window = TaskEditorWindow::new()?;
+            crate::native_window::apply_dialog_theme(&window, dark);
+            window.global::<Tokens>().set_reduce_motion(true);
+            window.set_download_dir(r"D:\Downloads\课程资料".into());
+            if kind == "editor-batch" {
+                window.set_mode("batch".into());
+                window.set_url("https://media.example.test/lesson-01.mp4\nhttps://media.example.test/lesson-02.mp4".into());
+                window.set_batch_preview("共 2 个地址".into());
+                window.set_batch_preview_active(true);
+            }
+            window.show()?;
+            write_ready_marker();
+            slint::run_event_loop_until_quit()?;
+        }
+        "workbench" | "workbench-empty" | "workbench-states" | "transfer-details"
+        | "transfer-inspector" => {
+            let examples = [
+                ("旅行纪录片 · 山间的早晨.mp4", "downloading", 64, 1520),
+                ("摄影课程配套素材.zip", "downloading", 32, 860),
+                ("年度报告.pdf", "completed", 100, 12),
+                ("剪辑工具安装包.exe", "paused", 48, 256),
+                ("海岸线 · 第三集.mp4", "queued", 0, 780),
+                ("配乐与音效库.zip", "failed", 25, 184),
+                ("城市夜景 · 延时摄影.mp4", "completed", 100, 625),
+            ];
+            let tasks = match kind {
+                "workbench-empty" => Vec::new(),
+                "transfer-details" | "transfer-inspector" => vec![progress_sample()],
+                "workbench-states" => examples
+                    .into_iter()
+                    .enumerate()
+                    .map(|(index, (name, status, percent, mib))| {
+                        let total = mib * 1024 * 1024;
+                        let action = match status {
+                            "paused" => "resume",
+                            "queued" => "start",
+                            "failed" => "retry",
+                            "completed" => "open",
+                            _ => "pause",
+                        };
+                        TaskSnapshot {
+                            task_id: format!("fixture-{index:04}"),
+                            filename: name.into(),
+                            url: format!("https://cdn.example.test/{name}"),
+                            status: status.into(),
+                            queue_index: index as i64,
+                            total_bytes: Some(total),
+                            downloaded_bytes: total * percent / 100,
+                            speed_bytes_per_sec: if status == "downloading" {
+                                total / 160
+                            } else {
+                                0
+                            },
+                            available_actions: vec![action.into()],
+                            ..Default::default()
+                        }
+                    })
+                    .collect(),
+                _ => (0..1000)
+                    .map(|index| TaskSnapshot {
+                        task_id: format!("fixture-{index:04}"),
+                        filename: if index < 2 {
+                            format!("旅行纪录片 · 山间的早晨 · 中文字幕 {index:04}.mp4")
+                        } else {
+                            format!("示例视频 {index:04}.mp4")
+                        },
+                        status: if index % 3 == 0 {
+                            "completed"
+                        } else {
+                            "downloading"
+                        }
+                        .into(),
+                        queue_index: index,
+                        downloaded_bytes: if index % 3 == 0 {
+                            128 * 1024 * 1024
+                        } else {
+                            32 * 1024 * 1024
+                        },
+                        total_bytes: Some(128 * 1024 * 1024),
+                        speed_bytes_per_sec: if index % 3 == 0 { 0 } else { 1024 * 1024 },
+                        available_actions: if index % 3 == 0 {
+                            vec!["open".into(), "open_folder".into(), "delete".into()]
+                        } else {
+                            vec!["pause".into(), "cancel".into()]
+                        },
+                        ..Default::default()
+                    })
+                    .collect(),
+            };
             let workbench = workbench::Workbench::new(
                 tasks,
                 1,
@@ -186,6 +265,17 @@ pub(crate) fn run_visual_fixture(kind: &str, dark: bool) -> Result<(), Box<dyn s
             )?;
             offscreen::OffscreenPlatform::sync_workbench_viewport(&workbench.window);
             workbench.show()?;
+            if matches!(kind, "transfer-details" | "transfer-inspector") {
+                workbench
+                    .window
+                    .set_inspector_open(kind == "transfer-inspector");
+                workbench
+                    .window
+                    .invoke_select_row("fixture-progress-1".into(), false, false);
+                if kind == "transfer-details" {
+                    workbench.window.invoke_action("details".into());
+                }
+            }
             write_ready_marker();
             slint::run_event_loop_until_quit()?;
         }
@@ -394,10 +484,12 @@ pub(crate) fn run_visual_fixture(kind: &str, dark: bool) -> Result<(), Box<dyn s
     Ok(())
 }
 
-pub(crate) fn populate_progress_fixture(window: &ProgressWindow, expanded: bool) {
+fn progress_sample() -> TaskSnapshot {
     let mb = 1024 * 1024;
-    let sample_task = TaskSnapshot {
+    TaskSnapshot {
         task_id: "fixture-progress-1".into(),
+        url: "https://media.example.test/lesson.mp4".into(),
+        available_actions: vec!["pause".into(), "open_folder".into()],
         filename: "示例视频 · 1080p.mp4".into(),
         status: "downloading".into(),
         downloaded_bytes: 82 * mb,
@@ -405,8 +497,8 @@ pub(crate) fn populate_progress_fixture(window: &ProgressWindow, expanded: bool)
         speed_bytes_per_sec: (18.6 * mb as f64) as u64,
         active_workers: 3,
         max_workers: 8,
-        completed_ranges: 64,
-        total_ranges: 100,
+        completed_ranges: 2,
+        total_ranges: 6,
         download_dir: r"D:\下载\媒体".into(),
         speed_history: vec![
             6 * mb,
@@ -469,10 +561,14 @@ pub(crate) fn populate_progress_fixture(window: &ProgressWindow, expanded: bool)
             },
         ],
         ..Default::default()
-    };
+    }
+}
+
+pub(crate) fn populate_progress_fixture(window: &ProgressWindow, expanded: bool) {
+    let sample_task = progress_sample();
     window.set_headline(format_progress_headline(&sample_task, true).into());
     window.set_filename(sample_task.filename.clone().into());
-    window.set_progress(0.64);
+    window.set_progress(task_progress(&sample_task));
     window.set_progress_known(true);
     window.set_paused(false);
     window.set_processing(false);

@@ -38,6 +38,7 @@ impl CoreRuntime {
     ) -> Self {
         let mut runtime = Self::new();
         runtime.sequence = sequence;
+        runtime.next_handoff = sequence;
         for mut snapshot in snapshots {
             if let Some(number) = snapshot
                 .task_id
@@ -111,8 +112,7 @@ impl CoreRuntime {
             }
             CoreCommand::OfferResource { mut offer } => {
                 if offer.handoff_id.trim().is_empty() {
-                    self.next_handoff += 1;
-                    offer.handoff_id = format!("handoff-{}", self.next_handoff);
+                    offer.handoff_id = self.allocate_handoff_id();
                 }
                 self.pending_handoffs
                     .insert(offer.handoff_id.clone(), offer.clone());
@@ -276,8 +276,15 @@ impl CoreRuntime {
     }
 
     pub(crate) fn allocate_handoff_id(&mut self) -> String {
-        self.next_handoff += 1;
-        format!("handoff-{}", self.next_handoff)
+        loop {
+            self.next_handoff += 1;
+            let id = format!("handoff-{}", self.next_handoff);
+            if !self.pending_handoffs.contains_key(&id)
+                && !self.media_push_requests.contains_key(&id)
+            {
+                return id;
+            }
+        }
     }
 
     pub fn pending_handoff(&self, handoff_id: &str) -> Option<&ResourceOffer> {
@@ -526,6 +533,11 @@ impl CoreRuntime {
             scheduled_stop_at: spec.scheduled_stop_at.clone(),
             source_page_url: spec.source_page_url.clone(),
             paused_by_schedule: false,
+            crawl_source_name: if spec.crawl_resource_key.is_empty() {
+                String::new()
+            } else {
+                crate::download_worker::safe_filename("", &spec.url)
+            },
         };
         self.specs.insert(snapshot.task_id.clone(), Arc::new(spec));
         let mut snapshot = snapshot;
@@ -639,6 +651,7 @@ impl CoreRuntime {
                 return;
             }
             snapshot.status = "queued".into();
+            snapshot.output_missing = false;
             snapshot.paused_by_schedule = false;
             snapshot.stage = "waiting".into();
             snapshot.speed_bytes_per_sec = 0;
@@ -728,6 +741,7 @@ impl CoreRuntime {
             match action {
                 "start" | "resume" | "retry" => {
                     snapshot.status = "downloading".into();
+                    snapshot.output_missing = false;
                     snapshot.stage = "transfer".into();
                     snapshot.error_code = None;
                     snapshot.error_message = None;
@@ -1115,6 +1129,7 @@ impl CoreRuntime {
         if let Some(snapshot) = self.tasks.get_mut(task_id).map(Arc::make_mut) {
             if snapshot.output_missing != missing {
                 snapshot.output_missing = missing;
+                snapshot.playback_ready = !missing;
                 snapshot.available_actions = legal_actions(snapshot);
                 let updated = snapshot.clone();
                 self.publish(CoreEvent::TaskUpdated { snapshot: updated });

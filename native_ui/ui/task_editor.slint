@@ -8,13 +8,15 @@ export component TaskEditorWindow inherits Window {
     default-font-family: Tokens.type-face;
     default-font-size: Tokens.text-body;
     background: Tokens.dialog;
-    preferred-width: 720px; preferred-height: 580px;
+    preferred-width: 720px; preferred-height: root.mode == "new" ? 500px : 520px;
     min-width: 460px; min-height: 360px;
     in-out property <string> mode: "new";
     in-out property <string> url;
     in-out property <string> filename;
+    in-out property <bool> suggested-filename;
     in-out property <string> download-dir;
     in-out property <string> kind: "自动识别";
+    in-out property <bool> manual-kind;
     in-out property <string> method: "GET";
     in-out property <string> headers;
     in-out property <string> cookie;
@@ -59,11 +61,32 @@ export component TaskEditorWindow inherits Window {
                 Panel {
                     VerticalLayout {
                         padding: 16px; spacing: 12px;
-                        // 所有字段统一“左侧 80px 标签列 + 右侧控件”，多行输入的标签与首行对齐。
-                        if root.mode == "new": HorizontalLayout { spacing: Tokens.control-gap; FieldLabel { label: "下载地址"; width: 80px; } LineEdit { enabled: !root.busy; height: Tokens.control-height; text <=> root.url; accessible-label: "下载地址"; placeholder-text: "HTTP、HLS、DASH、FTP 或 SFTP 下载链接"; } }
+                        HorizontalLayout {
+                            spacing: 8px; height: 26px;
+                            WorkbenchIcon {
+                                name: root.mode == "batch" ? "batch" : "link"; ink: Tokens.accent;
+                                width: 18px; height: 18px; y: 4px;
+                            }
+                            Text {
+                                text: root.mode == "curl" ? "cURL 命令" : root.mode == "batch" ? "下载链接列表" : "下载地址";
+                                color: Tokens.ink; font-weight: 600; font-size: Tokens.text-subtitle;
+                                vertical-alignment: center; horizontal-stretch: 1;
+                            }
+                            if root.mode != "batch": AppButton {
+                                label: "识别 / 探测"; icon: "search"; subtle: true;
+                                enabled: !root.busy && root.url != ""; clicked => { root.action("probe"); }
+                            }
+                        }
+                        if root.mode == "new": HorizontalLayout {
+                            spacing: Tokens.control-gap;
+                            LineEdit {
+                                enabled: !root.busy; height: 36px; text <=> root.url;
+                                accessible-label: "下载地址"; placeholder-text: "HTTP、HLS、DASH、FTP 或 SFTP 下载链接";
+                                edited(value) => { root.url-edited(value); }
+                            }
+                        }
                         if root.mode != "new": HorizontalLayout {
                             spacing: Tokens.control-gap;
-                            FieldLabel { label: root.mode == "curl" ? "cURL 命令" : "下载地址"; width: 80px; height: Tokens.control-height; vertical-alignment: center; y: 0px; }
                             VerticalLayout {
                                 spacing: 6px;
                                 TextEdit { enabled: !root.busy;
@@ -108,13 +131,22 @@ export component TaskEditorWindow inherits Window {
                                 }
                             }
                         }
+                        Rectangle { height: 1px; background: Tokens.line; }
                         HorizontalLayout {
                             spacing: Tokens.control-gap;
                             FieldLabel { label: "保存位置"; width: 80px; }
-                            LineEdit { enabled: !root.busy; height: Tokens.control-height; text <=> root.download-dir; accessible-label: "保存位置"; }
+                            LineEdit { enabled: !root.busy; height: Tokens.control-height; text <=> root.download-dir; accessible-label: "保存位置"; Tooltip { text: @markdown("\{root.download-dir}"); } }
                             AppButton { label: "浏览…"; icon: "folder"; enabled: !root.busy; clicked => { root.action("folder"); } }
                         }
-                        if root.mode == "new": HorizontalLayout { spacing: Tokens.control-gap; FieldLabel { label: "文件名"; width: 80px; } LineEdit { enabled: !root.busy; height: Tokens.control-height; text <=> root.filename; accessible-label: "文件名"; placeholder-text: "留空自动确定"; } }
+                        if root.mode == "new": HorizontalLayout {
+                            spacing: Tokens.control-gap;
+                            FieldLabel { label: "文件名"; width: 80px; }
+                            LineEdit {
+                                enabled: !root.busy; height: Tokens.control-height; text <=> root.filename;
+                                accessible-label: "文件名"; placeholder-text: "留空自动确定";
+                                edited(_) => { root.suggested-filename = false; }
+                            }
+                        }
                         if root.mode != "batch": HorizontalLayout {
                             spacing: Tokens.control-gap;
                             FieldLabel { label: "类型"; width: 80px; }
@@ -124,9 +156,8 @@ export component TaskEditorWindow inherits Window {
                                 property <string> bound: root.kind;
                                 current-index: root.kind == "直播" ? 4 : root.kind == "DASH" ? 3 : root.kind == "HLS" ? 2 : root.kind == "普通文件" ? 1 : 0;
                                 changed bound => { self.current-index = root.kind == "直播" ? 4 : root.kind == "DASH" ? 3 : root.kind == "HLS" ? 2 : root.kind == "普通文件" ? 1 : 0; }
-                                selected(value) => { root.kind = value; }
+                                selected(value) => { root.kind = value; root.manual-kind = true; }
                             }
-                            AppButton { label: "识别 / 探测"; icon: "search"; enabled: !root.busy && root.url != ""; clicked => { root.action("probe"); } }
                         }
                         if root.mode != "batch" && root.variants.length > 0: HorizontalLayout { spacing: Tokens.control-gap; FieldLabel { label: "清晰度"; width: 80px; } HotComboBox { enabled: !root.busy; height: Tokens.control-height; model: root.variants; current-index <=> root.variant-index; } }
                         if root.mode == "new": HorizontalLayout { spacing: Tokens.control-gap; FieldLabel { label: "音轨"; width: 80px; } LineEdit { enabled: !root.busy; height: Tokens.control-height; text <=> root.audio; accessible-label: "音轨标识"; placeholder-text: "语言或音轨标识，留空自动选择"; } }
@@ -245,19 +276,17 @@ export component TaskEditorWindow inherits Window {
                         }
                     }
                 }
-                Panel {
-                    VerticalLayout {
-                        padding: 14px; padding-left: 16px; padding-right: 16px; spacing: 8px;
-                        HotCheckBox { enabled: !root.busy; text: "添加后暂不开始"; checked <=> root.start-paused; }
-                        HotCheckBox { enabled: !root.busy; text: "允许重复任务"; checked <=> root.allow-duplicate; }
-                    }
+                HorizontalLayout {
+                    padding-left: 4px; spacing: 20px; alignment: start;
+                    HotCheckBox { enabled: !root.busy; text: "添加后暂不开始"; checked <=> root.start-paused; }
+                    HotCheckBox { enabled: !root.busy; text: "允许重复下载"; checked <=> root.allow-duplicate; }
                 }
             }
         }
         DialogFooter {
             status: root.result; tone: root.result-tone;
-            AppButton { label: root.busy ? "关闭" : "取消"; clicked => { root.action("close"); } }
-            AppButton { label: "添加任务"; busy-label: "正在添加"; busy: root.busy; icon: "new"; primary: true; enabled: !root.busy && root.url != ""; clicked => { root.action("create"); } }
+            AppButton { height: 32px; label: root.busy ? "关闭" : "取消"; clicked => { root.action("close"); } }
+            AppButton { height: 32px; label: "添加任务"; busy-label: "正在添加"; busy: root.busy; icon: "new"; primary: true; enabled: !root.busy && root.url != ""; clicked => { root.action("create"); } }
         }
     }
 }

@@ -140,6 +140,7 @@ impl Workbench {
             "error" | "warning" | "success" => tone,
             _ => "info",
         };
+        self.window.set_notice_show_all(false);
         self.window.set_notice_tone(normalized.into());
         self.window.set_notice(message);
         if matches!(normalized, "info" | "success") {
@@ -152,6 +153,7 @@ impl Workbench {
 
     pub fn clear_notice(&self) {
         self.notice_expires_at.set(None);
+        self.window.set_notice_show_all(false);
         if !self.window.get_notice().is_empty() {
             self.window.set_notice("".into());
         }
@@ -1000,6 +1002,7 @@ impl Workbench {
             editor.set_url(offer.url.clone().into());
             if !filename.trim().is_empty() {
                 editor.set_filename(filename.trim().into());
+                editor.set_suggested_filename(filename.trim() == offer.filename.trim());
             }
             if !download_dir.trim().is_empty() {
                 editor.set_download_dir(download_dir.trim().into());
@@ -1262,7 +1265,10 @@ fn selected_output_paths<'a>(
     for task in tasks.filter(|task| task_action_allowed(task, "copy_file")) {
         let path = PathBuf::from(&task.output_path);
         if !path.is_absolute() {
-            return Err(format!("{} 的文件路径尚未就绪，请刷新任务", task.filename));
+            return Err(format!(
+                "{} 的文件路径尚未就绪，请刷新任务",
+                crate::task_display_name(task)
+            ));
         }
         if !paths.contains(&path) {
             paths.push(path);
@@ -1402,7 +1408,7 @@ pub(crate) fn extract_curl_probe_url(raw: &str) -> Option<String> {
     None
 }
 
-fn selected_media_task<'a>(state: &'a TaskList, action: &str) -> Option<&'a TaskSnapshot> {
+fn selected_task_for<'a>(state: &'a TaskList, action: &str) -> Option<&'a TaskSnapshot> {
     state
         .anchor
         .as_ref()
@@ -1422,6 +1428,8 @@ fn selected_media_task<'a>(state: &'a TaskList, action: &str) -> Option<&'a Task
 fn task_action_allowed(task: &TaskSnapshot, action: &str) -> bool {
     let available = |action: &str| task.available_actions.iter().any(|value| value == action);
     match action {
+        "details" => true,
+        "play" | "cast" | "push_tvbox" if task.output_missing => false,
         "play" | "cast" | "push_tvbox" => {
             // Core also marks ordinary finished files as ready. Only media can
             // use readiness for playback while downloading.

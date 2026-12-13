@@ -4,17 +4,16 @@ use super::*;
 
 impl Workbench {
     pub(super) fn open_details(self: &Rc<Self>) {
-        let Some(id) = self
-            .state
-            .borrow()
-            .visible
-            .iter()
-            .find(|id| self.state.borrow().selected.contains(*id))
-            .cloned()
+        let Some(id) =
+            selected_task_for(&self.state.borrow(), "details").map(|task| task.task_id.clone())
         else {
             self.show_notice("warning", "请选择任务");
             return;
         };
+        self.open_task_details(id);
+    }
+
+    pub(super) fn open_task_details(self: &Rc<Self>, id: String) {
         if let Some((_, previous)) = self.details.borrow().as_ref() {
             let _ = previous.hide();
         }
@@ -34,6 +33,12 @@ impl Workbench {
                         let _ = window.hide();
                         window.set_cookie("".into());
                     }
+                    "retry" if window.get_can_retry() => {
+                        this.send(CoreCommand::TaskAction {
+                            task_id: id.clone(),
+                            action: "retry".into(),
+                        });
+                    }
                     "refresh_url" => {
                         let url: String = window.get_url().into();
                         let cookie: String = window.get_cookie().into();
@@ -49,19 +54,18 @@ impl Workbench {
                     }
                     "speed" => {
                         let limit = window.get_speed_limit();
-                        window.set_footer_tone("success".into());
-                        window.set_footer_status(
-                            if limit > 0 {
-                                format!("已设置任务限速 {limit} KiB/s")
-                            } else {
-                                "已取消任务限速".into()
-                            }
-                            .into(),
-                        );
-                        this.send(CoreCommand::TaskAction {
-                            task_id: id.clone(),
-                            action: format!("speed:{limit}"),
-                        });
+                        window.set_footer_tone("info".into());
+                        window.set_footer_status("正在更新任务限速…".into());
+                        if !this.request(CorePipeRequest::Command {
+                            request_id: this.id(),
+                            command: CoreCommand::TaskAction {
+                                task_id: id.clone(),
+                                action: format!("speed:{limit}"),
+                            },
+                        }) {
+                            window.set_footer_tone("error".into());
+                            window.set_footer_status(this.window.get_notice());
+                        }
                     }
                     "logs" => {
                         window.set_footer_tone("info".into());
@@ -130,7 +134,6 @@ impl Workbench {
             if let Some(task) = self.state.borrow().tasks.get(&id) {
                 window.set_url(task.url.clone().into());
                 window.set_speed_limit(task.speed_limit_kib.min(i32::MAX as u32) as i32);
-                window.set_can_open_folder(task_action_allowed(task, "open_folder"));
             }
             let _ = window.show();
             native_window::prepare_dialog(
@@ -163,6 +166,18 @@ impl Workbench {
             0
         };
         window.set_filename(crate::task_display_name(task).into());
+        window
+            .set_kind(super::file_tile_kind(&task.filename, &task.url, task.resource_kind).into());
+        window.set_status_code(task.status.clone().into());
+        window.set_progress_known(
+            crate::progress_is_known(task)
+                || crate::presenter::status_eq(&task.status, hls_client::TaskStatus::Completed),
+        );
+        window.set_can_retry(
+            (task.output_missing
+                || crate::presenter::status_eq(&task.status, hls_client::TaskStatus::Failed))
+                && task_action_allowed(task, "retry"),
+        );
         window.set_can_open_folder(task_action_allowed(task, "open_folder"));
         window.set_status(crate::task_status_label(&task.status).into());
         window.set_transfer(crate::format_transfer(task, active_speed).into());
@@ -171,6 +186,9 @@ impl Workbench {
             task,
         ))));
         window.set_connections(crate::format_connection_summary(task).into());
+        let rows = crate::build_connection_rows(task);
+        window.set_hidden_connections((task.connection_parts.len() - rows.len()) as i32);
+        window.set_connection_rows(ModelRc::new(VecModel::from(rows)));
         let telemetry = summarize_task_telemetry(task);
         window.set_mirror_telemetry(telemetry.mirror_summary.into());
         window.set_checksum_badge(telemetry.checksum_badge.into());
@@ -179,15 +197,17 @@ impl Workbench {
         window.set_av_tone(telemetry.av_tone.into());
         window.set_av_detail(telemetry.av_detail.into());
         window.set_source_page_url(task.source_page_url.trim().into());
-        window.set_diagnostic(
+        window.set_diagnostic(if task.output_missing {
+            "找不到已下载的文件，请检查保存位置或重新下载。".into()
+        } else {
             [
-                task.error_message.clone().unwrap_or_default(),
-                task.error_hint.clone(),
+                task.error_message.as_deref().unwrap_or_default(),
+                &task.error_hint,
             ]
             .join(" ")
             .trim()
-            .into(),
-        );
+            .into()
+        });
         let speeds = crate::speed_stats::summarize(active_speed, &task.speed_history);
         window.set_current_speed(crate::format_speed(speeds.current).into());
         window.set_peak_speed(crate::format_speed(speeds.peak).into());

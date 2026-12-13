@@ -554,7 +554,12 @@ impl PersistentCore {
         // Runtime state, errors and idempotent replies only see redacted values.
         // The store takes the original accepted payload in the event transaction.
         let original = command;
-        let command = redact_urls(original.clone())?;
+        let mut command = redact_urls(original.clone())?;
+        if let CoreCommand::OfferResource { offer } = &mut command {
+            if offer.handoff_id.trim().is_empty() {
+                offer.handoff_id = self.allocate_handoff_id()?;
+            }
+        }
         if let CoreCommand::GetTask { task_id } = &command {
             let event = if let Some(snapshot) = self.runtime.snapshot(task_id).cloned() {
                 crate::CoreEvent::TaskUpdated { snapshot }
@@ -1240,6 +1245,20 @@ impl PersistentCore {
         self.persist_runtime_events(before, sequence)
     }
 
+    fn allocate_handoff_id(&mut self) -> Result<String, String> {
+        // 已结束的接管不会恢复到内存，但重用编号会在处理新请求时改写旧记录。
+        loop {
+            let id = self.runtime.allocate_handoff_id();
+            if self
+                .store
+                .query_handoffs(Some(&id), None, false)?
+                .is_empty()
+            {
+                return Ok(id);
+            }
+        }
+    }
+
     pub(crate) fn apply_armed_refresh(
         &mut self,
         task_id: &str,
@@ -1255,7 +1274,7 @@ impl PersistentCore {
         let before = self.runtime.clone();
         let sequence = self.runtime.latest_sequence();
         let resolved_handoff_id = if handoff_id.trim().is_empty() {
-            self.runtime.allocate_handoff_id()
+            self.allocate_handoff_id()?
         } else {
             handoff_id
         };

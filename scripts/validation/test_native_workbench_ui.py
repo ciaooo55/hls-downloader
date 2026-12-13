@@ -142,7 +142,7 @@ class NativeWorkbenchAccessibilityTests(unittest.TestCase):
         return {
             "批量添加": self._rect(left, 80, left + 240, 110),
             "导入任务…": self._rect(left, 230, left + 240, 260),
-            "导出任务…": self._rect(left, 261, left + 240, 291),
+            "导出全部任务…": self._rect(left, 261, left + 240, 291),
             "设置… (Ctrl+,)": self._rect(left, 420, left + 240, 450),
         }
 
@@ -154,7 +154,7 @@ class NativeWorkbenchAccessibilityTests(unittest.TestCase):
             "新建下载": "toolbar",
             "更多": "toolbar",
             "导入任务…": "more-menu",
-            "导出任务…": "more-menu",
+            "导出全部任务…": "more-menu",
             "设置… (Ctrl+,)": "more-menu",
         })
         self.assertFalse(state["open"])
@@ -170,7 +170,7 @@ class NativeWorkbenchAccessibilityTests(unittest.TestCase):
                 patch.object(a11y.time, "sleep"):
             locations = a11y.toolbar_layout(window, self._rect(0, 0, 620, 480))
         scrolled.assert_called_once()
-        self.assertEqual(locations["导出任务…"], "more-menu")
+        self.assertEqual(locations["导出全部任务…"], "more-menu")
         self.assertEqual(locations["设置… (Ctrl+,)"], "more-menu-scrolled")
         self.assertFalse(state["open"])
 

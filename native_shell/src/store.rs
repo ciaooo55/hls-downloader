@@ -14,9 +14,40 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-pub const CURRENT_SCHEMA_VERSION: u32 = 7;
+mod schema;
+pub use schema::CURRENT_SCHEMA_VERSION;
 pub(crate) const DEFAULT_COOKIE_CREDENTIAL_REF: &str = "settings:default-cookie";
 pub(crate) const SUBTITLE_API_KEY_CREDENTIAL_REF: &str = "subtitle:dashscope";
+
+// Only seed a missing database. Publish a complete, flushed file without replacing a
+// concurrent creator. Existing files (including version 0) always go through SQLite.
+pub(crate) fn seed_server_database(path: &Path) -> std::io::Result<()> {
+    if path.try_exists()? || path == Path::new(":memory:") {
+        return Ok(());
+    }
+    for suffix in ["-wal", "-shm", "-journal"] {
+        let mut sidecar = path.as_os_str().to_owned();
+        sidecar.push(suffix);
+        if Path::new(&sidecar).try_exists()? {
+            return Ok(());
+        }
+    }
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let mut temporary = path.as_os_str().to_owned();
+    temporary.push(format!(".init-{}", std::process::id()));
+    crate::atomic_replace::write_staged(
+        Path::new(&temporary),
+        include_bytes!(concat!(env!("OUT_DIR"), "/first-run.db")),
+        fs::OpenOptions::new().create_new(true),
+    )?;
+    let result = crate::atomic_replace::move_file_exclusive(Path::new(&temporary), path);
+    if result.is_err() {
+        let _ = fs::remove_file(&temporary);
+    }
+    result
+}
 
 pub struct CoreStore {
     pub(crate) connection: Connection,
@@ -974,30 +1005,44 @@ impl CoreStore {
         self.query_handoffs(None, None, false)
     }
 
+    // Keep the indexed predicates visible to SQLite. Optional filters expressed
+    // as "parameter IS NULL OR ..." force scans of the entire handoff history.
+    fn handoff_filter(
+        handoff_id: Option<&str>,
+        client_request_id: Option<&str>,
+        pending_only: bool,
+    ) -> String {
+        let mut filter = String::from(if handoff_id.is_some() {
+            "handoff_id = ?1"
+        } else {
+            "?1 IS NULL"
+        });
+        filter.push_str(if client_request_id.is_some() {
+            " AND CASE WHEN json_valid(public_json) THEN json_extract(public_json, '$.request_id') END = ?2"
+        } else {
+            " AND ?2 IS NULL"
+        });
+        if pending_only {
+            filter.push_str(" AND status = 'pending'");
+        }
+        filter
+    }
+
     pub fn query_handoffs(
         &self,
         handoff_id: Option<&str>,
         client_request_id: Option<&str>,
         pending_only: bool,
     ) -> Result<Vec<String>, String> {
-        if let Some(id) = handoff_id {
-            return self.connection.query_row(
-                "SELECT public_json FROM handoffs WHERE handoff_id = ?1 \
-                 AND (?2 IS NULL OR CASE WHEN json_valid(public_json) THEN json_extract(public_json, '$.request_id') END = ?2) \
-                 AND (?3 = 0 OR status = 'pending')",
-                params![id, client_request_id, pending_only], |row| row.get::<_, String>(0),
-            ).optional()
-                .map(|item| item.into_iter().collect())
-                .map_err(|error| format!("read Core handoff {id}: {error}"));
-        }
+        let filter = Self::handoff_filter(handoff_id, client_request_id, pending_only);
         let mut statement = self
             .connection
-            .prepare("SELECT public_json FROM handoffs WHERE \
-                (?1 IS NULL OR CASE WHEN json_valid(public_json) THEN json_extract(public_json, '$.request_id') END = ?1) \
-                AND (?2 = 0 OR status = 'pending') ORDER BY created_at_ms, rowid")
+            .prepare(&format!(
+                "SELECT public_json FROM handoffs WHERE {filter} ORDER BY created_at_ms, rowid"
+            ))
             .map_err(|error| format!("prepare Core handoff restore: {error}"))?;
         let rows = statement
-            .query_map(params![client_request_id, pending_only], |row| {
+            .query_map(params![handoff_id, client_request_id], |row| {
                 row.get::<_, String>(0)
             })
             .map_err(|error| format!("query Core handoffs: {error}"))?;
@@ -1012,25 +1057,20 @@ impl CoreStore {
         pending_only: bool,
         after: Option<[i64; 2]>,
     ) -> Result<(Vec<String>, Option<[i64; 2]>), String> {
-        let selection = if handoff_id.is_some() {
-            "handoff_id = ?1"
-        } else {
-            "?1 IS NULL"
-        };
-        let mut statement = self.connection.prepare(&format!(
-            "SELECT created_at_ms, rowid, public_json FROM handoffs WHERE \
-             ({selection}) \
-             AND (?2 IS NULL OR CASE WHEN json_valid(public_json) THEN json_extract(public_json, '$.request_id') END = ?2) \
-             AND (?3 = 0 OR status = 'pending') \
-             AND (?4 IS NULL OR (created_at_ms, rowid) > (?4, ?5)) \
+        let filter = Self::handoff_filter(handoff_id, client_request_id, pending_only);
+        let mut statement = self
+            .connection
+            .prepare(&format!(
+                "SELECT created_at_ms, rowid, public_json FROM handoffs WHERE {filter} \
+             AND (?3 IS NULL OR (created_at_ms, rowid) > (?3, ?4)) \
              ORDER BY created_at_ms, rowid LIMIT 65"
-        )).map_err(|error| format!("prepare Core handoff page: {error}"))?;
+            ))
+            .map_err(|error| format!("prepare Core handoff page: {error}"))?;
         let rows = statement
             .query_map(
                 params![
                     handoff_id,
                     client_request_id,
-                    pending_only,
                     after.map(|key| key[0]),
                     after.map(|key| key[1])
                 ],
@@ -1097,70 +1137,7 @@ impl CoreStore {
             .transaction()
             .map_err(|error| format!("begin Core schema initialization: {error}"))?;
         transaction
-            .execute_batch(
-                "CREATE TABLE IF NOT EXISTS crawl_projects (\
-                   project_id TEXT PRIMARY KEY, state_json TEXT NOT NULL\
-                 );\
-                 CREATE TABLE IF NOT EXISTS tasks (\
-                   task_id TEXT PRIMARY KEY,\
-                   snapshot_json TEXT NOT NULL,\
-                   created_at_ms INTEGER NOT NULL,\
-                   updated_at_ms INTEGER NOT NULL,\
-                   event_sequence INTEGER NOT NULL\
-                 );\
-                 CREATE TABLE IF NOT EXISTS task_specs (\
-                   task_id TEXT PRIMARY KEY,\
-                   spec_json TEXT NOT NULL,\
-                   explicit_proxy TEXT\
-                 );\
-                 CREATE TABLE IF NOT EXISTS task_ranges (\
-                   task_id TEXT NOT NULL,\
-                   start_byte INTEGER NOT NULL,\
-                   end_byte INTEGER NOT NULL,\
-                   validator TEXT NOT NULL DEFAULT '',\
-                   PRIMARY KEY(task_id, start_byte, end_byte),\
-                   FOREIGN KEY(task_id) REFERENCES tasks(task_id) ON DELETE CASCADE\
-                 );\
-                 CREATE TABLE IF NOT EXISTS handoffs (\
-                   handoff_id TEXT PRIMARY KEY,\
-                   public_json TEXT NOT NULL,\
-                   status TEXT NOT NULL,\
-                   task_id TEXT,\
-                   created_at_ms INTEGER NOT NULL\
-                 );\
-                 CREATE TABLE IF NOT EXISTS media_tracks (\
-                   task_id TEXT NOT NULL,\
-                   track_id TEXT NOT NULL,\
-                   track_json TEXT NOT NULL,\
-                   PRIMARY KEY(task_id, track_id),\
-                   FOREIGN KEY(task_id) REFERENCES tasks(task_id) ON DELETE CASCADE\
-                 );\
-                 CREATE TABLE IF NOT EXISTS event_checkpoints (\
-                   checkpoint_id INTEGER PRIMARY KEY CHECK(checkpoint_id = 1),\
-                   sequence INTEGER NOT NULL\
-                 );\
-                 CREATE TABLE IF NOT EXISTS logs (\
-                   id INTEGER PRIMARY KEY AUTOINCREMENT,\
-                   task_id TEXT,\
-                   level TEXT NOT NULL,\
-                   code TEXT NOT NULL,\
-                   message TEXT NOT NULL,\
-                   created_at_ms INTEGER NOT NULL\
-                 );\
-                 CREATE TABLE IF NOT EXISTS settings (\
-                   key TEXT PRIMARY KEY,\
-                   value_json TEXT NOT NULL\
-                 );\
-                 CREATE TABLE IF NOT EXISTS credentials (\
-                   credential_ref TEXT PRIMARY KEY,\
-                   protected_blob TEXT NOT NULL,\
-                   kind TEXT NOT NULL,\
-                   created_at_ms INTEGER NOT NULL\
-                 );\
-                 CREATE INDEX IF NOT EXISTS idx_tasks_updated ON tasks(updated_at_ms DESC);\
-                 CREATE INDEX IF NOT EXISTS idx_task_ranges_task ON task_ranges(task_id);\
-                 CREATE INDEX IF NOT EXISTS idx_logs_task ON logs(task_id, id);",
-            )
+            .execute_batch(schema::SCHEMA)
             .map_err(|error| format!("initialize Core schema: {error}"))?;
         // 同值赋值也会产生写事务；已是当前版本时，只补齐实际缺少的表和索引。
         if existing_version != CURRENT_SCHEMA_VERSION {
@@ -1374,6 +1351,8 @@ pub(crate) fn is_durable_event(event: &CoreEvent) -> bool {
 }
 
 pub(crate) fn event_requires_store_write(event: &CoreEvent) -> bool {
+    // BrowserHello only refreshes the in-memory connection timestamp. Like Ready,
+    // its sequence is checkpointed by the next write or a clean shutdown.
     if is_durable_event(event) {
         return true;
     }
@@ -1388,7 +1367,6 @@ pub(crate) fn event_requires_store_write(event: &CoreEvent) -> bool {
             | CoreEvent::MediaPushResolved { .. }
             | CoreEvent::PlayerSession { .. }
             | CoreEvent::CastSession { .. }
-            | CoreEvent::BrowserStatus { .. }
     )
 }
 

@@ -77,20 +77,47 @@ pub(super) struct WorkRange {
     pub(super) end: u64,
 }
 
+// 先让已发出的请求传输一段时间，避免空闲连接立即重复请求正常响应的尾部。
+const TAIL_SPLIT_DELAY: Duration = Duration::from_secs(1);
+
 pub(super) struct ActiveProgress {
     pub(super) cursor: u64,
     pub(super) stop: u64,
     // Exclusive end of bytes reserved by the reader, including a pending write.
     pub(super) reserved_until: u64,
-    pub(super) splittable: bool,
+    // 响应校验通过或上次分流后的采样时间与起始偏移。等待限速时不采样。
+    pub(super) split_sample: Option<(Instant, u64)>,
 }
 
 impl ActiveProgress {
     // 调用前旧响应必须已销毁或不再写入；新响应通过校验后才能重新开放分流。
     pub(super) fn begin_fetch(&mut self) -> (u64, u64) {
-        self.splittable = false;
+        self.split_sample = None;
         self.reserved_until = self.cursor;
         (self.cursor, self.stop)
+    }
+
+    pub(super) fn start_split_sample(&mut self) {
+        self.split_sample = Some((Instant::now(), self.cursor));
+    }
+
+    fn available_tail(&self, now: Instant, minimum: u64) -> Option<u64> {
+        let (since, start) = self.split_sample?;
+        let elapsed = now.saturating_duration_since(since);
+        if elapsed < TAIL_SPLIT_DELAY {
+            return None;
+        }
+        let remaining = self
+            .stop
+            .saturating_add(1)
+            .saturating_sub(self.reserved_until.max(self.cursor));
+        // 按原连接的平均速度，拆出的半段至少还要传一秒才值得另发请求。
+        let moved = self.cursor.saturating_sub(start);
+        let half = remaining / 2;
+        (half >= minimum
+            && half as u128 * elapsed.as_millis()
+                >= u128::from(moved) * TAIL_SPLIT_DELAY.as_millis())
+        .then_some(remaining)
     }
 }
 
@@ -249,15 +276,12 @@ impl RangeScheduler {
                 Some(range) => range,
                 None => {
                     let minimum = self.split_minimum?;
+                    let now = Instant::now();
                     let candidate = active_ranges
                         .iter()
                         .filter_map(|item| {
                             let p = item.progress.lock().unwrap_or_else(|err| err.into_inner());
-                            let remaining = p
-                                .stop
-                                .saturating_add(1)
-                                .saturating_sub(p.reserved_until.max(p.cursor));
-                            (p.splittable && remaining >= minimum * 2).then_some((remaining, item))
+                            Some((p.available_tail(now, minimum)?, item))
                         })
                         .max_by_key(|(remaining, _)| *remaining)
                         .map(|(_, item)| item)?;
@@ -265,17 +289,14 @@ impl RangeScheduler {
                         .progress
                         .lock()
                         .unwrap_or_else(|err| err.into_inner());
-                    let safe_start = p.reserved_until.max(p.cursor);
-                    let remaining = p.stop.saturating_add(1).saturating_sub(safe_start);
-                    if !p.splittable || remaining < minimum * 2 {
-                        return None;
-                    }
-                    let split = safe_start + remaining / 2;
+                    let remaining = p.available_tail(now, minimum)?;
+                    let split = p.reserved_until.max(p.cursor) + remaining / 2;
                     let range = WorkRange {
                         start: split,
                         end: p.stop,
                     };
                     p.stop = split - 1;
+                    p.start_split_sample();
                     range
                 }
             },
@@ -301,7 +322,7 @@ impl RangeScheduler {
                 cursor: range.start,
                 stop: range.end,
                 reserved_until: range.start,
-                splittable: false,
+                split_sample: None,
             })),
         };
         active_ranges.push(ActiveRange {

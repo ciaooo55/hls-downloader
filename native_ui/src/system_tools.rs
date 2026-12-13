@@ -1,4 +1,5 @@
 mod extension_install;
+pub(crate) use extension_install::format_chromium_onboarding_details;
 use extension_install::*;
 mod extension_archive;
 use extension_archive::*;
@@ -506,9 +507,11 @@ impl SystemTools {
         if let Some(log) = install_log.filter(|log| !log.trim().is_empty()) {
             summary.push_str(&format!("\n日志：{log}"));
         }
-        summary.push_str(
-            "\n\n自动升级未完成。可点击下方「打开发布页」前往官方 GitHub Releases 下载最新安装包手动覆盖安装（自动保留配置、任务数据库与已下载文件）。",
-        );
+        summary.push_str(if hls_client::portable_v7_root().is_some() {
+            "\n\n可点击「打开发布页」查看便携包。MSI 安装版使用独立的数据目录。"
+        } else {
+            "\n\n自动升级未完成。可点击「打开发布页」下载最新 MSI 安装包手动升级。"
+        });
         summary.push_str(&format!("\n官方发布页：{url}"));
         *self.update.borrow_mut() = summary;
         self.set_notice("error", message.to_owned());
@@ -764,6 +767,18 @@ impl SystemTools {
                 let valid_release_url = sanitize_github_release_url(release_url);
                 *self.release_url.borrow_mut() = valid_release_url.clone();
                 self.set_can_open_release(valid_release_url.is_some());
+                self.set_can_install(false);
+                self.set_busy(false);
+                if hls_client::portable_v7_root().is_some() {
+                    let url = self.ensure_fallback_release_url();
+                    self.set_can_download(false);
+                    *self.update.borrow_mut() = format!(
+                        "便携版 {current} → {latest}\n\n点击「打开发布页」查找便携包。升级前请退出程序，备份 data 和 downloads。MSI 安装版使用独立的数据目录。\n\n{}\n官方发布页：{url}",
+                        notes.trim()
+                    );
+                    self.show("updates");
+                    return;
+                }
                 let signing_ready = self.signing_configured.get();
                 let asset_ready = *sha256_verified
                     && *installer_size > 0
@@ -785,21 +800,6 @@ impl SystemTools {
                     effective_release_url.as_deref(),
                 );
                 self.set_can_download(signing_ready && asset_ready);
-                self.set_can_install(false);
-                self.set_busy(false);
-                if !signing_ready {
-                    if effective_release_url.is_some() {
-                        self.set_notice(
-                            "info",
-                            "当前版本未嵌入代码签名证书，请点击「打开发布页」下载安装包手动覆盖升级",
-                        );
-                    } else {
-                        self.set_notice(
-                            "warning",
-                            "当前版本未嵌入代码签名证书，自动更新已停用；请前往 GitHub Releases 手动下载",
-                        );
-                    }
-                }
                 self.show("updates");
             }
             CoreEvent::UpdateCurrent { current } => {
@@ -1283,7 +1283,7 @@ fn format_update_available_summary(
     summary.push_str(&format!("\n\n{asset_line}\n发布摘要：{digest_status}"));
     if !signing_ready {
         summary.push_str(
-            "\n\n当前构建未嵌入代码签名证书指纹，应用内自动下载与安装已停用（避免下载后因系统签名校验拦截）。\n请点击下方「打开发布页」前往官方 GitHub Releases 下载最新安装包并手动覆盖安装（自动保留现有配置、任务数据库与已下载文件）。",
+            "\n\n当前构建未嵌入代码签名证书指纹，自动更新已停用。请点击「打开发布页」下载最新 MSI 安装包手动升级。",
         );
     } else if !sha256_verified
         || installer_size == 0

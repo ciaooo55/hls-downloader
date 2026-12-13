@@ -219,6 +219,9 @@ pub struct TaskSnapshot {
     pub source_page_url: String,
     #[serde(default)]
     pub paused_by_schedule: bool,
+    /// Original resource name for display; offline links still use the hashed filename.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub crawl_source_name: String,
 }
 
 impl Default for TaskSnapshot {
@@ -271,6 +274,7 @@ impl Default for TaskSnapshot {
             scheduled_stop_at: String::new(),
             source_page_url: String::new(),
             paused_by_schedule: false,
+            crawl_source_name: String::new(),
         }
     }
 }
@@ -1160,6 +1164,7 @@ mod tests {
                 scheduled_stop_at: String::new(),
                 source_page_url: String::new(),
                 paused_by_schedule: false,
+                crawl_source_name: String::new(),
             },
         };
         // 与下面那些测试保持同一种序列化方式：直接 to_value，不给 CoreEvent 另造一个

@@ -725,10 +725,9 @@ pub(super) fn enrich_task_snapshots(
             .to_string_lossy()
             .into_owned();
         task.playback_ready = if matches!(task.status.as_str(), "completed" | "done") {
-            let output = Path::new(&task.output_path);
-            task.output_missing = !output.is_file();
+            task.output_missing = !Path::new(&task.output_path).is_file();
             task.available_actions = crate::core_runtime::legal_actions(task);
-            output.is_file()
+            !task.output_missing
         } else {
             playable_task_playlist(&paths).is_some() || playable_http_total(&paths, spec).is_some()
         };

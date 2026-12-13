@@ -11,7 +11,7 @@
 /// Maximum total URLs allowed in a single batch expansion.
 pub const MAX_BATCH_URLS: usize = 500;
 
-/// Default hint shown in batch mode when no wildcard range is present.
+/// Default hint shown before the first address is entered.
 pub const DEFAULT_BATCH_HINT: &str = "支持通配符：[001-050]、[1-100:2]、[a-z]";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -26,8 +26,8 @@ pub struct BatchExpansion {
 impl BatchExpansion {
     /// Returns `(preview_text, is_wildcard_active, is_warning)` for the TaskEditor live preview bar.
     pub fn preview_status(&self) -> (String, bool, bool) {
-        if !self.has_wildcards {
-            if self.truncated {
+        if self.truncated {
+            if !self.has_wildcards {
                 return (
                     format!(
                         "共 {} 个地址，超过单批上限 {} 个，请分批添加",
@@ -37,9 +37,6 @@ impl BatchExpansion {
                     true,
                 );
             }
-            return (DEFAULT_BATCH_HINT.to_owned(), false, false);
-        }
-        if self.truncated {
             let count_text = if self.total_estimated == usize::MAX {
                 format!("超过 {}", self.cap)
             } else {
@@ -54,8 +51,20 @@ impl BatchExpansion {
                 true,
             );
         }
+        let distinct = self
+            .urls
+            .iter()
+            .collect::<std::collections::HashSet<_>>()
+            .len();
+        let repeats = self.urls.len() - distinct;
         match self.urls.as_slice() {
             [] => (DEFAULT_BATCH_HINT.to_owned(), false, false),
+            _ if repeats > 0 => (
+                format!("共 {} 个地址，其中 {repeats} 个重复", self.urls.len()),
+                true,
+                true,
+            ),
+            _ if !self.has_wildcards => (format!("共 {} 个地址", self.urls.len()), true, false),
             [only] => (
                 format!("将展开为 1 个任务（示例：{}）", preview_snippet(only)),
                 true,
@@ -349,15 +358,10 @@ pub fn expand_batch(input: &str, cap: usize) -> BatchExpansion {
 }
 
 fn preview_snippet(url: &str) -> String {
-    let without_query = url.split(['?', '#']).next().unwrap_or(url);
-    let candidate = if let Some((_, rest)) = without_query.split_once("://") {
-        rest
-    } else {
-        without_query
-    };
+    let candidate = crate::safe_display_url(url);
     let chars: Vec<char> = candidate.chars().collect();
     if chars.len() <= 38 {
-        candidate.to_owned()
+        candidate
     } else {
         let head: String = chars[..16].iter().collect();
         let tail: String = chars[chars.len() - 19..].iter().collect();
@@ -523,8 +527,8 @@ https://cdn.test/[]/empty.bin
         assert_eq!(expanded.urls[7], "https://cdn.test/[]/empty.bin");
 
         let (text, active, warn) = expanded.preview_status();
-        assert_eq!(text, DEFAULT_BATCH_HINT);
-        assert!(!active);
+        assert!(text.contains("8 个地址"));
+        assert!(active);
         assert!(!warn);
 
         // Unbalanced outer bracket before a valid range still expands the inner range.

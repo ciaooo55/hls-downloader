@@ -64,6 +64,14 @@ impl TaskList {
             .collect()
     }
 
+    pub fn visible_completed(&self) -> impl Iterator<Item = &String> {
+        self.visible.iter().filter(|id| {
+            self.tasks.get(*id).is_some_and(|task| {
+                crate::presenter::status_eq(&task.status, hls_client::TaskStatus::Completed)
+            })
+        })
+    }
+
     /// Every task in queue order, including ones hidden by the filter ("start all" / "pause all").
     pub fn all_tasks(&self) -> Vec<&TaskSnapshot> {
         let mut tasks: Vec<_> = self.tasks.values().collect();
@@ -137,10 +145,7 @@ impl TaskList {
                     .get(&id)
                     .and_then(|prev| terminal_notice(&prev.status));
                 if previous != Some(label) {
-                    let name = [&task.filename, &task.title, &id]
-                        .into_iter()
-                        .find(|name| !name.is_empty())
-                        .unwrap_or(&id);
+                    let name = crate::task_display_name(task);
                     notice = Some(format!("{label}：{name}"));
                 }
             }
@@ -183,7 +188,9 @@ impl TaskList {
         let descending = self.sort.ends_with(":desc");
         rows.sort_by(|a, b| {
             let order = match self.sort.split(':').next().unwrap_or("queue") {
-                "name" => a.filename.to_lowercase().cmp(&b.filename.to_lowercase()),
+                "name" => crate::task_display_name(a)
+                    .to_lowercase()
+                    .cmp(&crate::task_display_name(b).to_lowercase()),
                 "size" => a.total_bytes.cmp(&b.total_bytes),
                 "speed" => a.speed_bytes_per_sec.cmp(&b.speed_bytes_per_sec),
                 "progress" => {
@@ -216,9 +223,12 @@ impl TaskList {
         }
         self.visible = visible;
         self.visible_set = self.visible.iter().cloned().collect();
-        let visible: HashSet<_> = self.visible.iter().collect();
-        self.selected.retain(|id| visible.contains(id));
-        if self.anchor.as_ref().is_some_and(|id| !visible.contains(id)) {
+        self.selected.retain(|id| self.visible_set.contains(id));
+        if self
+            .anchor
+            .as_ref()
+            .is_some_and(|id| !self.visible_set.contains(id))
+        {
             self.anchor = None;
         }
     }
@@ -243,9 +253,12 @@ impl TaskList {
         };
         filter
             && (self.query.is_empty()
-                || format!("{} {} {}", task.filename, task.title, task.url)
-                    .to_lowercase()
-                    .contains(&self.query.to_lowercase()))
+                || format!(
+                    "{} {} {} {}",
+                    task.filename, task.title, task.url, task.crawl_source_name
+                )
+                .to_lowercase()
+                .contains(&self.query.to_lowercase()))
     }
 
     pub fn is_visible(&self, id: &str) -> bool {
@@ -427,6 +440,23 @@ mod tests {
             ..Default::default()
         }
     }
+    #[test]
+    fn name_sort_uses_crawl_names_and_search_still_finds_the_disk_name() {
+        let mut list = TaskList {
+            sort: "name:asc".into(),
+            ..Default::default()
+        };
+        let mut crawl = task("01a3", 0);
+        crawl.crawl_source_name = "video.mp4".into();
+        list.replace(vec![crawl, task("lesson", 1)], 1);
+        assert_eq!(list.visible, ["lesson", "01a3"]);
+        for query in ["video", "01a3"] {
+            list.query = query.into();
+            list.rebuild();
+            assert_eq!(list.visible, ["01a3"]);
+        }
+    }
+
     #[test]
     fn selection_is_stable_and_pruned_after_filtering() {
         let mut list = TaskList::default();

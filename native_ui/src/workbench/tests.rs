@@ -115,6 +115,9 @@ fn completed_rows_open_or_play_and_batch_start_never_redownloads() {
     task.status = "completed".into();
     task.output_missing = true;
     task.available_actions = vec!["retry".into(), "delete".into()];
+    assert_eq!(row(&task, false).primary_action.as_str(), "retry");
+    assert!(!task_action_allowed(&task, "cast"));
+    assert!(!task_action_allowed(&task, "push_tvbox"));
     assert_eq!(task_start_action(&task), None);
     task.playback_ready = false;
     task.status = "failed".into();
@@ -221,23 +224,23 @@ fn cast_source_uses_the_focused_ready_task_and_respects_selection_and_filter() {
     state.select("first", false, false);
     state.select("focused", true, false);
     assert_eq!(
-        selected_media_task(&state, "cast").map(|task| task.task_id.as_str()),
+        selected_task_for(&state, "cast").map(|task| task.task_id.as_str()),
         Some("focused")
     );
     state.query = "first".into();
     state.rebuild();
     assert_eq!(
-        selected_media_task(&state, "cast").map(|task| task.task_id.as_str()),
+        selected_task_for(&state, "cast").map(|task| task.task_id.as_str()),
         Some("first"),
         "a filtered-out focused task cannot become the cast source"
     );
     state.query.clear();
     state.rebuild();
     state.select("archive", false, false);
-    assert!(selected_media_task(&state, "cast").is_none());
+    assert!(selected_task_for(&state, "cast").is_none());
     state.select("first", false, false);
     state.tasks.get_mut("first").unwrap().playback_ready = false;
-    assert!(selected_media_task(&state, "cast").is_none());
+    assert!(selected_task_for(&state, "cast").is_none());
 }
 
 #[test]
@@ -393,6 +396,47 @@ fn editor_queue_loading_retries_after_failure_and_reconnect() {
         let _ = editor.hide();
     }
     workbench.window.hide().unwrap();
+}
+
+#[test]
+fn removing_filtered_queue_keeps_search_and_refreshes_visible_tasks() {
+    crate::offscreen::OffscreenPlatform::init_test();
+    let tasks = ["lesson.mp4", "other.mp4"].map(|name| TaskSnapshot {
+        task_id: name.into(),
+        filename: name.into(),
+        status: "completed".into(),
+        ..Default::default()
+    });
+    let workbench = Workbench::new(tasks.into(), 1, false, true, true).unwrap();
+    let settings = |request_id, profiles: serde_json::Value| {
+        serde_json::from_value(serde_json::json!({
+            "type": "settings", "request_id": request_id,
+            "takeover_enabled": true, "takeover_minimum_bytes": 0,
+            "speed_limit_kib": 0, "download_dir": "D:/Downloads",
+            "queue_profiles": profiles
+        }))
+        .unwrap()
+    };
+    workbench.window.invoke_query_edited("lesson".into());
+    workbench.window.invoke_filter("queue:review".into());
+    workbench.response(settings(
+        1,
+        serde_json::json!([
+            {"id": "review", "name": "Review", "priority": 1}
+        ]),
+    ));
+    assert_eq!(workbench.state.borrow().filter, "queue:review");
+    assert_eq!(workbench.rows.row_count(), 0);
+
+    workbench.response(settings(2, serde_json::json!([])));
+    assert_eq!(workbench.rows.row_count(), 1);
+    let state = workbench.state.borrow();
+    assert_eq!(state.filter, "all");
+    assert_eq!(state.query, "lesson");
+    assert_eq!(
+        state.visible_completed().cloned().collect::<Vec<_>>(),
+        ["lesson.mp4"]
+    );
 }
 
 #[test]
@@ -1178,8 +1222,14 @@ fn rich_telemetry_populates_inspector_and_details_windows() {
     assert_eq!(risky_summary.av_tone, "fail");
 
     // Verify live binding into Inspector Drawer and DetailsWindow.
-    let workbench = Workbench::new(vec![task], 1, false, true, true).unwrap();
-    workbench.state.borrow_mut().select("tel-1", false, false);
+    let first = TaskSnapshot {
+        task_id: "tel-0".into(),
+        filename: "first.zip".into(),
+        ..Default::default()
+    };
+    let workbench = Workbench::new(vec![first, task], 1, false, true, true).unwrap();
+    workbench.state.borrow_mut().select("tel-0", false, false);
+    workbench.state.borrow_mut().select("tel-1", true, false);
     workbench.window.set_inspector_open(true);
     workbench.render_inspector();
     assert_eq!(
@@ -1198,7 +1248,8 @@ fn rich_telemetry_populates_inspector_and_details_windows() {
     workbench.open_details();
     {
         let details = workbench.details.borrow();
-        let (_, details_win) = details.as_ref().expect("details window opened");
+        let (id, details_win) = details.as_ref().expect("details window opened");
+        assert_eq!(id, "tel-1");
         assert_eq!(
             details_win.get_mirror_telemetry().as_str(),
             "镜像源 2/3 可用"
@@ -1236,11 +1287,158 @@ fn batch_editor_live_wildcard_preview_updates_on_edit() {
     assert!(!editor.get_batch_preview_warning());
     assert!(editor.get_batch_preview().contains("将展开为 12 个任务"));
 
+    editor.set_url("https://cdn.test/[1-3]\nhttps://cdn.test/2".into());
+    editor.invoke_url_edited(editor.get_url());
+    assert!(editor.get_batch_preview_warning());
+    assert!(editor.get_batch_preview().contains("1 个重复"));
+
     editor.set_url("https://cdn.example.test/ep_[001-600].mp4".into());
     editor.invoke_url_edited(editor.get_url());
     assert!(editor.get_batch_preview_warning());
     let _ = editor.hide();
     workbench.window.hide().unwrap();
+}
+
+#[test]
+fn batch_keeps_failures_and_duplicates_visible_after_a_success() {
+    crate::offscreen::OffscreenPlatform::init_test();
+    let workbench = Workbench::new(Vec::new(), 1, false, true, true).unwrap();
+    workbench.open_editor("batch");
+    let request_id = workbench.editor_id.get();
+    let mut now = std::time::Instant::now();
+    let mut replies = [
+        CoreEvent::Error {
+            code: "invalid_url".into(),
+            message: "地址错误".into(),
+        },
+        CoreEvent::DuplicateOffered {
+            task_id: "existing".into(),
+            action: "open".into(),
+            output_missing: false,
+            message: "已存在".into(),
+        },
+        CoreEvent::TaskCreated {
+            snapshot: TaskSnapshot {
+                task_id: "created".into(),
+                status: "queued".into(),
+                ..Default::default()
+            },
+        },
+    ]
+    .into_iter();
+    let response = execute_workbench_job(
+        &mut Some(()),
+        &mut now,
+        std::time::Instant::now(),
+        WorkbenchJob::Batch(
+            request_id,
+            (0..3)
+                .map(|_| CoreCommand::CreateTask {
+                    spec: TaskSpec::default(),
+                })
+                .collect(),
+        ),
+        || unreachable!(),
+        |_, _| {
+            Ok(CorePipeResponse::Events {
+                request_id,
+                events: vec![EventEnvelope {
+                    sequence: 4 - replies.len() as u64,
+                    event: replies.next().unwrap(),
+                }],
+            })
+        },
+        |_| unreachable!(),
+    );
+    workbench.response(response);
+    let editor = workbench.editor.borrow();
+    let editor = editor.as_ref().unwrap();
+    assert!(editor.window().is_visible());
+    assert_eq!(editor.get_result_tone(), "error");
+    assert!(editor.get_result().contains("新增 1 项"));
+    assert!(editor.get_result().contains("第 1 项：地址错误"));
+    assert!(editor.get_result().contains("第 2 项：已存在"));
+    assert!(workbench.state.borrow().tasks.contains_key("created"));
+    editor.hide().unwrap();
+}
+
+#[test]
+fn added_tasks_hidden_by_search_stay_filtered_until_show_all() {
+    crate::offscreen::OffscreenPlatform::init_test();
+    let workbench = Workbench::new(Vec::new(), 1, false, true, true).unwrap();
+    workbench.window.invoke_filter("completed".into());
+    workbench.window.set_query("manual".into());
+    workbench.window.invoke_query_edited("manual".into());
+    workbench.open_editor("batch");
+    workbench.response(CorePipeResponse::Events {
+        request_id: workbench.editor_id.get(),
+        events: ["manual.pdf", "notes.txt"]
+            .into_iter()
+            .enumerate()
+            .map(|(i, name)| EventEnvelope {
+                sequence: 2 + i as u64,
+                event: CoreEvent::TaskCreated {
+                    snapshot: TaskSnapshot {
+                        task_id: name.into(),
+                        filename: name.into(),
+                        status: "queued".into(),
+                        ..Default::default()
+                    },
+                },
+            })
+            .collect(),
+    });
+    assert!(workbench.state.borrow().visible.is_empty());
+    assert_eq!(workbench.window.get_query(), "manual");
+    assert!(workbench.window.get_notice_show_all());
+    workbench.window.invoke_action("reset_filter".into());
+    assert_eq!(workbench.state.borrow().visible.len(), 2);
+    assert!(workbench.window.get_query().is_empty());
+    assert!(workbench.window.get_notice().is_empty());
+}
+
+#[test]
+fn replacing_a_probed_link_discards_suggestions_but_keeps_manual_choices() {
+    crate::offscreen::OffscreenPlatform::init_test();
+    let workbench = Workbench::new(Vec::new(), 1, false, true, true).unwrap();
+    workbench.open_editor("new");
+    let editor = workbench.editor.borrow().as_ref().unwrap().clone_strong();
+    let url = "https://cdn.test/master.m3u8";
+    assert!(apply_passive_clipboard_prefill(&editor, url));
+    workbench.response(CorePipeResponse::Events {
+        request_id: workbench.editor_id.get(),
+        events: vec![EventEnvelope {
+            sequence: 2,
+            event: CoreEvent::ProbeResult {
+                url: url.into(),
+                resource_kind: ResourceKind::Hls,
+                label: "HLS".into(),
+                variants: vec![StreamVariant {
+                    kind: "video".into(),
+                    name: "main".into(),
+                    label: "HD".into(),
+                    bandwidth: 1000000,
+                    height: 720,
+                }],
+            },
+        }],
+    });
+    assert_eq!(editor.get_variants().row_count(), 1);
+    editor.set_url("https://cdn.test/document.pdf".into());
+    editor.invoke_url_edited(editor.get_url());
+    let spec = editor_spec(&editor, &workbench.editor_variants.borrow(), None).unwrap();
+    assert_eq!(spec.preferred_height, 0);
+    assert!(spec.filename.is_empty());
+    assert_eq!(spec.resource_kind, ResourceKind::File);
+    assert_eq!(editor.get_variants().row_count(), 0);
+    editor.set_filename("lesson.mp4".into());
+    editor.set_manual_kind(true);
+    editor.set_kind("DASH".into());
+    editor.set_url("https://media.test/stream".into());
+    editor.invoke_url_edited(editor.get_url());
+    assert_eq!(editor.get_filename(), "lesson.mp4");
+    assert_eq!(editor.get_kind(), "DASH");
+    editor.hide().unwrap();
 }
 
 #[test]

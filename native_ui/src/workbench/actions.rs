@@ -56,27 +56,16 @@ impl Workbench {
             "task:refresh_browser" => {
                 let target = {
                     let state = self.state.borrow();
-                    state
-                        .anchor
-                        .as_ref()
-                        .filter(|id| state.selected.contains(*id))
-                        .and_then(|id| state.tasks.get(id))
-                        .filter(|task| task_action_allowed(task, "refresh_browser"))
-                        .or_else(|| {
-                            state
-                                .visible
-                                .iter()
-                                .filter(|id| state.selected.contains(*id))
-                                .filter_map(|id| state.tasks.get(id))
-                                .find(|task| task_action_allowed(task, "refresh_browser"))
-                        })
+                    selected_task_for(&state, "refresh_browser")
                         .map(|task| (task.task_id.clone(), task.source_page_url.trim().to_owned()))
                 };
                 let Some((task_id, source_page_url)) = target else {
                     self.show_notice("warning", "请选择失败或已暂停的 HTTP/HLS/DASH 任务");
                     return;
                 };
-                self.send(CoreCommand::ArmTaskRefresh { task_id });
+                self.send(CoreCommand::ArmTaskRefresh {
+                    task_id: task_id.clone(),
+                });
                 if !source_page_url.is_empty() && file_dialogs::is_safe_web_url(&source_page_url) {
                     match file_dialogs::open(&source_page_url) {
                         Ok(()) => self.show_notice(
@@ -90,11 +79,11 @@ impl Workbench {
                                     "已开启刷新监听，但未能打开来源页面（{error}），可在详情中手动更新地址"
                                 ),
                             );
-                            self.open_details();
+                            self.open_task_details(task_id);
                         }
                     }
                 } else {
-                    self.open_details();
+                    self.open_task_details(task_id);
                     self.show_notice(
                         "info",
                         "已开启浏览器刷新监听；未记录来源页面，可在详情中手动更新下载地址",
@@ -137,11 +126,16 @@ impl Workbench {
             // task:* 来自任务行（只对选中任务）；tool:* 来自工具菜单（没选中媒体任务时也打开窗口）。
             "task:cast" | "tool:cast" | "task:push_tvbox" | "tool:tvbox" => {
                 let tvbox = matches!(action, "task:push_tvbox" | "tool:tvbox");
-                let task = selected_media_task(
+                let task = selected_task_for(
                     &self.state.borrow(),
                     if tvbox { "push_tvbox" } else { "cast" },
                 )
-                .map(|task| (task.task_id.clone(), task.filename.clone()));
+                .map(|task| {
+                    (
+                        task.task_id.clone(),
+                        crate::task_display_name(task).to_owned(),
+                    )
+                });
                 if task.is_none() && action.starts_with("task:") {
                     return;
                 }
@@ -232,7 +226,6 @@ impl Workbench {
                     .into_iter()
                     .map(|task_id| match action {
                         "play" => CoreCommand::PlayTask { task_id },
-                        "cast" => CoreCommand::CastTask { task_id },
                         _ => CoreCommand::TaskAction {
                             task_id,
                             action: action.into(),
@@ -284,7 +277,34 @@ impl Workbench {
                 }
             }
             "clear_completed" => {
-                self.send(CoreCommand::ClearCompleted);
+                let ids: HashSet<_> = self.state.borrow().visible_completed().cloned().collect();
+                if ids.is_empty() {
+                    return;
+                }
+                if let Some(system) = self.system.borrow().as_ref() {
+                    let weak = Rc::downgrade(self);
+                    system.confirm(
+                        "clear_completed",
+                        "清除已完成记录？",
+                        format!("将从当前列表移除 {} 条已完成记录，保留已下载的文件。\n筛选之外的任务不受影响。", ids.len()),
+                        "清除记录",
+                        true,
+                        Box::new(move || {
+                            if let Some(this) = weak.upgrade() {
+                                // The filter or task status may change while confirmation is open.
+                                let commands: Vec<_> = this.state.borrow().visible_completed()
+                                    .filter(|id| ids.contains(*id))
+                                    .map(|id| CoreCommand::TaskAction {
+                                        task_id: id.clone(),
+                                        action: "delete".into(),
+                                    }).collect();
+                                if !commands.is_empty() {
+                                    this.job(WorkbenchJob::Batch(this.id(), commands));
+                                }
+                            }
+                        }),
+                    );
+                }
             }
             "new" => self.open_editor("new"),
             "new:batch" => self.open_editor("batch"),
@@ -303,21 +323,30 @@ impl Workbench {
                 self.window.set_power_action_pending(false);
                 self.send(CoreCommand::CancelPowerAction);
             }
+            "reset_filter" => {
+                let mut state = self.state.borrow_mut();
+                state.filter = "all".into();
+                state.query.clear();
+                state.rebuild();
+                drop(state);
+                self.window.set_query("".into());
+                if self.window.get_notice_show_all() {
+                    self.clear_notice();
+                }
+                self.render();
+            }
             action if action.starts_with("focus_task:") => {
                 let target_id = &action[11..];
                 let needs_reset = {
                     let state = self.state.borrow();
-                    state.tasks.contains_key(target_id) && !state.is_visible(target_id)
+                    if !state.tasks.contains_key(target_id) {
+                        self.show_notice("warning", "找不到该任务，请刷新列表");
+                        return;
+                    }
+                    !state.is_visible(target_id)
                 };
                 if needs_reset {
-                    {
-                        let mut state = self.state.borrow_mut();
-                        state.filter = "all".into();
-                        state.query.clear();
-                        state.rebuild();
-                    }
-                    self.window.set_query("".into());
-                    self.render();
+                    self.action("reset_filter");
                 }
                 self.state.borrow_mut().select(target_id, false, false);
                 self.render_selection();
@@ -346,6 +375,14 @@ impl Workbench {
                 }
             }
             "export" => {
+                let task_ids = {
+                    let state = self.state.borrow();
+                    if state.tasks.is_empty() {
+                        self.show_notice("info", "没有可导出的任务");
+                        return;
+                    }
+                    state.selected.iter().cloned().collect()
+                };
                 match file_dialogs::files(
                     native_window::hwnd(self.window.window()),
                     file_dialogs::FileDialog::ExportTasks,
@@ -358,7 +395,6 @@ impl Workbench {
                             .and_then(|ext| ext.to_str())
                             .unwrap_or_default()
                             .to_owned();
-                        let task_ids = self.state.borrow().selected.iter().cloned().collect();
                         if self.request(CorePipeRequest::Command {
                             request_id: id,
                             command: CoreCommand::ExportTasks { task_ids, format },
