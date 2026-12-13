@@ -102,7 +102,7 @@ export interface FollowUpStorageArea {
   set(items: Record<string, unknown>): Promise<void>
 }
 
-export function normalizePausedHandoffFollowUp(value: unknown, now: number): PausedHandoffFollowUp | null {
+function normalizePausedHandoffFollowUp(value: unknown, now: number): PausedHandoffFollowUp | null {
   if (!value || typeof value !== 'object') return null
   const item = value as Record<string, unknown>
   const handoffId = String(item.handoffId || '')

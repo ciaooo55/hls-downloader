@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { canHarvestPageLinks, CONTEXT_MENU_IDS, contextMenuCapabilities, pageDownloadUrls } from './contextMenuActions'
+import { canHarvestPageLinks, CONTEXT_MENU_IDS, contextMenuCapabilities } from './contextMenuActions'
+import { pageDownloadUrls } from './selectionLinks'
 
 describe('browser context menu capabilities', () => {
   it('keeps media actions for replayable media and player contexts', () => {

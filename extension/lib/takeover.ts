@@ -8,16 +8,16 @@ export interface EarlyBrowserTakeover {
   frameId: number
   promise: Promise<{ resource: MediaResource, intent?: DownloadClickIntent, bypass?: boolean, offerAttempted?: boolean } | null>
 }
+export function validDownloadIdentity(value: unknown): value is number {
+  return Number.isInteger(value) && Number(value) >= 0
+}
+
 /**
  * Locate an early takeover when the request chain is no longer available.
  * Tab navigation events routinely clear the chain between onHeadersReceived
  * and downloads.onCreated. Some browsers expose the originating tab on the
  * DownloadItem; only a unique URL-and-tab identity match is safe to reuse.
  */
-export function validDownloadIdentity(value: unknown): value is number {
-  return Number.isInteger(value) && Number(value) >= 0
-}
-
 export function findEarlyBrowserTakeoverByUrl(
   candidates: Array<string | undefined>,
   downloadIdentity: { tabId?: unknown, frameId?: unknown },

@@ -5,7 +5,7 @@ import { inspectHlsResource } from '../lib/hlsInspection'
 import { inspectDashResource } from '../lib/dashInspection'
 import { startMainBridge } from '../lib/pageBridge'
 import type { MediaResource } from '../lib/resources'
-import { SITE_RESPONSE_LIMIT, bilibiliPlayinfoCandidates, sameSiteVideoIdentity, shouldInspectSiteResponse, siteManifestCandidates } from '../lib/siteManifest'
+import { SITE_RESPONSE_LIMIT, extractBilibiliPlayinfo, sameSiteVideoIdentity, shouldInspectSiteResponse, siteManifestCandidates } from '../lib/siteManifest'
 import { responseIdentity } from '../lib/requestChain'
 
 export default defineContentScript({
@@ -133,7 +133,7 @@ export default defineContentScript({
       try {
         const playinfo = (window as unknown as { __playinfo__?: unknown }).__playinfo__
         if (!playinfo) return
-        for (const candidate of bilibiliPlayinfoCandidates(pageUrl, playinfo)) {
+        for (const candidate of extractBilibiliPlayinfo(pageUrl, playinfo)) {
           report(candidate.url, candidate.mimeType, candidate.inspection, candidate.videoId, pageUrl, undefined, candidate.audioUrl)
         }
       } catch {}

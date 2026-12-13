@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { shouldReportMediaResponse } from './manifestSniff'
-import { SITE_RESPONSE_LIMIT, bilibiliPageVideoId, bilibiliPlayinfoCandidates, extractBilibiliPlayinfo, isBilibiliAudioTrackMseUrl, isBilibiliFullTrackMseUrl, sameSiteVideoIdentity, shouldInspectSiteResponse, siteManifestCandidates, sitePageVideoId, youtubePageVideoId } from './siteManifest'
+import { SITE_RESPONSE_LIMIT, bilibiliPageVideoId, extractBilibiliPlayinfo, isBilibiliAudioTrackMseUrl, isBilibiliFullTrackMseUrl, sameSiteVideoIdentity, shouldInspectSiteResponse, siteManifestCandidates, sitePageVideoId, youtubePageVideoId } from './siteManifest'
 
 const page = 'https://www.youtube.com/watch?v=video_1'
 const api = 'https://www.youtube.com/youtubei/v1/player?prettyPrint=false'
@@ -114,7 +114,6 @@ describe('scoped site player metadata', () => {
     expect(extracted[0].inspection?.variants?.map(v => v.height)).toEqual([1080, 720])
     expect(extracted[0].inspection?.variants?.every(v => v.audioUrl === audio192)).toBe(true)
     expect(extracted[0].inspection?.playbackUrls).toEqual(expect.arrayContaining([video1080, video720, audio192]))
-    expect(bilibiliPlayinfoCandidates(cnPage, dashPayload)).toEqual(extracted)
 
     // High-FPS tiering + standard AAC audio preference over flac/dolby + fallback when standard AAC is absent.
     const video1080p60 = 'https://upos-sz-mirrorcos.bilivideo.com/upgcxcode/1/2/123-1-30116.m4s?deadline=1900000000'
@@ -152,7 +151,7 @@ describe('scoped site player metadata', () => {
 
     // Progressive durl fallback (common on logged-out /en/video/ pages).
     const mp4Url = 'https://upos-sz-mirrorcos.bilivideo.com/upgcxcode/1/2/123-1-16.mp4?deadline=1900000000'
-    const durlExtracted = bilibiliPlayinfoCandidates(enPage, {
+    const durlExtracted = extractBilibiliPlayinfo(enPage, {
       data: { durl: [{ url: mp4Url, size: 12_345_678, length: 90_000 }] },
     })
     expect(durlExtracted).toHaveLength(1)

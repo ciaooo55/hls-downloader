@@ -1,7 +1,7 @@
 import { findEarlyBrowserTakeoverByUrl, validDownloadIdentity, type EarlyBrowserTakeover } from '../lib/takeover'
 import { browser } from 'wxt/browser'
 import { downloadSelectionKey, localDownloadIntentUrl } from '../lib/resources'
-import { mediaPushRequestId, resolveMediaPushResource, SPLIT_AUDIO_PUSH_ERROR } from '../lib/mediaPush'
+import { MEDIA_PUSH_COPY, mediaPushRequestId, resolveMediaPushResource, SPLIT_AUDIO_PUSH_ERROR, type MediaPushKind } from '../lib/mediaPush'
 import { isSniffCurrentPageCommand, openMediaPanelCommandDispatch, shouldAggregateTabMedia } from '../lib/sniffCommand'
 import { NativeBridge, NativeBridgeError, NativeHostError, isDefiniteUnsentNativeError, type NativePortLike } from '../lib/nativeBridge'
 import { boundedConfidence, canonicalMediaUrl, capturedRequestIdentity, classifyDownload, classifyPlaybackSource, classifyResource, compactResources, isConcreteDownloadMime, isShortLivedMediaSignatureUsable, isSiteHostExcluded, mergeResources, normalizeHost, pageIdentity, pageResourceKey, pruneExpiredResources, replayableRequestHeaders, resourceBelongsToFrame, resourceFingerprint, resourceId, resourceRequestIdentity, shouldTakeover, suggestedResourceFilename, usesShortLivedMediaSignature, type DownloadClickIntent, type MediaResource } from '../lib/resources'
@@ -2043,34 +2043,18 @@ async function requestDownload(
 
 type MediaPushResult = { ok: true; id: string } | { ok: false; error: string }
 
-async function pushToTv(resource: MediaResource): Promise<MediaPushResult> {
-  if (Boolean(resource.audioUrl?.trim())) {
+async function pushMedia(kind: MediaPushKind, resource: MediaResource): Promise<MediaPushResult> {
+  if (resource.audioUrl?.trim()) {
     return { ok: false, error: SPLIT_AUDIO_PUSH_ERROR }
   }
   const pushResource = resolveMediaPushResource(resource)
   const response = await native({
     op: 'media_push',
-    kind: 'tvbox',
+    kind,
     request_id: `media-push-${crypto.randomUUID()}`,
     resource: await resourcePayload(pushResource, undefined, { allowUnverified: true }),
   })
-  const id = mediaPushRequestId(response, 'TVBox 推送')
-  return { ok: true, id }
-}
-
-async function castToDevice(resource: MediaResource): Promise<MediaPushResult> {
-  if (Boolean(resource.audioUrl?.trim())) {
-    return { ok: false, error: SPLIT_AUDIO_PUSH_ERROR }
-  }
-  const pushResource = resolveMediaPushResource(resource)
-  const response = await native({
-    op: 'media_push',
-    kind: 'cast',
-    request_id: `media-push-${crypto.randomUUID()}`,
-    resource: await resourcePayload(pushResource, undefined, { allowUnverified: true }),
-  })
-  const id = mediaPushRequestId(response, '投屏')
-  return { ok: true, id }
+  return { ok: true, id: mediaPushRequestId(response, MEDIA_PUSH_COPY[kind].label) }
 }
 
 function uncertainOffer(requestId: string) {
@@ -2939,10 +2923,6 @@ export default defineBackground(() => {
     WORKER_ALARM_PERIOD_MINUTES,
     import.meta.env.FIREFOX,
   )
-  // Retired per-feature alarms from earlier builds would keep waking this
-  // worker for listeners that no longer exist.
-  void browser.alarms.clear('handoff-tracker').catch(() => undefined)
-  void browser.alarms.clear('resource-badge-refresh').catch(() => undefined)
   browser.alarms.onAlarm.addListener(alarm => {
     if (alarm.name !== WORKER_ALARM_NAME) return
     requestChains.cleanup()
@@ -3364,11 +3344,12 @@ export default defineBackground(() => {
     const capabilities = contextMenuCapabilities(info)
     const url = capabilities.url
     if (!url) return
-    const mediaAction = info.menuItemId === 'hls-cast-link' || info.menuItemId === 'hls-push-tvbox-link'
+    const isCast = info.menuItemId === CONTEXT_MENU_IDS.castLink
+    const mediaAction = isCast || info.menuItemId === CONTEXT_MENU_IDS.pushTvboxLink
     if (mediaAction && !capabilities.media) return
     const kind = classifyResource(url)
       || ((info.mediaType === 'video' || info.mediaType === 'audio') ? classifyPlaybackSource(url) : null)
-      || (info.menuItemId === 'hls-download-link' && /^(?:https?):/i.test(url) ? 'file' : null)
+      || (info.menuItemId === CONTEXT_MENU_IDS.downloadLink && /^https?:/i.test(url) ? 'file' : null)
     if (!kind || /^blob:/i.test(url)) {
       // MSE players expose only a blob: URL in the browser context menu. It is
       // not a downloadable origin; open the correlated player panel instead
@@ -3388,8 +3369,7 @@ export default defineBackground(() => {
       seenAt: Date.now(), evidence: ['context_menu'], owner: 'context-menu', confidence: 0.99,
       replayContext: { method: 'GET', page_url: String(tab?.url || '') },
     }
-    if (info.menuItemId === CONTEXT_MENU_IDS.castLink || info.menuItemId === CONTEXT_MENU_IDS.pushTvboxLink) {
-      const isCast = info.menuItemId === CONTEXT_MENU_IDS.castLink
+    if (mediaAction) {
       void (async () => {
         const splitAudioUrl = await findContextMenuSplitAudioUrl({
           tabId: tab?.id,
@@ -3398,7 +3378,7 @@ export default defineBackground(() => {
           targetUrl: url,
         })
         const targetResource = splitAudioUrl ? { ...resource, audioUrl: splitAudioUrl } : resource
-        const response = isCast ? await castToDevice(targetResource) : await pushToTv(targetResource)
+        const response = await pushMedia(isCast ? 'cast' : 'tvbox', targetResource)
         if (!response.ok) return reportDownloadError(tab?.id, response.error)
       })().catch(error => console.warn(
         isCast ? 'HLS Downloader context cast failed' : 'HLS Downloader context TVBox push failed',
@@ -3625,8 +3605,6 @@ export default defineBackground(() => {
         }
         return {
           ok: failedCount === 0 && sentCount > 0,
-          sent: sentCount,
-          failed: failedCount,
           sentCount,
           failedCount,
           ...(firstError ? { error: firstError } : {}),
@@ -3634,7 +3612,7 @@ export default defineBackground(() => {
         }
       })()
         .then(response => sendResponse(response))
-        .catch(error => sendResponse({ ok: false, sent: 0, failed: rawItems.length, sentCount: 0, failedCount: rawItems.length, error: errorText(error), results: [] }))
+        .catch(error => sendResponse({ ok: false, sentCount: 0, failedCount: rawItems.length, error: errorText(error), results: [] }))
       return true
     }
     if (message?.type === 'handoff-status') {
@@ -3656,13 +3634,6 @@ export default defineBackground(() => {
             || right.order - left.order)
           .map(({ item }) => ({ ...item }))
         sendResponse(ordered)
-      }).catch(() => sendResponse([]))
-      return true
-    }
-    if (message?.type === 'pending-downloads') {
-      const tabId = Number(message.tabId ?? sender.tab?.id ?? -1)
-      void hydrateHandoffTracker().then(() => {
-        sendResponse([...trackedHandoffs.values()].filter(item => item.tabId === tabId && item.status === 'pending'))
       }).catch(() => sendResponse([]))
       return true
     }
@@ -3759,26 +3730,14 @@ export default defineBackground(() => {
         .catch(error => sendResponse({ ok: false, error: errorText(error) }))
       return true
     }
-    if (message?.type === 'push-to-tv') {
+    if (message?.type === 'push-to-tv' || message?.type === 'cast-to-device') {
       const resource = {
         ...message.resource,
         pageUrl: message.resource.pageUrl || sender.url || sender.tab?.url || '',
         tabId: firstValidDownloadIdentity(message.resource.tabId, sender.tab?.id),
         frameId: firstValidDownloadIdentity(message.resource.frameId, sender.frameId),
       }
-      void pushToTv(resource)
-        .then(response => sendResponse(response))
-        .catch(error => sendResponse({ ok: false, error: errorText(error) }))
-      return true
-    }
-    if (message?.type === 'cast-to-device') {
-      const resource = {
-        ...message.resource,
-        pageUrl: message.resource.pageUrl || sender.url || sender.tab?.url || '',
-        tabId: firstValidDownloadIdentity(message.resource.tabId, sender.tab?.id),
-        frameId: firstValidDownloadIdentity(message.resource.frameId, sender.frameId),
-      }
-      void castToDevice(resource)
+      void pushMedia(message.type === 'push-to-tv' ? 'tvbox' : 'cast', resource)
         .then(response => sendResponse(response))
         .catch(error => sendResponse({ ok: false, error: errorText(error) }))
       return true

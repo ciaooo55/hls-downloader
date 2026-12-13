@@ -26,7 +26,7 @@ import {
 } from '../../lib/productCopy'
 import { withDeadline } from '../../lib/asyncDeadline'
 import { waitForDownloadConfirmation } from '../../lib/downloadConfirmation'
-import { mediaPushTerminalResult } from '../../lib/mediaPush'
+import { MEDIA_PUSH_COPY, waitForMediaPushResult, type MediaPushKind } from '../../lib/mediaPush'
 import { formatBitrate, formatBytes, formatDuration } from '../../lib/format'
 import { countPopupCategories, filterPopupResources, type ResourceFilterCategory } from '../../lib/popupFilter'
 import { mountSubtitlePopup } from '../../lib/subtitlePopup'
@@ -806,8 +806,8 @@ async function main() {
     resendBtn.addEventListener('click', () => {
       void send(state.selected, { forceResend: true })
     })
-    pushBtn.addEventListener('click', () => void pushToTv(state.selected))
-    castBtn.addEventListener('click', () => void castToDevice(state.selected))
+    pushBtn.addEventListener('click', () => void pushMedia('tvbox', state.selected))
+    castBtn.addEventListener('click', () => void pushMedia('cast', state.selected))
 
     return article
   }
@@ -1282,62 +1282,30 @@ async function main() {
     renderConnectionStatus()
   }
 
-  const waitForPushResult = async (requestId: string) => {
-    const deadline = Date.now() + 130_000
-    while (Date.now() < deadline) {
-      await new Promise(resolve => setTimeout(resolve, 1_000))
-      const response = await browser.runtime.sendMessage({ type: 'media-push-status', requestId }).catch(() => null)
-      const terminal = mediaPushTerminalResult(response)
-      if (terminal) return terminal
-    }
-    return { status: 'pending', message: '桌面端尚未完成设备选择' }
-  }
-
-  const pushToTv = async (item: MediaResource) => {
-    const key = actionKey(item, 'tvbox')
+  const pushMedia = async (kind: MediaPushKind, item: MediaResource) => {
+    const copy = MEDIA_PUSH_COPY[kind]
+    const key = actionKey(item, kind)
     const current = pushing[key]
     if (current && PUSH_BUSY.has(current)) return
     setError('')
     pushing[key] = 'working'
     renderList()
     try {
-      const response = await browser.runtime.sendMessage({ type: 'push-to-tv', resource: item })
-      if (!response?.ok) throw new Error(response?.error || '电视推送失败')
+      const response = await browser.runtime.sendMessage({ type: copy.messageType, resource: item })
+      if (!response?.ok) throw new Error(response?.error || copy.requestFailed)
       pushing[key] = 'awaiting'
       renderList()
-      const status = await waitForPushResult(String(response.id || ''))
-      if (status.status !== 'done') throw new Error(status.message || '电视推送未完成')
+      const requestId = String(response.id || '')
+      const status = await waitForMediaPushResult(
+        () => browser.runtime.sendMessage({ type: 'media-push-status', requestId }),
+      )
+      if (status.status !== 'done') throw new Error(status.message || copy.unfinished)
       pushing[key] = 'sent'
       setError('')
       setTimeout(() => { delete pushing[key]; renderList() }, 2_000)
     } catch (reason) {
       pushing[key] = 'retry'
-      setError(reason instanceof Error ? reason.message : '推送到电视失败')
-    } finally {
-      renderList()
-    }
-  }
-
-  const castToDevice = async (item: MediaResource) => {
-    const key = actionKey(item, 'cast')
-    const current = pushing[key]
-    if (current && PUSH_BUSY.has(current)) return
-    setError('')
-    pushing[key] = 'working'
-    renderList()
-    try {
-      const response = await browser.runtime.sendMessage({ type: 'cast-to-device', resource: item })
-      if (!response?.ok) throw new Error(response?.error || '投屏请求失败')
-      pushing[key] = 'awaiting'
-      renderList()
-      const status = await waitForPushResult(String(response.id || ''))
-      if (status.status !== 'done') throw new Error(status.message || '投屏未完成')
-      pushing[key] = 'sent'
-      setError('')
-      setTimeout(() => { delete pushing[key]; renderList() }, 2_000)
-    } catch (reason) {
-      pushing[key] = 'retry'
-      setError(reason instanceof Error ? reason.message : '投屏到电视失败')
+      setError(reason instanceof Error ? reason.message : copy.requestFailed)
     } finally {
       renderList()
     }
