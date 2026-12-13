@@ -6915,7 +6915,7 @@ fn scheduler_ticks_do_not_refresh_missing_output_flags_or_emit_updates() {
         .set_output_path(&task_id, output.to_string_lossy().into_owned())
         .unwrap();
     assert!(!coordinator.tasks().unwrap()[0].output_missing);
-    fs::remove_file(output).unwrap();
+    fs::remove_file(&output).unwrap();
     let sequence = coordinator.latest_sequence().unwrap();
     coordinator.pause_tasks_outside_schedule().unwrap();
     coordinator.start_next_queued(false).unwrap();
@@ -6936,6 +6936,21 @@ fn scheduler_ticks_do_not_refresh_missing_output_flags_or_emit_updates() {
         coordinator.tasks().unwrap()[0].output_missing,
         "external snapshots still refresh flags"
     );
+    assert!(
+        !coordinator
+            .lock()
+            .unwrap()
+            .snapshot(&task_id)
+            .unwrap()
+            .playback_ready
+    );
+    fs::write(&output, b"restored").unwrap();
+    let restored = &coordinator.tasks().unwrap()[0];
+    assert!(!restored.output_missing && restored.playback_ready);
+    assert!(restored
+        .available_actions
+        .iter()
+        .any(|action| action == "open"));
     drop(coordinator);
     fs::remove_dir_all(root).unwrap();
 }

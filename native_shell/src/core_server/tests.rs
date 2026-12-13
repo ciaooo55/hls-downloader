@@ -47,6 +47,22 @@ fn product_bootstrap_removes_the_obsolete_first_run_legal_blocker() {
             .unwrap(),
         crate::LEGAL_TERMS_VERSION
     );
+
+    // The packaged first-run database must be equivalent to normal bootstrap.
+    let root = std::env::temp_dir().join(format!("hls-bootstrap-{}", std::process::id()));
+    std::fs::create_dir(&root).unwrap();
+    let path = root.join("data.db");
+    crate::store::seed_server_database(&path).unwrap();
+    let seeded = CoreCoordinator::new(PersistentCore::open(&path).unwrap());
+    assert_eq!(seeded.latest_sequence().unwrap(), seq_after_first);
+    bootstrap_store(&seeded).unwrap();
+    assert_eq!(
+        seeded.latest_sequence().unwrap(),
+        seq_after_first,
+        "first launch should not require a second settings commit"
+    );
+    drop(seeded);
+    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]

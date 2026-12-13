@@ -5,6 +5,10 @@ edition = "2021"
 description = "HLS Downloader 10.1.0 Rust Core, download engines, IPC, and Native Messaging"
 publish = false
 
+[build-dependencies]
+hls-protocol = { path = "../crates/protocol" }
+rusqlite = { version = "0.41.1", features = ["bundled"] }
+
 [dependencies]
 aes = "0.9.2"
 sha1 = "0.11.0"

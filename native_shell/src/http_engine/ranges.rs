@@ -2,6 +2,18 @@
 
 use super::*;
 
+// A panicking worker can leave an active range behind. Peers waiting for scheduler
+// idle must stop even if the coordinator is joining a different worker first.
+struct StopOnWorkerPanic<'a>(&'a AtomicBool);
+
+impl Drop for StopOnWorkerPanic<'_> {
+    fn drop(&mut self) {
+        if thread::panicking() {
+            self.0.store(true, Ordering::SeqCst);
+        }
+    }
+}
+
 pub(super) fn download_ranges(job: &Job, session_accept_ranges: bool) -> Result<(), EngineError> {
     remove_active_ranges(&job.progress);
     let total = job.total;
@@ -9,7 +21,7 @@ pub(super) fn download_ranges(job: &Job, session_accept_ranges: bool) -> Result<
         return download_sequential(job, None, false);
     }
     let workers = job.connections.clamp(1, 64);
-    // 待办范围优先；尾部分流仍需显式启用和可靠校验器，等待真实传输验证。
+    // 先领取待办范围，只有队列耗尽后才考虑协助仍在传输的分段。
     let chunk = range_chunk_size(total, workers, job.chunk_bytes);
     let mut ranges = Vec::new();
     let mut start = 0u64;
@@ -101,6 +113,7 @@ pub(super) fn download_ranges(job: &Job, session_accept_ranges: bool) -> Result<
         let failed = Arc::clone(&failed);
         let stop = Arc::clone(&stop);
         handles.push(thread::spawn(move || {
+            let _guard = StopOnWorkerPanic(&stop);
             let _network = set_media_network_scope(network_scope);
             crate::net_policy::with_network_policy(network_policy, || {
                 crate::net_policy::with_throttle_context(throttle, || {
@@ -111,7 +124,7 @@ pub(super) fn download_ranges(job: &Job, session_accept_ranges: bool) -> Result<
                         downloaded,
                         completed,
                         failed,
-                        stop,
+                        Arc::clone(&stop),
                         fresh_start,
                     )
                 })
@@ -159,14 +172,20 @@ pub(super) fn download_ranges(job: &Job, session_accept_ranges: bool) -> Result<
         }
     });
     let mut fallback_response = None;
+    let mut worker_panicked = false;
     for handle in handles {
-        if let Ok(Some(response)) = handle.join() {
-            fallback_response = Some(response);
+        match handle.join() {
+            Ok(Some(response)) => fallback_response = Some(response),
+            Ok(None) => {}
+            Err(_) => worker_panicked = true,
         }
     }
     stop.store(true, Ordering::SeqCst);
     let _ = progress.join();
     remove_active_ranges(&job.progress);
+    if worker_panicked {
+        return Err(EngineError::Failed("下载分段线程异常退出，请重试".into()));
+    }
     if let Some(code) = failed.lock().unwrap_or_else(|err| err.into_inner()).take() {
         // 从零开始的下载遇到"服务器根本不支持 Range"时，退回单流整包下载：
         // 已启动的 worker 全部join 完毕，不会有并发写；download_sequential 会重建输出文件。
@@ -619,12 +638,11 @@ pub(super) fn fetch_range(
                 "Content-Range response length mismatch".into(),
             ));
         }
-        progress
-            .lock()
-            .unwrap_or_else(|err| err.into_inner())
-            .splittable = true;
         if scheduler.split_minimum.is_some() {
-            scheduler.wake.notify_all();
+            progress
+                .lock()
+                .unwrap_or_else(|err| err.into_inner())
+                .start_split_sample();
         }
         let mut reader = fetched.body;
         if file.seek(SeekFrom::Start(cursor)).is_err() {
@@ -711,15 +729,22 @@ pub(super) fn fetch_range(
                     }
                 }
             }
+            let mut waited_for_budget = false;
             if take > 0 {
-                if let Err(error) =
-                    crate::net_policy::consume(take, || check_range_control(job, stop))
-                {
+                if let Err(error) = crate::net_policy::consume(take, || {
+                    // 仅在限速或配额实际阻塞时暂停分流。其他连接也受同一预算约束。
+                    if !waited_for_budget && scheduler.split_minimum.is_some() {
+                        progress
+                            .lock()
+                            .unwrap_or_else(|err| err.into_inner())
+                            .split_sample = None;
+                        waited_for_budget = true;
+                    }
+                    check_range_control(job, stop)
+                }) {
                     persist_range_progress(job, file, completed, start, cursor)?;
                     return Err(error);
                 }
-            }
-            if take > 0 {
                 let write_started = Instant::now();
                 if file.write_all(&buffer[..take]).is_err() {
                     return Err(EngineErrorCode::Failed("write failed".into()));
@@ -732,6 +757,9 @@ pub(super) fn fetch_range(
                 let mut state = progress.lock().unwrap_or_else(|err| err.into_inner());
                 state.cursor = cursor;
                 state.reserved_until = cursor;
+                if waited_for_budget {
+                    state.start_split_sample();
+                }
             }
             downloaded.fetch_add(take as u64, Ordering::SeqCst);
             if durable_checkpoint_due(

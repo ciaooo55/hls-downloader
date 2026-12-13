@@ -300,20 +300,13 @@ pub(super) fn save_completed_ranges(
     });
     let path = completed_ranges_path(job);
     let tmp = path.with_extension("json.tmp");
-    let mut file = OpenOptions::new()
-        .create(true)
-        .truncate(true)
-        .write(true)
-        .open(&tmp)
-        .map_err(|err| EngineErrorCode::Failed(format!("checkpoint open failed: {err}")))?;
     let text = payload.to_string();
-    file.write_all(text.as_bytes())
-        .map_err(|err| EngineErrorCode::Failed(format!("checkpoint write failed: {err}")))?;
-    file.flush()
-        .map_err(|err| EngineErrorCode::Failed(format!("checkpoint flush failed: {err}")))?;
-    file.sync_all()
-        .map_err(|err| EngineErrorCode::Failed(format!("checkpoint sync failed: {err}")))?;
-    drop(file);
+    crate::atomic_replace::write_staged(
+        &tmp,
+        text.as_bytes(),
+        OpenOptions::new().create(true).truncate(true),
+    )
+    .map_err(|err| EngineErrorCode::Failed(format!("checkpoint write failed: {err}")))?;
     crate::atomic_replace::replace_file(&tmp, &path)
         .map_err(|err| EngineErrorCode::Failed(format!("checkpoint replace failed: {err}")))?;
     // 进程内读者（Core 进度绘制、边播边下）读内存副本，不再每次打开解析检查点文件。

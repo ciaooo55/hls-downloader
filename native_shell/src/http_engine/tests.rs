@@ -431,7 +431,7 @@ fn active_split_selects_largest_safe_tail_after_pending_and_connection_gates() {
     let first = scheduler.claim(0).unwrap();
     {
         let mut p = first.progress.lock().unwrap();
-        p.splittable = true;
+        p.split_sample = Some((Instant::now() - Duration::from_secs(2), 0));
         p.cursor = 100;
         p.reserved_until = 1700;
     }
@@ -440,7 +440,7 @@ fn active_split_selects_largest_safe_tail_after_pending_and_connection_gates() {
     {
         let mut p = second.progress.lock().unwrap();
         assert_eq!((p.cursor, p.stop), (2000, 2999));
-        p.splittable = true;
+        p.split_sample = Some((Instant::now() - Duration::from_secs(2), 2000));
         p.cursor = 2100;
         p.reserved_until = 2200;
     }
@@ -465,10 +465,13 @@ fn active_split_preserves_reserved_read_and_never_overlaps_tail() {
     );
     {
         let mut progress = original.progress.lock().unwrap();
-        progress.splittable = true;
+        progress.start_split_sample();
         progress.cursor = 100;
         progress.reserved_until = 400;
     }
+    assert!(scheduler.claim(1).is_none(), "leave a fresh response alone");
+    original.progress.lock().unwrap().split_sample =
+        Some((Instant::now() - Duration::from_secs(2), 0));
     let tail = scheduler.claim(1).unwrap();
     let first = original.progress.lock().unwrap();
     let second = tail.progress.lock().unwrap();
@@ -483,12 +486,16 @@ fn active_split_preserves_reserved_read_and_never_overlaps_tail() {
     drop(second);
     drop(first);
     scheduler.complete(tail.id);
+    assert!(
+        scheduler.claim(1).is_none(),
+        "do not split the same response twice in a burst"
+    );
     {
         let mut p = original.progress.lock().unwrap();
         // 已结束的读操作可能仍保留较大的预留区；下一次 fetch 必须原子重置。
         assert_eq!(p.begin_fetch(), (100, 699));
         assert_eq!(p.reserved_until, p.cursor);
-        assert!(!p.splittable);
+        assert!(p.split_sample.is_none());
     }
     assert!(
         scheduler.claim(1).is_none(),
@@ -497,7 +504,7 @@ fn active_split_preserves_reserved_read_and_never_overlaps_tail() {
     {
         let mut p = original.progress.lock().unwrap();
         // 新流式响应校验成功后重新开放，并重新预留正在读/写的区间。
-        p.splittable = true;
+        p.split_sample = Some((Instant::now() - Duration::from_secs(2), 100));
         p.reserved_until = 400;
     }
     let tail = scheduler.claim(1).unwrap();
@@ -509,10 +516,37 @@ fn active_split_preserves_reserved_read_and_never_overlaps_tail() {
     assert!(p.stop >= p.reserved_until);
     drop(p);
     scheduler.complete(tail.id);
+    original.progress.lock().unwrap().split_sample =
+        Some((Instant::now() - Duration::from_secs(2), 100));
     assert!(
         scheduler.claim(1).is_none(),
         "both halves must meet the minimum"
     );
+}
+
+#[test]
+fn active_split_leaves_a_nearly_finished_transfer_alone_but_helps_if_it_stalls() {
+    let mut scheduler = RangeScheduler::new(
+        vec![WorkRange {
+            start: 0,
+            end: 2999,
+        }],
+        2,
+    );
+    scheduler.split_minimum = Some(100);
+    let active = scheduler.claim(0).unwrap();
+    {
+        let mut p = active.progress.lock().unwrap();
+        p.split_sample = Some((Instant::now() - Duration::from_secs(2), 0));
+        p.cursor = 2000;
+        p.reserved_until = 2200;
+    }
+    assert!(scheduler.claim(1).is_none());
+    // 原连接长时间没有新进度，保持相同偏移也应能重新获得协助。
+    active.progress.lock().unwrap().split_sample =
+        Some((Instant::now() - Duration::from_secs(8), 0));
+    let helper = scheduler.claim(1).unwrap();
+    assert_eq!(helper.progress.lock().unwrap().cursor, 2600);
 }
 
 #[test]
@@ -4911,8 +4945,9 @@ fn active_split_allows_same_session_splitting_when_server_accepts_ranges_without
 
 #[test]
 fn same_session_tail_split_without_etag_completes_exact_body() {
-    let total_len = 1024 * 1024usize;
-    let body: &'static [u8] = Box::leak(
+    let total_len = 8 * 1024 * 1024usize;
+    let last_start = total_len - range_chunk_size(total_len as u64, 2, total_len as u64) as usize;
+    let body: Arc<[u8]> = Arc::from(
         (0..total_len)
             .map(|index| ((index * 31 + 7) % 251) as u8)
             .collect::<Vec<_>>()
@@ -4922,13 +4957,19 @@ fn same_session_tail_split_without_etag_completes_exact_body() {
     let addr = listener.local_addr().unwrap();
     let range_requests = Arc::new(Mutex::new(Vec::<(usize, usize)>::new()));
     let recorded = Arc::clone(&range_requests);
-    let tail_split_seen = Arc::new(AtomicBool::new(false));
-    let server_split_seen = Arc::clone(&tail_split_seen);
+    let server_body = Arc::clone(&body);
+    let helper = Arc::new((Mutex::new(false), Condvar::new()));
+    let done = Arc::new(AtomicBool::new(false));
+    let server_done = Arc::clone(&done);
 
-    thread::spawn(move || {
+    let server = thread::spawn(move || {
         while let Ok((stream, _)) = listener.accept() {
+            let body = Arc::clone(&server_body);
             let recorded = Arc::clone(&recorded);
-            let split_seen = Arc::clone(&server_split_seen);
+            let split_seen = Arc::clone(&helper);
+            if server_done.load(Ordering::Acquire) {
+                break;
+            }
             thread::spawn(move || {
                 let mut reader = BufReader::new(stream.try_clone().unwrap());
                 let mut request_line = String::new();
@@ -4963,8 +5004,9 @@ fn same_session_tail_split_without_etag_completes_exact_body() {
                 let start: usize = start_s.parse().unwrap();
                 let end: usize = end_s.parse::<usize>().unwrap().min(body.len() - 1);
                 recorded.lock().unwrap().push((start, end));
-                if start > 0 && end == body.len() - 1 {
-                    split_seen.store(true, Ordering::SeqCst);
+                if start > last_start && end == body.len() - 1 {
+                    *split_seen.0.lock().unwrap() = true;
+                    split_seen.1.notify_one();
                 }
                 let slice = &body[start..=end];
                 // Explicitly advertise Accept-Ranges: bytes + Content-Length, NO ETag / Last-Modified.
@@ -4976,22 +5018,18 @@ fn same_session_tail_split_without_etag_completes_exact_body() {
                 if stream.write_all(header.as_bytes()).is_err() {
                     return;
                 }
-                // Pace the first full-file chunk briefly so worker 1 can tail-split it.
-                if start == 0 && end == body.len() - 1 {
-                    let mut offset = 0;
-                    while offset < slice.len() {
-                        let step = (64 * 1024).min(slice.len() - offset);
-                        if stream.write_all(&slice[offset..offset + step]).is_err() {
-                            return;
-                        }
-                        offset += step;
-                        if !split_seen.load(Ordering::SeqCst) {
-                            thread::sleep(Duration::from_millis(15));
-                        }
-                    }
-                } else {
-                    let _ = stream.write_all(slice);
+                // Hold the last scheduled range until a helper requests part of it.
+                if start == last_start {
+                    let _wait = split_seen
+                        .1
+                        .wait_timeout_while(
+                            split_seen.0.lock().unwrap(),
+                            Duration::from_secs(8),
+                            |seen| !*seen,
+                        )
+                        .unwrap();
                 }
+                let _ = stream.write_all(slice);
             });
         }
     });
@@ -5000,15 +5038,19 @@ fn same_session_tail_split_without_etag_completes_exact_body() {
     let (mut job, dir) = temp_job(&url, false, 0, 2);
     job.etag.clear();
     job.last_modified.clear();
-    // Force a single initial pending chunk so worker 1 MUST use dynamic tail-splitting.
     job.chunk_bytes = total_len as u64;
-    run_job(&job).unwrap();
-
-    assert_eq!(fs::read(&job.output).unwrap(), body);
+    let result = run_job(&job);
+    done.store(true, Ordering::Release);
+    TcpStream::connect(addr).unwrap();
+    server.join().unwrap();
+    result.unwrap();
+    assert!(fs::read(&job.output).unwrap() == body.as_ref());
+    let requests = range_requests.lock().unwrap();
     assert!(
-        tail_split_seen.load(Ordering::SeqCst),
-        "expected dynamic tail-split without ETag, requests={:?}",
-        range_requests.lock().unwrap()
+        requests
+            .iter()
+            .any(|&(start, end)| start > last_start && end == total_len - 1),
+        "expected dynamic tail-split without ETag, requests={requests:?}"
     );
     let _ = fs::remove_dir_all(dir);
 }
@@ -6556,7 +6598,9 @@ fn system_proxy_direct_enforces_ssrf_blocking_ip_pinning_and_lan_dns_scope() {
                 let mut out = Vec::new();
                 res.body.read_to_end(&mut out).unwrap();
                 assert_eq!(out, b"ok");
-                let args = fs::read_to_string(case_dir.join("args.txt")).unwrap();
+                // cmd.exe writes paths in its local code page. Only the ASCII flags matter here.
+                let raw_args = fs::read(case_dir.join("args.txt")).unwrap();
+                let args = String::from_utf8_lossy(&raw_args);
                 assert!(
                     args.contains("--resolve *:8080:93.184.216.34") && !args.contains("127.0.0.1"),
                     "curl must pin only public IP and strip loopback: {args}"

@@ -62,6 +62,12 @@ impl CoreServer {
                 );
             }
         };
+        // The normal open and bootstrap path also handles directories without staging support.
+        if crate::store::seed_server_database(path.as_ref()).is_ok() {
+            mark("seed_checked");
+        } else {
+            mark("seed_fallback");
+        }
         let coordinator = CoreCoordinator::new(PersistentCore::open(path)?);
         mark("database_open");
         bootstrap_store(&coordinator)?;

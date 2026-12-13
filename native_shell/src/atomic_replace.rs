@@ -4,6 +4,32 @@ use std::io;
 use std::thread;
 use std::time::Duration;
 
+/// Write a small staging file durably before publishing it by rename.
+pub(crate) fn write_staged(
+    path: &std::path::Path,
+    bytes: &[u8],
+    options: &mut std::fs::OpenOptions,
+) -> io::Result<()> {
+    use std::io::Write;
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        options.custom_flags(windows_sys::Win32::Storage::FileSystem::FILE_FLAG_WRITE_THROUGH);
+    }
+    let mut file = options.write(true).open(path)?;
+    let result = (|| {
+        file.write_all(bytes)?;
+        #[cfg(not(windows))]
+        file.sync_all()?;
+        Ok(())
+    })();
+    drop(file);
+    if result.is_err() {
+        let _ = std::fs::remove_file(path);
+    }
+    result
+}
+
 /// Rename within one filesystem, replacing the destination only on success.
 pub(crate) fn replace_file(
     source: &std::path::Path,

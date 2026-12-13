@@ -229,6 +229,55 @@ fn settings_use_typed_fallbacks_for_invalid_values() {
 }
 
 #[test]
+fn first_open_seeds_a_complete_wal_database_and_preserves_existing_files() {
+    let root = std::env::temp_dir().join(format!(
+        "hls-seed-{}-{}",
+        std::process::id(),
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    fs::create_dir(&root).unwrap();
+    let path = root.join("data.db");
+    let journal = root.join("data.db-journal");
+    fs::write(&journal, b"pending").unwrap();
+    seed_server_database(&path).unwrap();
+    assert!(!path.exists());
+    fs::remove_file(journal).unwrap();
+
+    // Inspect before CoreStore::open gets a chance to repair an incomplete template.
+    seed_server_database(&path).unwrap();
+    let db = Connection::open(&path).unwrap();
+    let text = |sql| {
+        db.query_row(sql, [], |row| row.get::<_, String>(0))
+            .unwrap()
+    };
+    assert_eq!(text("PRAGMA integrity_check"), "ok");
+    assert_eq!(text("PRAGMA journal_mode"), "wal");
+    let tasks: i64 = db
+        .query_row("SELECT count(*) FROM tasks", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(tasks, 0);
+    let version: u32 = db
+        .query_row("PRAGMA user_version", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(version, CURRENT_SCHEMA_VERSION);
+    db.execute_batch("CREATE TABLE sentinel(value TEXT); INSERT INTO sentinel VALUES ('keep');")
+        .unwrap();
+    drop(db);
+    seed_server_database(&path).unwrap();
+    let store = CoreStore::open(&path).unwrap();
+    let saved: String = store
+        .connection
+        .query_row("SELECT value FROM sentinel", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(saved, "keep");
+    drop(store);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn settings_are_typed_and_persistent() {
     let root = std::env::temp_dir().join(format!(
         "hls-v7-settings-reopen-{}-{}",
@@ -484,11 +533,12 @@ fn critical_commits_use_full_sync_and_restore_normal_after_rollback() {
     store
         .apply_events(&[event(
             4,
-            CoreEvent::BrowserStatus {
-                connected: true,
-                version: "fixture".into(),
-                browser: "edge".into(),
-                message: String::new(),
+            CoreEvent::TaskProgress {
+                snapshot: crate::TaskSnapshot {
+                    task_id: "other-task".into(),
+                    status: "downloading".into(),
+                    ..Default::default()
+                },
             },
         )])
         .unwrap();
@@ -661,6 +711,19 @@ fn ephemeral_telemetry_events_do_not_commit_sqlite_writes() {
     assert_eq!(ping_events.len(), 1);
     assert!(matches!(ping_events[0].event, CoreEvent::Ready { .. }));
     assert!(!is_durable_event(&ping_events[0].event));
+    let hello = core
+        .handle(CoreCommand::BrowserHello {
+            version: "fixture".into(),
+            browser: "edge".into(),
+        })
+        .unwrap();
+    assert!(matches!(
+        hello[0].event,
+        CoreEvent::BrowserStatus {
+            connected: true,
+            ..
+        }
+    ));
 
     let ephemeral_events = [
         CoreEvent::Toast {
@@ -688,6 +751,8 @@ fn ephemeral_telemetry_events_do_not_commit_sqlite_writes() {
 
     let mut expected_seq = base_seq + 1;
     assert_eq!(ping_events[0].sequence, expected_seq);
+    expected_seq += 1;
+    assert_eq!(hello[0].sequence, expected_seq);
     for event in ephemeral_events {
         assert!(!is_durable_event(&event), "expected non-durable: {event:?}");
         let emitted = core.emit(event).unwrap();
@@ -705,18 +770,21 @@ fn ephemeral_telemetry_events_do_not_commit_sqlite_writes() {
 
     // Subscribers still see every monotonic sequence in the runtime ring buffer.
     let batch = core.events_after(base_seq, 32);
-    assert_eq!(batch.len(), 6);
+    assert_eq!(batch.len(), 7);
     assert_eq!(batch.last().unwrap().sequence, expected_seq);
 
     // Zero SQLite disk commits occurred during the entire idle/telemetry sequence.
     assert_eq!(
         data_version(),
         baseline_version,
-        "ephemeral Ready/Toast/ProbeResult/TaskLog/UiShow/UiReady must not write to SQLite"
+        "idle pings and ephemeral notifications must not write to SQLite"
     );
 
     drop(observer);
     drop(core);
+    let reopened = CoreStore::open(&database).unwrap();
+    assert_eq!(reopened.latest_sequence().unwrap(), expected_seq);
+    drop(reopened);
     let _ = fs::remove_dir_all(root);
 }
 
