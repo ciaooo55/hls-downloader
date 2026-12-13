@@ -117,19 +117,3 @@ pub(super) fn push_period_map(text: &mut String, file: &Path) {
         playlist_leaf(file)
     ));
 }
-
-pub(super) fn playlist_leaf(path: &Path) -> String {
-    let name = path
-        .file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or("seg.bin");
-    if name
-        .chars()
-        .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '-' | '_'))
-        && !name.contains("..")
-    {
-        name.to_string()
-    } else {
-        "seg.bin".into()
-    }
-}

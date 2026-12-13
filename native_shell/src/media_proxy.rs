@@ -78,7 +78,7 @@ fn is_always_forbidden_media_ip(ip: std::net::IpAddr) -> bool {
     }
 }
 
-fn is_loopback_media_host(host: &str) -> bool {
+pub(crate) fn is_loopback_media_host(host: &str) -> bool {
     let trimmed = host.trim_end_matches('.').trim_matches(['[', ']']);
     if let Ok(ip) = trimmed.parse::<std::net::IpAddr>() {
         return match ip {
@@ -741,14 +741,6 @@ fn expand_template(
     Ok(out)
 }
 
-fn xml_escape(text: &str) -> String {
-    text.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('"', "&quot;")
-        .replace('\'', "&apos;")
-        .replace('>', "&gt;")
-}
-
 fn rewrite_dash(
     text: &str,
     base: &str,
@@ -891,7 +883,7 @@ fn rewrite_dash(
             };
             appended.push_str(&format!(
                 "<{prefix}BaseURL>{}</{prefix}BaseURL>",
-                xml_escape(&rewrite(&effective_base, false)?)
+                crate::cast::xml_escape(&rewrite(&effective_base, false)?)
             ));
             let template_element = name == "SegmentTemplate";
             appended.push_str(&format!("<{prefix}{name}"));
@@ -901,7 +893,10 @@ fn rewrite_dash(
                 } else {
                     value.to_string()
                 };
-                appended.push_str(&format!(" {attr_name}=\"{}\"", xml_escape(&value)));
+                appended.push_str(&format!(
+                    " {attr_name}=\"{}\"",
+                    crate::cast::xml_escape(&value)
+                ));
             }
             appended.push('>');
             for nodes in children.values() {
@@ -919,7 +914,7 @@ fn rewrite_dash(
                             let span = attribute.range_value();
                             local_edits.push((
                                 span.start - node.range().start..span.end - node.range().start,
-                                xml_escape(&rewrite(attribute.value(), false)?),
+                                crate::cast::xml_escape(&rewrite(attribute.value(), false)?),
                             ));
                         }
                     }
@@ -934,7 +929,7 @@ fn rewrite_dash(
             }
             appended.push_str(&format!(
                 "<{prefix}BaseURL>{}</{prefix}BaseURL>",
-                xml_escape(&route(effective_base, false)?)
+                crate::cast::xml_escape(&route(effective_base, false)?)
             ));
         }
         remaining_output = remaining_output
@@ -989,7 +984,7 @@ fn rewrite_dash(
             }) {
                 edits.push((
                     attr.range_value(),
-                    xml_escape(&route(
+                    crate::cast::xml_escape(&route(
                         crate::media::resolve_http_uri(base, attr.value()),
                         false,
                     )?),

@@ -139,15 +139,8 @@ pub(crate) fn validate(source: &Value) -> Result<(), String> {
 }
 
 fn is_loopback_media_url(url: &str) -> bool {
-    let Some(auth) = crate::net_policy::parse_url_authority(url) else {
-        return false;
-    };
-    let host = auth.host.trim_matches(['[', ']']);
-    if host.eq_ignore_ascii_case("localhost") {
-        return true;
-    }
-    host.parse::<std::net::IpAddr>()
-        .is_ok_and(|ip| ip.is_loopback())
+    crate::net_policy::parse_url_authority(url)
+        .is_some_and(|auth| crate::media_proxy::is_loopback_media_host(&auth.host))
 }
 
 fn build_ffmpeg_no_proxy(proxy_bypass: &str) -> String {
