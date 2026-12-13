@@ -29,6 +29,15 @@ pub struct ResourceTools {
     id: Rc<dyn Fn() -> u64>,
 }
 
+fn crawl_status(status: &str) -> &str {
+    match status {
+        "discovering" => "正在发现资源",
+        "ready" => "已就绪",
+        "paused" => "已暂停",
+        other => other,
+    }
+}
+
 impl ResourceTools {
     pub fn keeps_ui_alive(&self) -> bool {
         self.window.window().is_visible() || self.pending.get().is_some()
@@ -616,7 +625,7 @@ impl ResourceTools {
                     format!(
                         "{} · {}",
                         crate::safe_display_url(&p.spec.entry_url),
-                        p.status
+                        crawl_status(&p.status)
                     )
                     .into()
                 })
@@ -645,11 +654,15 @@ impl ResourceTools {
         self.window.set_creating(false);
         self.window.set_summary(
             format!(
-                "{} · 已访问 {} 页 · {} 个资源 · {}",
-                project.status,
+                "{} · 已访问 {} 页 · {} 个资源{}",
+                crawl_status(&project.status),
                 project.visited_pages,
                 project.resources.len(),
-                project.reason
+                if project.reason.is_empty() {
+                    String::new()
+                } else {
+                    format!(" · {}", project.reason)
+                }
             )
             .into(),
         );
@@ -661,7 +674,12 @@ impl ResourceTools {
                 label: crate::safe_display_url(&r.url).into(),
                 detail: format!(
                     "{} · {} {}",
-                    r.kind,
+                    match r.kind.as_str() {
+                        "page" => "网页",
+                        "style" => "样式表",
+                        "file" => "文件",
+                        other => other,
+                    },
                     if r.saved {
                         "已保存"
                     } else if r.selected {

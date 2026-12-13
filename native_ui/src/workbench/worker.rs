@@ -46,6 +46,7 @@ pub(super) fn execute_workbench_job<C>(
                 }),
             WorkbenchJob::Batch(request_id, commands) => {
                 let mut events = Vec::new();
+                let multiple = commands.len() > 1;
                 for (index, command) in commands.into_iter().enumerate() {
                     match send(
                         client,
@@ -54,7 +55,18 @@ pub(super) fn execute_workbench_job<C>(
                             command,
                         },
                     ) {
-                        Ok(CorePipeResponse::Events { events: result, .. }) => {
+                        Ok(CorePipeResponse::Events {
+                            events: mut result, ..
+                        }) => {
+                            if multiple {
+                                for event in &mut result {
+                                    if let CoreEvent::DuplicateOffered { message, .. }
+                                    | CoreEvent::Error { message, .. } = &mut event.event
+                                    {
+                                        *message = format!("第 {} 项：{message}", index + 1);
+                                    }
+                                }
+                            }
                             events.extend(result);
                         }
                         Ok(CorePipeResponse::Error { message, .. }) => {

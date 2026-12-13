@@ -168,6 +168,19 @@ pub(crate) fn status_eq(status: &str, expected: hls_client::TaskStatus) -> bool 
     hls_client::TaskStatus::parse(status) == Some(expected)
 }
 
+/// Crawl files use hashed disk names; early failures may have only a title.
+pub(crate) fn task_display_name(task: &TaskSnapshot) -> &str {
+    [
+        &task.crawl_source_name,
+        &task.filename,
+        &task.title,
+        &task.task_id,
+    ]
+    .into_iter()
+    .find(|name| !name.is_empty())
+    .map_or("", String::as_str)
+}
+
 pub(crate) fn task_status_label(status: &str) -> &str {
     match hls_client::TaskStatus::parse(status) {
         Some(kind) => kind.label(),
@@ -250,47 +263,37 @@ pub(crate) fn build_segment_blocks(task: &TaskSnapshot) -> Vec<SegmentBlock> {
 }
 
 pub(crate) fn format_connection_summary(task: &TaskSnapshot) -> String {
-    let hint = task.connection_hint.trim();
-    let header = if hint.is_empty() {
-        format!(
+    if task.total_ranges > 0 {
+        return format!(
             "{} 个活动连接 · 已完成 {}/{} 分段",
             task.active_workers, task.completed_ranges, task.total_ranges
-        )
-    } else {
-        format!(
-            "{} 个活动连接 · 已完成 {}/{} 分段 · {hint}",
-            task.active_workers, task.completed_ranges, task.total_ranges
-        )
-    };
-    if task.connection_parts.is_empty() {
-        return header;
+        );
     }
-    let max_shown = 16usize;
-    let mut lines = Vec::with_capacity(task.connection_parts.len().min(max_shown) + 2);
-    lines.push(header);
-    for (index, part) in task.connection_parts.iter().enumerate().take(max_shown) {
-        let state_label = match part.state.as_str() {
-            "done" => "已完成",
-            "active" => "传输中",
-            "queued" => "待分配",
-            other => other,
-        };
-        lines.push(format!(
-            "分段 #{:02}  {} – {}（已落盘 {}）· {}",
-            index + 1,
-            format_bytes(part.start),
-            format_bytes(part.end),
-            format_bytes(part.done),
-            state_label
-        ));
+    if task.active_workers > 0 {
+        return format!("{} 个活动连接", task.active_workers);
     }
-    if task.connection_parts.len() > max_shown {
-        lines.push(format!(
-            "… 其余 {} 个分段已在上方动态分段条中汇总显示",
-            task.connection_parts.len() - max_shown
-        ));
-    }
-    lines.join("\n")
+    task.connection_hint.trim().to_owned()
+}
+
+pub(crate) fn build_connection_rows(task: &TaskSnapshot) -> Vec<ConnectionRow> {
+    task.connection_parts
+        .iter()
+        .take(16)
+        .map(|part| ConnectionRow {
+            range_label: format!("{} – {}", format_bytes(part.start), format_bytes(part.end))
+                .into(),
+            written: format_bytes(part.done).into(),
+            state: part.state.as_str().into(),
+            label: match part.state.as_str() {
+                "done" => "已完成",
+                "active" => "传输中",
+                "queued" => "待分配",
+                "retrying" => "重试中",
+                other => other,
+            }
+            .into(),
+        })
+        .collect()
 }
 
 pub(crate) fn format_speed(bytes_per_sec: u64) -> String {

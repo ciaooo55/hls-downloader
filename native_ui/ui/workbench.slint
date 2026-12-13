@@ -80,7 +80,7 @@ component HeaderCell inherits Rectangle {
     if !root.sortable: Text {
         x: root.label-x; width: max(0px, parent.width - root.label-x - 6px);
         height: parent.height; text: root.label; color: Tokens.muted;
-        font-size: Tokens.text-caption; font-weight: 600; letter-spacing: 0.3px;
+        font-size: Tokens.text-caption; font-weight: 600;
         overflow: elide; vertical-alignment: center;
     }
     if root.sortable: control := FocusScope {
@@ -107,7 +107,7 @@ component HeaderCell inherits Rectangle {
             spacing: 4px; alignment: start;
             Text {
                 text: root.label; color: root.sort-direction != "" || touch.has-hover ? Tokens.ink : Tokens.muted;
-                font-size: Tokens.text-caption; font-weight: 600; letter-spacing: 0.3px;
+                font-size: Tokens.text-caption; font-weight: 600;
                 vertical-alignment: center; overflow: elide;
                 animate color { duration: Tokens.motion-fast; }
             }
@@ -168,6 +168,7 @@ export component WorkbenchWindow inherits Window {
     in-out property <bool> power-action-pending: false;
     in property <string> notice;
     in property <string> notice-tone: "info";
+    in property <bool> notice-show-all;
     callback dismiss-notice();
     in property <string> heading: "全部任务";
     in property <int> selected-count;
@@ -193,7 +194,7 @@ export component WorkbenchWindow inherits Window {
     out property <bool> compact-task-rows: table-viewport < 820px;
     // 浮动批量条/通知占住卡片底部的高度：列表在最后一行下面留出同样的空白，最后一行能滚到它们上方。
     private property <length> floating-inset: (root.selected-count > 0 ? 52px : 0px) + (root.notice != "" ? 48px : 0px);
-    out property <length> row-height: compact-task-rows ? 76px : 52px;
+    out property <length> row-height: compact-task-rows ? 76px : 60px;
     out property <bool> box-selecting: false;
     out property <length> task-scroll-y: 0px;
     private property <int> drag-source-index: -1;
@@ -229,6 +230,7 @@ export component WorkbenchWindow inherits Window {
     in property <string> inspector-logs;
     in property <string> inspector-speed-stats;
     in property <float> inspector-progress;
+    in property <bool> inspector-progress-known;
     in property <[SegmentBlock]> inspector-segments;
     in property <[float]> inspector-speed-history;
     in property <bool> inspector-can-open-folder;
@@ -303,10 +305,20 @@ export component WorkbenchWindow inherits Window {
                     animate width { duration: Tokens.motion; easing: ease-out; }
                     VerticalLayout {
                         spacing: 0px;
+                        HorizontalLayout {
+                            height: 56px; spacing: 8px;
+                            padding-left: root.compact-sidebar ? 0px : 14px;
+                            alignment: root.compact-sidebar ? center : start;
+                            Image { source: @image-url("../../assets/app-icon.png"); width: 32px; height: 32px; y: (parent.height - self.height) / 2; }
+                            if !root.compact-sidebar: Text {
+                                text: "HLS Downloader"; font-family: "Segoe UI"; font-size: 16px; font-weight: 700;
+                                color: Tokens.ink; vertical-alignment: center;
+                            }
+                        }
                         // 导航分组列表
                         VerticalLayout {
                             // 紧凑侧栏右侧给滚动条留出 12px，滚动条不压在选中项上。
-                            padding-left: root.compact-sidebar ? 5px : 7px; padding-right: root.compact-sidebar ? 0px : 2px; padding-top: 12px; padding-bottom: 10px; spacing: 8px;
+                            padding-left: root.compact-sidebar ? 5px : 7px; padding-right: root.compact-sidebar ? 0px : 2px; padding-top: 2px; padding-bottom: 10px; spacing: 8px;
                             vertical-stretch: 1;
                             nav-scroll := HotScrollView {
                                 vertical-stretch: 1;
@@ -322,9 +334,9 @@ export component WorkbenchWindow inherits Window {
                                     for entry in root.navigation: VerticalLayout {
                                         spacing: 2px;
                                         if entry.heading != "" && !root.compact-sidebar: HorizontalLayout {
-                                            height: entry.group == "status" ? 26px : 32px; spacing: 2px;
+                                            height: entry.group == "status" ? 26px : root.viewport-height < 680px ? 32px : 38px; spacing: 2px;
                                             padding-left: 10px; padding-top: entry.group == "status" ? 0px : 6px;
-                                            Text { text: entry.heading; color: Tokens.faint; font-size: Tokens.text-caption; font-weight: 600; letter-spacing: 0.4px; vertical-alignment: center; horizontal-stretch: 1; }
+                                            Text { text: entry.heading; color: Tokens.faint; font-size: Tokens.text-caption; font-weight: 600; vertical-alignment: center; horizontal-stretch: 1; }
                                             if entry.group != "status": AppButton { subtle: true;
                                                 label: entry.group == "queues" ? "展开或收起队列" : "展开或收起分类";
                                                 y: (parent.height - self.height) / 2;
@@ -335,6 +347,7 @@ export component WorkbenchWindow inherits Window {
                                         }
                                         if entry.heading != "" && root.compact-sidebar && entry.group != "status": Rectangle { height: 9px; Rectangle { y: 4px; height: 1px; width: parent.width - 12px; background: Tokens.line; } }
                                         if root.compact-sidebar || entry.group == "status" || (entry.group == "queues" && root.queues-expanded) || (entry.group == "categories" && root.categories-expanded): NavigationItem {
+                                            height: root.compact-sidebar ? 32px : root.viewport-height < 680px ? 30px : 34px;
                                             label: entry.label; icon: entry.icon; count: entry.count; active: entry.active; compact: root.compact-sidebar;
                                             clicked => { root.filter(entry.id); }
                                         }
@@ -347,13 +360,14 @@ export component WorkbenchWindow inherits Window {
                                 vertical-stretch: 0;
                                 padding-left: 9px; padding-right: 12px; padding-bottom: 4px; spacing: 6px;
                                 Rectangle { height: 1px; background: Tokens.line; }
+                                if root.viewport-height >= 640px: Text { text: "下载速度"; color: Tokens.faint; font-size: Tokens.text-caption; }
                                 // 总速度和连接胶囊放得下就并排，放不下（速度或连接数很长）就让胶囊换到下一行，两者都不截断。
                                 speed-line := Rectangle {
                                     private property <bool> side-by-side: speed-text.preferred-width + 6px + pill.width <= self.width;
                                     height: self.side-by-side ? 20px : 46px;
                                     speed-text := Text {
                                         x: 0px; y: 0px; height: 20px; width: speed-line.side-by-side ? speed-line.width - pill.width - 6px : speed-line.width;
-                                        text: root.telemetry-speed; color: Tokens.ink; font-size: Tokens.text-body; font-weight: 600; overflow: elide; vertical-alignment: center;
+                                        text: root.telemetry-speed; color: Tokens.ink; font-size: Tokens.text-subtitle; font-weight: 600; overflow: elide; vertical-alignment: center;
                                         accessible-role: text; accessible-label: "总速度 " + root.telemetry-speed;
                                     }
                                     pill := ConnectionPill {
@@ -369,7 +383,11 @@ export component WorkbenchWindow inherits Window {
                                     hint: self.checked ? "点击关闭全局限速" : "点击开启全局限速（数值在设置中调整）";
                                     clicked => { root.action("toggle_speed_limit"); }
                                 }
-                                if root.browser-status != "浏览器已连接": Text { text: root.browser-status; color: Tokens.faint; font-size: Tokens.text-caption; overflow: elide; }
+                                HorizontalLayout {
+                                    spacing: 6px;
+                                    Rectangle { width: 7px; height: 7px; y: (parent.height - self.height) / 2; border-radius: 4px; background: root.browser-status == "浏览器已连接" ? Tokens.done : Tokens.faint; }
+                                    Text { text: root.browser-status; color: Tokens.faint; font-size: Tokens.text-caption; overflow: elide; horizontal-stretch: 1; }
+                                }
                             }
                             if root.compact-sidebar: VerticalLayout {
                                 vertical-stretch: 0;
@@ -446,10 +464,15 @@ export component WorkbenchWindow inherits Window {
                             }
                             AppButton {
                                 y: (parent.height - self.height) / 2;
-                                label: "新建下载"; icon: "new"; primary: true;
+                                label: "新建下载"; icon: "new"; primary: true; height: 32px;
                                 icon-only: root.viewport-width < 620px;
                                 hint: "新建下载 (Ctrl+N)；Ctrl+V 直接粘贴链接";
                                 clicked => { root.action("new"); }
+                            }
+                            if root.viewport-width >= 1100px: AppButton {
+                                label: "批量下载"; icon: "batch"; height: 32px;
+                                y: (parent.height - self.height) / 2;
+                                clicked => { root.action("new:batch"); }
                             }
                             if root.viewport-width >= 820px: AppButton { subtle: true;
                                 label: root.inspector-open ? "收起任务检视" : "显示任务检视";
@@ -464,6 +487,12 @@ export component WorkbenchWindow inherits Window {
                                     root.viewport-resized(root.viewport-width / 1px);
                                 }
                             }
+                            if root.viewport-width >= 1100px: AppButton {
+                                label: "设置"; hint: "设置 (Ctrl+,)"; icon: "settings";
+                                subtle: true; icon-only: true;
+                                y: (parent.height - self.height) / 2;
+                                clicked => { root.action("settings"); }
+                            }
                             tools-button := AppButton { subtle: true;
                                 label: "更多"; hint: "更多：批量添加、导入导出、队列、投屏与设置"; icon: "more"; open: root.tools-open;
                                 icon-only: true;
@@ -472,10 +501,11 @@ export component WorkbenchWindow inherits Window {
                                 clicked => { root.context-open = false; root.tools-x = root.width - root.content-inset - search.width - 8px - 244px; root.tools-y = self.absolute-position.y + self.height + 4px; root.tools-open = !root.tools-open; }
                             }
                             search := SearchField {
+                                height: 32px;
                                 width: root.viewport-width < 760px ? 140px : root.viewport-width < 1080px ? 200px : 240px;
                                 y: (parent.height - self.height) / 2;
                                 text <=> root.query;
-                                placeholder: root.viewport-width < 1080px ? "搜索" : "搜索任务或链接 (Ctrl+F)";
+                                placeholder: root.viewport-width < 1080px ? "搜索" : "搜索任务或链接";
                                 edited(text) => { root.query-edited(text); }
                             }
                         }
@@ -505,15 +535,16 @@ export component WorkbenchWindow inherits Window {
                                             VerticalLayout {
                                                 spacing: 0px;
 
-                                                // 轻量 32px 表头栏；没有任务时整条收起（空状态上方不留多余的表头和禁用全选框）。
+                                                // 表头栏；没有任务时整条收起（空状态上方不留多余的表头和禁用全选框）。
                                                 Rectangle {
-                                                    height: root.tasks.length > 0 ? 32px : 0px;
+                                                    height: root.tasks.length > 0 ? 36px : 0px;
+                                                    background: Tokens.surface-2; border-radius: Tokens.control-radius;
                                                     visible: root.tasks.length > 0;
                                                     HorizontalLayout {
                                                         spacing: 0px;
                                                         for column in root.compact-task-rows ? [] : root.columns: HeaderCell {
                                                             label: column.label;
-                                                            label-x: column.id == "name" ? 76px : 12px;
+                                                            label-x: column.id == "name" ? 88px : 12px;
                                                             hit-x: column.id == "name" ? 44px : 0px;
                                                             sortable: column.id != "actions";
                                                             sort-direction: column.id != "actions" && root.sort-column == column.id ? (root.sort-descending ? "desc" : "asc") : "";
@@ -524,7 +555,7 @@ export component WorkbenchWindow inherits Window {
                                                         Rectangle { horizontal-stretch: 1; }
                                                     }
                                                     // 紧凑行：标签与行内文件名对齐（12 + 复选框 20 + 12 + 图标 20 + 12 = 76）。
-                                                    if root.compact-task-rows: Text { x: 76px; height: parent.height; text: "下载任务"; font-size: Tokens.text-caption; font-weight: 600; letter-spacing: 0.3px; color: Tokens.muted; vertical-alignment: center; }
+                                                    if root.compact-task-rows: Text { x: 88px; height: parent.height; text: "下载任务"; font-size: Tokens.text-caption; font-weight: 600; color: Tokens.muted; vertical-alignment: center; }
                                                     // 与行内复选框同一 x（name 列 padding-left 12px）。
                                                     HotCheckBox {
                                                         x: 12px;
@@ -596,7 +627,9 @@ export component WorkbenchWindow inherits Window {
                                                             private property <bool> prev-selected: index > 0 && root.tasks[index - 1].selected;
                                                             private property <bool> next-selected: index + 1 < root.tasks.length && root.tasks[index + 1].selected;
                                                             private property <bool> drag-source: root.drag-source-index == index && root.drag-target-index >= 0;
-                                                            // 苹果式列表：圆角内嵌行，选中为强调色填充 + 白字，悬停浅灰；
+                                                            if index > 0 && !row.selected && !row-item.prev-selected: Rectangle {
+                                                                x: 12px; y: 0px; width: parent.width - 24px; height: 1px; background: Tokens.hairline;
+                                                            }
                                                             // 连续选中的行合并成一整块（只有首尾圆角，像 Finder/Mail）。选中底色淡入淡出。
                                                             Rectangle {
                                                                 x: 8px; y: row-item.prev-selected ? 0px : 1px;
@@ -606,7 +639,8 @@ export component WorkbenchWindow inherits Window {
                                                                 border-top-right-radius: self.border-top-left-radius;
                                                                 border-bottom-left-radius: row-item.next-selected ? 0px : Tokens.row-radius;
                                                                 border-bottom-right-radius: self.border-bottom-left-radius;
-                                                                background: Tokens.selected;
+                                                                background: Tokens.task-selection;
+                                                                Rectangle { x: 0px; y: 7px; width: 3px; height: parent.height - 14px; border-radius: 2px; background: Tokens.accent; }
                                                                 opacity: row.selected ? 1 : 0;
                                                                 animate opacity { duration: Tokens.motion-fast; easing: cubic-bezier(0.32, 0.72, 0, 1); }
                                                             }
@@ -728,7 +762,7 @@ export component WorkbenchWindow inherits Window {
                                                     }
                                                 }
 
-                                                // ── 空状态：macOS 式一个大号单色符号 + 两行文字 + 操作；出现时淡入并轻微上浮。
+                                                // 空列表与筛选无结果使用不同的入口。
                                                 if root.tasks.length == 0: empty-state := Rectangle {
                                                     vertical-stretch: 1;
                                                     private property <bool> entered: false;
@@ -741,32 +775,38 @@ export component WorkbenchWindow inherits Window {
                                                         HorizontalLayout {
                                                             alignment: center;
                                                             padding-bottom: 4px;
-                                                            WorkbenchIcon {
-                                                                name: root.task-count > 0 ? "search" : "running";
-                                                                ink: Tokens.faint;
-                                                                width: 48px; height: 48px;
-                                                                y: empty-state.entered ? 0px : 8px;
-                                                                animate y { duration: Tokens.motion-slow; easing: cubic-bezier(0.34, 1.56, 0.64, 1); }
+                                                            if root.task-count == 0: Rectangle {
+                                                                width: 178px; height: 94px;
+                                                                for category[i] in ["media", "archive"]: Rectangle {
+                                                                    x: i == 0 ? 7px : 109px; y: 12px;
+                                                                    width: 62px; height: 70px;
+                                                                    transform-rotation: i == 0 ? -12deg : 12deg;
+                                                                    border-radius: Tokens.row-radius; background: Tokens.surface-2;
+                                                                    border-width: 1px; border-color: Tokens.line;
+                                                                    WorkbenchIcon {
+                                                                        name: category; ink: i == 0 ? Tokens.media-ink : Tokens.archive-ink;
+                                                                        x: i == 0 ? 10px : 27px; y: 15px; width: 24px; height: 24px;
+                                                                    }
+                                                                    Rectangle { x: i == 0 ? 10px : 21px; y: 47px; width: 31px; height: 4px; border-radius: 2px; background: Tokens.line; }
+                                                                }
+                                                                Image { source: @image-url("../../assets/app-icon.png"); x: 43px; y: 1px; width: 92px; height: 92px; }
                                                             }
+                                                            if root.task-count > 0: WorkbenchIcon { name: "search"; ink: Tokens.accent; width: 48px; height: 48px; }
                                                         }
                                                         Text {
                                                             text: root.task-count > 0 ? "没有匹配的任务" : "还没有下载任务";
                                                             color: Tokens.ink; font-size: Tokens.text-subtitle; font-weight: 600; horizontal-alignment: center;
                                                         }
-                                                        Text {
-                                                            text: root.task-count > 0 ? "换个搜索关键词，或切换左侧的状态、队列和分类" : "点右上角「新建下载」，或按 Ctrl+V 粘贴链接、把任务清单拖进窗口、从浏览器发送视频";
-                                                            color: Tokens.faint; font-size: Tokens.text-body; horizontal-alignment: center; wrap: word-wrap;
-                                                        }
-                                                        // 没有任务时不再放「新建下载」：工具栏上的同名主按钮始终可见。
                                                         if root.task-count > 0: HorizontalLayout {
                                                             alignment: center; padding-top: 6px;
                                                             AppButton {
-                                                                label: "重置筛选"; clicked => { root.query = ""; root.query-edited(""); root.filter("all"); }
+                                                                label: "重置筛选"; clicked => { root.action("reset_filter"); }
                                                             }
                                                         }
-                                                        if root.task-count == 0: Text {
-                                                            text: "支持 HLS / DASH 流媒体 · HTTP / FTP / SFTP · 边下边播";
-                                                            color: Tokens.faint; font-size: Tokens.text-caption; horizontal-alignment: center; wrap: word-wrap;
+                                                        if root.task-count == 0: HorizontalLayout {
+                                                            alignment: center; spacing: 10px; padding-top: 6px;
+                                                            AppButton { icon: "link"; label: "从剪贴板添加"; primary: true; height: 34px; clicked => { root.action("paste"); } }
+                                                            AppButton { icon: "batch"; label: "批量添加链接"; height: 34px; clicked => { root.action("new:batch"); } }
                                                         }
                                                     }
                                                 }
@@ -864,6 +904,10 @@ export component WorkbenchWindow inherits Window {
                                     horizontal-stretch: 1;
                                     Tooltip { text: @markdown("\{notice-banner.text}"); }
                                 }
+                                if root.notice-show-all: AppButton {
+                                    label: "查看全部"; subtle: true;
+                                    clicked => { root.action("reset_filter"); }
+                                }
                                 AppButton { icon: "close"; icon-only: true; subtle: true;
                                     y: (parent.height - self.height) / 2;
                                     label: "关闭提示";
@@ -899,6 +943,7 @@ export component WorkbenchWindow inherits Window {
             diagnostic-hint: root.inspector-diagnostic-hint;
             logs: root.inspector-logs;
             progress: root.inspector-progress;
+            progress-known: root.inspector-progress-known;
             segments: root.inspector-segments;
             speed-history: root.inspector-speed-history;
             can-open-folder: root.inspector-can-open-folder;
@@ -1014,7 +1059,7 @@ export component WorkbenchWindow inherits Window {
                             { id: "resource:crawl", label: "抓站项目…", icon: "network" },
                             { id: "resource:zip", label: "ZIP 预览…", icon: "archive" },
                             { id: "import", label: "导入任务…", icon: "import" },
-                            { id: "export", label: "导出任务…", icon: "export" },
+                            { id: "export", label: root.selected-count > 0 ? "导出所选任务…" : "导出全部任务…", icon: "export" },
                         ]: AppButton {
                             label: item.label; icon: item.icon; menu-item: true; enabled: root.tools-open;
                             clicked => { root.tools-open = false; root.action(item.id); }
@@ -1022,7 +1067,7 @@ export component WorkbenchWindow inherits Window {
                         MenuDivider {}
                         AppButton { label: "全部开始"; icon: "play"; menu-item: true; enabled: root.tools-open && root.can-start-all; clicked => { root.tools-open = false; root.action("start_all"); } }
                         AppButton { label: "全部暂停"; icon: "pause"; menu-item: true; enabled: root.tools-open && root.can-pause-all; clicked => { root.tools-open = false; root.action("pause_all"); } }
-                        AppButton { label: "清空已完成"; icon: "clear-done"; menu-item: true; enabled: root.tools-open && root.can-clear-completed; clicked => { root.tools-open = false; root.action("clear_completed"); } }
+                        AppButton { label: "清除当前列表已完成记录…"; icon: "clear-done"; menu-item: true; enabled: root.tools-open && root.can-clear-completed; clicked => { root.tools-open = false; root.action("clear_completed"); } }
                         MenuDivider {}
                         // 按列排序时可回到队列顺序（队列顺序才能拖拽调整）；也可再次点击已降序的列头。
                         AppButton { label: "按队列顺序排列"; icon: "queue"; menu-item: true; enabled: root.tools-open && root.sort-column != "queue"; clicked => { root.tools-open = false; root.action("sort:queue"); } }

@@ -91,13 +91,7 @@ impl Workbench {
             return;
         }
         let state = self.state.borrow();
-        let focused = state
-            .anchor
-            .as_ref()
-            .filter(|id| state.selected.contains(*id))
-            .or_else(|| state.visible.iter().find(|id| state.selected.contains(*id)))
-            .and_then(|id| state.tasks.get(id));
-        let Some(task) = focused else {
+        let Some(task) = selected_task_for(&state, "details") else {
             self.window.set_inspector_title("".into());
             self.window.set_inspector_mirrors("".into());
             self.window.set_inspector_checksum("".into());
@@ -112,13 +106,7 @@ impl Workbench {
             self.window.set_inspector_can_open_folder(false);
             return;
         };
-        let title = if !task.filename.is_empty() {
-            task.filename.as_str()
-        } else if !task.title.is_empty() {
-            task.title.as_str()
-        } else {
-            task.task_id.as_str()
-        };
+        let title = crate::task_display_name(task);
         let kind = file_tile_kind(&task.filename, &task.url, task.resource_kind);
         self.window.set_inspector_title(title.into());
         self.window.set_inspector_kind(kind.into());
@@ -133,13 +121,8 @@ impl Workbench {
         };
         self.window
             .set_inspector_transfer(crate::format_transfer(task, active_speed).into());
-        let connection_header = crate::format_connection_summary(task)
-            .lines()
-            .next()
-            .unwrap_or_default()
-            .to_string();
         self.window
-            .set_inspector_connections(connection_header.into());
+            .set_inspector_connections(crate::format_connection_summary(task).into());
         let telemetry = summarize_task_telemetry(task);
         self.window
             .set_inspector_mirrors(telemetry.mirror_summary.into());
@@ -173,6 +156,10 @@ impl Workbench {
         );
         self.window
             .set_inspector_progress(crate::task_progress(task));
+        self.window.set_inspector_progress_known(
+            crate::progress_is_known(task)
+                || crate::presenter::status_eq(&task.status, hls_client::TaskStatus::Completed),
+        );
         self.window
             .set_inspector_segments(ModelRc::new(VecModel::from(crate::build_segment_blocks(
                 task,
@@ -319,12 +306,7 @@ impl Workbench {
         ] {
             navigation.push(nav(id, label, id, "status", ""));
         }
-        let mut profiles = match self.settings_response.borrow().as_ref() {
-            Some(CorePipeResponse::Settings { queue_profiles, .. }) => queue_profiles.clone(),
-            _ => vec![hls_client::QueueProfile::default()],
-        };
-        profiles.sort_by_key(|profile| profile.priority);
-        for (index, profile) in profiles.iter().enumerate() {
+        for (index, profile) in self.queue_profiles().iter().enumerate() {
             navigation.push(nav(
                 &format!("queue:{}", profile.id),
                 &profile.name,
@@ -391,9 +373,7 @@ impl Workbench {
             .sum();
         let (connection_count, connections_idle) =
             connection_pill(state.tasks.values(), self.default_concurrency.get());
-        let has_completed = state.tasks.values().any(|task| {
-            crate::presenter::status_eq(&task.status, hls_client::TaskStatus::Completed)
-        });
+        let has_completed = state.visible_completed().next().is_some();
         self.window.set_connection_count(connection_count.into());
         self.window.set_connections_idle(connections_idle);
         self.window.set_can_clear_completed(has_completed);
@@ -541,11 +521,7 @@ pub(super) fn row_note(task: &TaskSnapshot) -> String {
 }
 
 pub(super) fn row(task: &TaskSnapshot, selected: bool) -> TaskRow {
-    let name = if task.filename.is_empty() {
-        &task.title
-    } else {
-        &task.filename
-    };
+    let name = crate::task_display_name(task);
     let kind = file_tile_kind(&task.filename, &task.url, task.resource_kind);
     let scheme = task
         .url
@@ -571,7 +547,11 @@ pub(super) fn row(task: &TaskSnapshot, selected: bool) -> TaskRow {
         }
     };
     let extension = crate::file_extension(name);
-    let host = crate::url_host(&task.url);
+    let host = if task.crawl_source_name.is_empty() {
+        crate::url_host(&task.url)
+    } else {
+        format!("抓站 · {}", crate::safe_display_url(&task.url))
+    };
     let mut meta_parts = Vec::with_capacity(3);
     if protocol_badge.is_empty() {
         meta_parts.push(if matches!(scheme.as_str(), "HTTP" | "HTTPS") {
@@ -616,7 +596,7 @@ pub(super) fn row(task: &TaskSnapshot, selected: bool) -> TaskRow {
     let (name_head, name_tail) = crate::split_name_tail(name);
     TaskRow {
         id: task.task_id.clone().into(),
-        name: name.as_str().into(),
+        name: name.into(),
         name_head: name_head.into(),
         name_tail: name_tail.into(),
         status: crate::task_status_label(&task.status).into(),

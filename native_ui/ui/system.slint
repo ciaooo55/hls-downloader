@@ -8,9 +8,9 @@ export component SystemWindow inherits Window {
     default-font-size: Tokens.text-body;
     background: Tokens.dialog;
     preferred-width: 780px; preferred-height: 560px;
-    // 最小高度保证“浏览器插件”页的说明、按钮与提示完整显示，不需要在卡片里滚动。
     min-width: 620px; min-height: 450px;
     in-out property <string> page: "browser";
+    changed page => { scroller.viewport-y = 0px; }
     in property <string> browser-status;
     in property <string> content;
     // 关于页正在显示协议与隐私全文：此时不显示图标头，正文左对齐。
@@ -47,14 +47,15 @@ export component SystemWindow inherits Window {
             vertical-stretch: 1;
             background: Tokens.surface; border-radius: Tokens.panel-radius;
             border-width: 1px; border-color: Tokens.line;
-            HotScrollView {
+            scroller := HotScrollView {
                 x: 16px; y: 16px; width: parent.width - 32px; height: parent.height - 32px;
                 horizontal-scrollbar-policy: always-off;
                 viewport-width: self.visible-width;
-                viewport-height: contents.min-height;
+                viewport-height: contents.preferred-height;
                 contents := VerticalLayout {
                     width: parent.visible-width;
-                    height: self.min-height; spacing: 14px; alignment: start;
+                    padding-right: 12px;
+                    height: self.preferred-height; spacing: 14px; alignment: start;
                     if root.page == "browser": VerticalLayout {
                         spacing: 14px; alignment: start;
                         Text { text: root.browser-status; color: Tokens.ink; font-size: Tokens.text-subtitle; font-weight: 600; wrap: word-wrap; }
@@ -69,9 +70,12 @@ export component SystemWindow inherits Window {
                             AppButton { label: "刷新接管状态"; icon: "refresh"; clicked => { root.action("handoffs"); } }
                         }
                         Rectangle { height: 1px; background: Tokens.line; }
-                        Text {
+                        if root.content == "": Text {
                             text: "Chrome / Edge：点击上方按钮自动解压并打开扩展目录，开启「开发者模式」后选择「加载解压缩的扩展程序」（已有扩展选重新加载）。\nFirefox：随包提供待 Mozilla 签名 ZIP 扩展包，可在 about:debugging 临时载入或在开发者版加载。Cookie 仅按具体站点授权读取。";
                             color: Tokens.muted; wrap: word-wrap;
+                        }
+                        if root.content != "": Text {
+                            text: root.content; color: Tokens.ink; wrap: char-wrap;
                         }
                     }
                     // 关于页：macOS「关于本机」式的应用图标 + 名称居中，版本等信息在下方。
@@ -80,7 +84,7 @@ export component SystemWindow inherits Window {
                         HorizontalLayout { alignment: center; Image { source: @image-url("../../assets/app-icon.png"); width: 64px; height: 64px; image-fit: contain; } }
                         Text { text: "HLS Downloader"; color: Tokens.ink; font-size: Tokens.text-title; font-weight: 600; horizontal-alignment: center; }
                     }
-                    if root.content != "": Text {
+                    if root.page != "browser" && root.content != "": Text {
                         text: root.content;
                         color: root.page == "about" && !root.showing-legal ? Tokens.muted : Tokens.ink; wrap: word-wrap;
                         horizontal-alignment: root.page == "about" && !root.showing-legal ? center : left;

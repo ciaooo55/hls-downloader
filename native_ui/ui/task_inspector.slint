@@ -1,5 +1,5 @@
 import { Tokens, HotScrollView, SegmentBlock, SegmentMapBar, AppButton } from "theme.slint";
-import { WorkbenchIcon, FileTile, StatusBadge } from "workbench_components.slint";
+import { WorkbenchIcon, FileTile, StatusBadge, SpeedHistory } from "workbench_components.slint";
 
 export component TaskInspector inherits Rectangle {
     in property <string> title-text;
@@ -18,6 +18,7 @@ export component TaskInspector inherits Rectangle {
     in property <string> diagnostic-hint;
     in property <string> logs;
     in property <float> progress;
+    in property <bool> progress-known;
     in property <[SegmentBlock]> segments;
     in property <[float]> speed-history;
     in property <bool> can-open-folder;
@@ -28,6 +29,9 @@ export component TaskInspector inherits Rectangle {
     callback open-folder();
     callback open-details();
     callback collapse();
+
+    private property <color> tint: root.diagnostic-fail ? Tokens.fail : root.status-code == "paused" || root.is-processing ? Tokens.warn
+        : root.progress >= 1 ? Tokens.done : Tokens.accent;
 
     // 打开抽屉时淡入（reduce-motion 时直接出现）。
     private property <bool> entered: false;
@@ -102,7 +106,7 @@ export component TaskInspector inherits Rectangle {
                         spacing: 8px;
                         HorizontalLayout {
                             spacing: 6px;
-                            Text { text: "传输概览"; color: Tokens.muted; font-size: Tokens.text-caption; font-weight: 600; vertical-alignment: center; horizontal-stretch: 1; }
+                            Text { text: root.progress-known ? floor(root.progress * 100) + "%" : "传输概览"; color: root.tint; font-size: root.progress-known ? Tokens.text-title : Tokens.text-body; font-weight: 600; vertical-alignment: center; horizontal-stretch: 1; }
                             StatusBadge { label: root.status; status-code: root.status-code; horizontal-stretch: 0; }
                         }
                         HorizontalLayout {
@@ -111,36 +115,24 @@ export component TaskInspector inherits Rectangle {
                             VerticalLayout {
                                 alignment: center; spacing: 2px; horizontal-stretch: 1; min-width: 0px;
                                 Text { text: root.title-text; color: Tokens.ink; font-size: Tokens.text-body; font-weight: 600; overflow: elide; }
-                                Text { text: root.transfer; color: Tokens.muted; font-size: Tokens.text-caption; overflow: elide; }
+                                Text { text: root.transfer; color: Tokens.muted; font-size: Tokens.text-caption; wrap: word-wrap; }
                             }
                         }
-                        Rectangle {
+                        if root.progress-known: Rectangle {
                             height: 6px; border-radius: self.height / 2; background: Tokens.surface-3; clip: true;
                             Rectangle {
                                 x: 0px; height: parent.height;
                                 width: parent.width * Math.clamp(root.progress, 0, 1);
                                 animate width { duration: Tokens.motion-slow; easing: cubic-bezier(0.32, 0.72, 0, 1); }
                                 border-radius: self.height / 2;
-                                background: root.status-code == "paused" || root.is-processing ? Tokens.warn : root.status-code == "completed" || root.status-code == "done" ? Tokens.done : root.status-code == "failed" || root.status-code == "canceled" ? Tokens.fail : Tokens.accent;
+                                background: root.tint;
                                 animate background { duration: Tokens.motion; }
                             }
                         }
-                        if root.speed-stats != "": Text { text: root.speed-stats; color: Tokens.faint; font-size: Tokens.text-caption; overflow: elide; }
-                        if root.speed-history.length > 0: Rectangle {
-                            height: 36px; border-radius: Tokens.control-radius; background: Tokens.surface; border-width: 1px; border-color: Tokens.hairline; clip: true;
-                            Rectangle {
-                                x: 6px; y: 5px; width: parent.width - 12px; height: parent.height - 10px;
-                                for sample[idx] in root.speed-history: Rectangle {
-                                    width: max(2px, parent.width / max(root.speed-history.length, 1) - 1px);
-                                    x: idx * (parent.width / max(root.speed-history.length, 1));
-                                    height: max(2px, parent.height * sample);
-                                    y: parent.height - self.height;
-                                    border-top-left-radius: min(self.width / 2, 2px); border-top-right-radius: self.border-top-left-radius;
-                                    animate height { duration: Tokens.motion; easing: cubic-bezier(0.32, 0.72, 0, 1); }
-                                    background: Tokens.accent; opacity: 0.82;
-                                }
-                            }
+                        if root.speed-history.length > 0: SpeedHistory {
+                            samples: root.speed-history; height: 48px;
                         }
+                        if root.speed-stats != "": Text { text: root.speed-stats; color: Tokens.faint; font-size: Tokens.text-caption; wrap: word-wrap; }
                         if root.has-telemetry: VerticalLayout {
                             spacing: 4px;
                             if root.mirrors != "": Text { text: root.mirrors; color: Tokens.muted; font-size: Tokens.text-caption; wrap: word-wrap; }
@@ -201,21 +193,11 @@ export component TaskInspector inherits Rectangle {
                                 clicked => { root.open-details(); }
                             }
                         }
-                        Rectangle {
-                            border-radius: Tokens.control-radius;
-                            background: Tokens.surface;
-                            border-width: 1px;
-                            border-color: Tokens.hairline;
-                            min-height: 76px;
-                            VerticalLayout {
-                                padding: 8px;
-                                Text {
-                                    text: root.logs != "" ? root.logs : "等待任务传输事件…";
-                                    color: root.logs != "" ? Tokens.muted : Tokens.faint;
-                                    font-size: Tokens.text-caption;
-                                    wrap: word-wrap;
-                                }
-                            }
+                        Text {
+                            text: root.logs != "" ? root.logs : "暂无任务日志";
+                            color: root.logs != "" ? Tokens.muted : Tokens.faint;
+                            font-size: Tokens.text-caption;
+                            wrap: char-wrap;
                         }
                     }
                 }

@@ -700,7 +700,7 @@ pub(crate) fn render_progress_hud(
     let processing = is_processing_status(&snapshot.status);
     let progress_known = progress_is_known(snapshot);
     item.set_headline(format_progress_headline(snapshot, progress_known).into());
-    let (head, tail) = split_name_tail(&snapshot.filename);
+    let (head, tail) = split_name_tail(task_display_name(snapshot));
     item.set_filename(head.into());
     item.set_filename_tail(tail.into());
     item.set_paused(paused);

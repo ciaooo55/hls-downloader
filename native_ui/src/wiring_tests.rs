@@ -447,7 +447,7 @@ fn slint_actions_reach_rust_dispatchers() {
         (
             "details",
             include_str!("../ui/details.slint"),
-            dispatcher(workbench, &["open_details"]),
+            dispatcher(workbench, &["open_task_details"]),
         ),
         ("queues", include_str!("../ui/queues.slint"), queues),
         (
@@ -920,7 +920,7 @@ fn task_editor_advanced_panel_can_collapse_even_with_values() {
     };
     // Focus the audio field immediately before the disclosure, without activating
     // unrelated buttons or inserting spaces while searching for a tab stop.
-    let position = slint::LogicalPosition::new(250., 210.);
+    let position = slint::LogicalPosition::new(250., 270.);
     for event in [
         WindowEvent::PointerPressed {
             position,

@@ -3,7 +3,7 @@ export { Tokens, SegmentBlock } from "theme.slint";
 
 export { WorkbenchWindow, TaskRow, NavigationRow, TaskMenuRow, TaskColumn } from "workbench.slint";
 export { TaskEditorWindow } from "task_editor.slint";
-export { DetailsWindow } from "details.slint";
+export { DetailsWindow, ConnectionRow } from "details.slint";
 export { SettingsWindow, SettingField, SiteRuleRow } from "settings.slint";
 export { QueueWindow } from "queues.slint";
 export { ResourceToolsWindow, ResourceRow } from "resource_tools.slint";
@@ -11,7 +11,7 @@ export { PlayerWindow, MediaPreviewWindow, MediaView } from "media.slint";
 export { SystemWindow, DecisionWindow } from "system.slint";
 export { ServiceSettingsWindow } from "service_settings.slint";
 export { CastWindow } from "cast_tools.slint";
-import { FileTile } from "workbench_components.slint";
+import { FileTile, SpeedHistory } from "workbench_components.slint";
 
 component ConfirmNotice inherits Rectangle {
     in property <bool> error: false;
@@ -465,14 +465,12 @@ export component ProgressWindow inherits Window {
                         drag(dx, dy) => { root.move-window(dx, dy); }
                         HorizontalLayout {
                             spacing: 7px;
-                            Rectangle {
-                                width: 8px; height: 8px;
-                                y: (parent.height - self.height) / 2;
-                                border-radius: self.height / 2;
-                                background: root.tint;
-                                animate background { duration: Tokens.motion-fast; }
+                            WorkbenchIcon {
+                                name: root.failed || root.action_error ? "failed" : root.paused ? "paused" : root.processing ? "queued" : "running";
+                                width: 16px; height: 16px; y: (parent.height - self.height) / 2;
+                                ink: root.tint;
                             }
-                            Text { text: root.headline; color: Tokens.muted; font-size: Tokens.text-caption; font-weight: 600; vertical-alignment: center; overflow: elide; }
+                            Text { text: root.headline; color: root.tint; font-size: Tokens.text-caption; font-weight: 600; vertical-alignment: center; overflow: elide; }
                             Rectangle { horizontal-stretch: 1; }
                         }
                     }
@@ -500,7 +498,7 @@ export component ProgressWindow inherits Window {
                     AppButton { subtle: true; icon-only: true; icon: "close"; label: "关闭进度窗口，下载继续"; clicked => { root.command("hide_progress"); } }
                 }
                 Rectangle { height: 6px; }
-                MiddleElideText { head: root.filename; tail: root.filename_tail; font-weight: 600; }
+                MiddleElideText { head: root.filename; tail: root.filename_tail; font-size: Tokens.text-subtitle; font-weight: 600; }
                 Rectangle { height: 8px; }
                 HorizontalLayout {
                     height: Tokens.control-height;
@@ -539,7 +537,7 @@ export component ProgressWindow inherits Window {
                     Rectangle { width: 2px; }
                     RoundButton {
                         icon: "pause";
-                        alt-icon: "play";
+                        alt-icon: root.failed ? "retry" : "play";
                         alternate: root.paused || root.failed;
                         label: root.failed ? "重试" : root.paused ? "继续" : "暂停";
                         busy: root.action_busy && (root.pending_action == "pause" || root.pending_action == "resume" || root.pending_action == "retry");
@@ -547,7 +545,7 @@ export component ProgressWindow inherits Window {
                         clicked => { root.command(root.failed ? "retry" : root.paused ? "resume" : "pause"); }
                     }
                     RoundButton {
-                        icon: "close";
+                        icon: root.failed ? "close" : "stop";
                         label: root.failed ? "关闭失败提示" : "取消下载";
                         busy: root.action_busy && root.pending_action == "cancel";
                         enabled: !root.action_busy;
@@ -603,24 +601,7 @@ export component ProgressWindow inherits Window {
                                     horizontal-stretch: 1;
                                 }
                             }
-                            Rectangle {
-                                height: 30px;
-                                clip: true;
-                                Rectangle { y: parent.height - 1px; height: 1px; width: parent.width; background: Tokens.hairline; }
-                                for sample[index] in root.speed_history: Rectangle {
-                                    private property <length> slot: parent.width / max(root.speed_history.length, 1);
-                                    width: max(2px, slot - 1.5px);
-                                    x: index * slot;
-                                    height: max(2px, (parent.height - 1px) * Math.clamp(sample, 0, 1));
-                                    y: parent.height - 1px - self.height;
-                                    border-top-left-radius: Tokens.small-radius / 2;
-                                    border-top-right-radius: Tokens.small-radius / 2;
-                                    background: root.tint;
-                                    opacity: index == root.speed_history.length - 1 ? 0.95 : 0.6;
-                                    animate height { duration: Tokens.motion-fast; easing: ease-out; }
-                                }
-                            }
-                            Rectangle { height: 1px; background: Tokens.hairline; }
+                            SpeedHistory { height: 30px; samples: root.speed_history; tint: root.tint; }
                             HorizontalLayout {
                                 spacing: 6px;
                                 Text { text: "连接"; color: Tokens.ink; font-size: Tokens.text-caption; font-weight: 600; vertical-alignment: center; }

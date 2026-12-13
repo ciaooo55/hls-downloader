@@ -2,6 +2,20 @@
 
 当前产品模块的入口与职责如下；验证来源见[当前验证表](../validation/current-evidence.json)。
 
+## 从按钮找到代码
+
+桌面窗口负责收集输入、显示进度。下载引擎负责保存任务、访问网络和写入文件。二者通过[命令与事件](../../crates/protocol/src/contract.rs)通信。排查一次操作时，从左向右看这张表，再到[响应处理](../../native_ui/src/workbench/responses.rs)核对窗口如何显示结果。
+
+| 操作 | 界面入口 | 引擎处理与注意事项 |
+| --- | --- | --- |
+| 新建下载、批量下载 | [输入框](../../native_ui/ui/task_editor.slint) → [组装任务](../../native_ui/src/workbench/editor.rs) | [接收任务](../../native_shell/src/download_worker/task_intake.rs)判断重复和续传。批量编号按[通配符展开](../../native_ui/src/wildcard.rs)后的顺序计算。部分失败时先核对已添加项，避免重复提交。 |
+| 开始、暂停、清除记录 | [工具栏与菜单](../../native_ui/ui/workbench.slint) → [操作范围](../../native_ui/src/workbench/actions.rs) | [任务动作](../../native_shell/src/download_worker/task_actions.rs)处理请求。选择栏只操作所选项。“全部开始”和“全部暂停”包括筛选隐藏项。清除记录只移除打开确认框时和确认时都可见且已完成的任务，保留下载文件。 |
+| 重试、换地址续传 | [任务详情](../../native_ui/src/workbench/details.rs) | 重试沿用任务 ID。原链接失效时通过 `RefreshTaskRequest` 提交新地址并尝试续传。 |
+| 浏览器接管 | [扩展通信](../../extension/lib/nativeBridge.ts) → [本机连接](../../native_clients/src/native_host/transport.rs) | [接管处理](../../native_shell/src/download_worker/handoff.rs)管理待确认任务。扩展无法连接时先查本机连接，已弹窗但无法添加时再查任务接收与重复判断。 |
+| 播放、投屏 | [本地播放](../../native_ui/src/media_controller.rs) 或 [投屏控制](../../native_ui/src/cast_tools.rs) | [播放器会话](../../native_shell/src/download_worker/player_session.rs)和[投屏会话](../../native_shell/src/download_worker/cast_session.rs)分别管理播放状态。 |
+
+## 模块职责
+
 | 板块 | 主要实现 | 当前行为 |
 | --- | --- | --- |
 | 任务与持久状态 | `native_shell/src/core_service.rs`、`store.rs`、`contract.rs` | Rust Core 持有任务、设置和凭据；桌面及插件通过 IPC 发命令、读事件 |

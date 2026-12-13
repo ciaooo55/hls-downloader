@@ -26,7 +26,7 @@ pub(super) enum FirefoxExtensionTarget {
     Directory(PathBuf),
 }
 
-pub(super) fn format_chromium_onboarding_details(
+pub(crate) fn format_chromium_onboarding_details(
     unpacked_dir: &str,
     auto_unpacked: bool,
     copied: bool,
