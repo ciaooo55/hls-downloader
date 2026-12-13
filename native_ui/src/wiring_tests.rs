@@ -407,6 +407,7 @@ fn slint_actions_reach_rust_dispatchers() {
     let main_source = combined_sources(&[
         include_str!("hot_main.rs"),
         include_str!("presenter/confirmation_commands.rs"),
+        include_str!("presenter/progress_commands.rs"),
         include_str!("presenter/completion.rs"),
     ]);
     let main = main_source.as_str();

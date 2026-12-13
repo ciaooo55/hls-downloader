@@ -265,7 +265,6 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     progress.hide()?;
     complete.hide()?;
     apply_runtime_settings(&confirm, &progress, &complete, initial_runtime);
-    let hud_action_gen = Arc::new(std::sync::atomic::AtomicU64::new(0));
     let (complete_results_tx, complete_results_rx) = mpsc::channel::<CompleteCommandResult>();
     // 跟随系统主题：系统切换浅色/深色时才重新解析，不再定时读注册表。
     native_window::on_system_theme_changed({
@@ -423,12 +422,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             );
         }
     });
-    let active_hud = Arc::new(Mutex::new(ActiveTaskHud::default()));
-    let rendered_hud_task = Arc::new(Mutex::new(None::<String>));
+    let hud = ProgressHud::new(progress.as_weak(), Some(progress_user_moved));
     let complete_shown_at = Rc::new(std::cell::Cell::new(None::<std::time::Instant>));
     let processing_timer = Timer::default();
     processing_timer.start(TimerMode::Repeated, Duration::from_secs(1), {
-        let active_hud = Arc::clone(&active_hud);
+        let active_hud = Arc::clone(&hud.tasks);
         let complete_shown_at = Rc::clone(&complete_shown_at);
         let progress = progress.as_weak();
         let complete = complete.as_weak();
@@ -495,14 +493,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         let known_tasks = Arc::clone(&known_tasks);
         let presenter_settings = Arc::clone(&presenter_settings);
         let ui_sequence = Rc::clone(&ui_sequence);
-        let active_hud = Arc::clone(&active_hud);
-        let rendered_hud_task = Arc::clone(&rendered_hud_task);
-        let hud_action_gen = Arc::clone(&hud_action_gen);
+        let hud = hud.clone();
         let runtime_settings = Rc::clone(&runtime_settings);
         let core_online = Arc::clone(&core_online);
         let browser_connected = Arc::clone(&browser_connected);
-        let progress_user_moved = Arc::clone(&progress_user_moved);
-        let progress = progress.as_weak();
         move |sequence| {
             core_online.store(true, std::sync::atomic::Ordering::Relaxed);
             let _ = settings_reload.send(());
@@ -519,21 +513,13 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 );
                 window.replace(tasks.clone(), sequence);
             }
-            let fallback_dir = presenter_settings
-                .lock()
-                .map(|settings| settings.download_dir.clone())
-                .unwrap_or_default();
             let current_workbench = workbench.borrow().clone();
             resync_progress_hud(
-                &progress,
+                &hud,
                 *runtime_settings.borrow(),
                 current_workbench.as_ref(),
                 &tasks,
-                &fallback_dir,
-                &active_hud,
-                &rendered_hud_task,
-                &hud_action_gen,
-                Some(&progress_user_moved),
+                &fallback_download_dir(&presenter_settings),
             );
         }
     });
@@ -594,235 +580,14 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             .unwrap_or_default(),
     ));
 
-    progress.on_command({
-        let active_hud = Arc::clone(&active_hud);
-        let rendered_hud_task = Arc::clone(&rendered_hud_task);
-        let hud_action_gen = Arc::clone(&hud_action_gen);
-        let presenter_settings = Arc::clone(&presenter_settings);
-        let runtime_settings = Rc::clone(&runtime_settings);
-        let workbench = Rc::clone(&workbench);
-        let progress_user_moved = Arc::clone(&progress_user_moved);
-        let confirm = confirm.as_weak();
-        let window = progress.as_weak();
-        move |command| {
-            let action = command.to_string();
-            trace(&format!("progress command: {action}"));
-            match action.as_str() {
-                "hide_progress" => {
-                    let remaining = active_hud
-                        .lock()
-                        .ok()
-                        .and_then(|mut hud| hud.dismiss_paused());
-                    if remaining.is_none() {
-                        clear_progress_hud_task_state(&rendered_hud_task, &hud_action_gen);
-                    }
-                    if let Some(item) = window.upgrade() {
-                        item.set_hidden_by_user(true);
-                        let _ = item.hide();
-                    }
-                }
-                "dismiss_failed" => {
-                    let (next, position, processing_elapsed) = active_hud
-                        .lock()
-                        .map(|mut hud| {
-                            let next = hud.dismiss_current_failed();
-                            let pos = hud.task_position();
-                            let elapsed = next.as_ref().and_then(|task| {
-                                hud.processing_elapsed_secs(
-                                    &task.task_id,
-                                    std::time::Instant::now(),
-                                )
-                            });
-                            (next, pos, elapsed)
-                        })
-                        .unwrap_or((None, (0, 0), None));
-                    match next {
-                        Some(snapshot) => {
-                            let fallback_dir = presenter_settings
-                                .lock()
-                                .map(|settings| settings.download_dir.clone())
-                                .unwrap_or_default();
-                            reset_progress_action_for_new_task(
-                                &window,
-                                &rendered_hud_task,
-                                &hud_action_gen,
-                                &snapshot.task_id,
-                            );
-                            let current_workbench = workbench.borrow().clone();
-                            render_progress_hud(
-                                &window,
-                                runtime_settings_for_workbench(
-                                    *runtime_settings.borrow(),
-                                    current_workbench.as_ref(),
-                                ),
-                                &snapshot,
-                                position,
-                                &fallback_dir,
-                                processing_elapsed,
-                                Some(&progress_user_moved),
-                            );
-                        }
-                        None => {
-                            clear_progress_hud_task_state(&rendered_hud_task, &hud_action_gen);
-                            if let Some(item) = window.upgrade() {
-                                item.set_action_busy(false);
-                                item.set_action_error(false);
-                                item.set_action_text("".into());
-                                item.set_failed(false);
-                                let _ = item.hide();
-                            }
-                        }
-                    }
-                }
-                "toggle_expand" => {
-                    if let Some(item) = window.upgrade() {
-                        let next = !item.get_expanded();
-                        resize_progress_window(&item, next);
-                    }
-                }
-                "prev_task" | "next_task" => {
-                    let delta = if action == "prev_task" { -1 } else { 1 };
-                    let (selected, position, processing_elapsed) = active_hud
-                        .lock()
-                        .map(|mut hud| {
-                            let next = hud.cycle(delta);
-                            let pos = hud.task_position();
-                            let elapsed = next.as_ref().and_then(|task| {
-                                hud.processing_elapsed_secs(
-                                    &task.task_id,
-                                    std::time::Instant::now(),
-                                )
-                            });
-                            (next, pos, elapsed)
-                        })
-                        .unwrap_or((None, (0, 0), None));
-                    if let Some(snapshot) = selected {
-                        let fallback_dir = presenter_settings
-                            .lock()
-                            .map(|settings| settings.download_dir.clone())
-                            .unwrap_or_default();
-                        reset_progress_action_for_new_task(
-                            &window,
-                            &rendered_hud_task,
-                            &hud_action_gen,
-                            &snapshot.task_id,
-                        );
-                        let current_workbench = workbench.borrow().clone();
-                        render_progress_hud(
-                            &window,
-                            runtime_settings_for_workbench(
-                                *runtime_settings.borrow(),
-                                current_workbench.as_ref(),
-                            ),
-                            &snapshot,
-                            position,
-                            &fallback_dir,
-                            processing_elapsed,
-                            Some(&progress_user_moved),
-                        );
-                    }
-                }
-                "open_workbench" | "main" => {
-                    let task_id = active_hud.lock().ok().and_then(|hud| hud.primary_task_id());
-                    if let Some(confirm_win) = confirm.upgrade() {
-                        confirm_win.invoke_open_workbench(true, "".into());
-                    }
-                    if let Some(task_id) = task_id {
-                        let current = workbench.borrow().clone();
-                        if let Some(wb) = current.as_ref() {
-                            wb.window
-                                .invoke_action(format!("focus_task:{task_id}").into());
-                        }
-                    }
-                }
-                "open_folder" => {
-                    let fallback_dir = presenter_settings
-                        .lock()
-                        .map(|settings| settings.download_dir.clone())
-                        .unwrap_or_default();
-                    let target_dir = active_hud
-                        .lock()
-                        .ok()
-                        .and_then(|hud| hud.current_snapshot())
-                        .and_then(|snapshot| snapshot_folder(&snapshot, &fallback_dir))
-                        .or_else(|| (!fallback_dir.trim().is_empty()).then_some(fallback_dir));
-                    if let Some(item) = window.upgrade() {
-                        match target_dir {
-                            Some(dir) => match file_dialogs::open(&dir) {
-                                Ok(()) => {
-                                    item.set_action_error(false);
-                                    item.set_action_text("已打开保存目录".into());
-                                }
-                                Err(error) => {
-                                    item.set_action_error(true);
-                                    item.set_action_text(format!("无法打开目录：{error}").into());
-                                }
-                            },
-                            None => {
-                                item.set_action_error(true);
-                                item.set_action_text("当前任务未设置保存目录".into());
-                            }
-                        }
-                    }
-                }
-                "pause" | "resume" | "retry" | "cancel" => {
-                    let task_id = active_hud.lock().ok().and_then(|hud| hud.primary_task_id());
-                    if let Some(task_id) = task_id {
-                        let action_gen =
-                            hud_action_gen.fetch_add(1, std::sync::atomic::Ordering::AcqRel) + 1;
-                        if action == "pause" {
-                            if let Ok(mut hud) = active_hud.lock() {
-                                hud.mark_pause_requested(&task_id);
-                            }
-                        }
-                        if let Some(item) = window.upgrade() {
-                            item.set_action_busy(true);
-                            item.set_action_error(false);
-                            item.set_pending_action(action.as_str().into());
-                            item.set_action_text(
-                                match action.as_str() {
-                                    "pause" => "正在暂停…",
-                                    "resume" => "正在继续…",
-                                    "retry" => "正在重试…",
-                                    _ => "正在取消…",
-                                }
-                                .into(),
-                            );
-                        }
-                        let result_window = window.clone();
-                        let result_task_id = task_id.clone();
-                        let result_hud_task = Arc::clone(&rendered_hud_task);
-                        let result_active_hud = Arc::clone(&active_hud);
-                        let result_action_gen = Arc::clone(&hud_action_gen);
-                        let sent_action = action.clone();
-                        thread::spawn(move || {
-                            let result = CoreIpcClient::connect().and_then(|mut client| {
-                                client
-                                    .command(CoreCommand::TaskAction { task_id, action })
-                                    .and_then(core_feedback::command_result)
-                            });
-                            let _ = result_window.upgrade_in_event_loop(move |item| {
-                                apply_hud_task_action_result(
-                                    &item,
-                                    &result_active_hud,
-                                    &result_hud_task,
-                                    &result_action_gen,
-                                    action_gen,
-                                    &result_task_id,
-                                    &sent_action,
-                                    result,
-                                );
-                            });
-                        });
-                    } else if let Some(item) = window.upgrade() {
-                        item.set_action_error(true);
-                        item.set_action_text("当前没有可操作的下载任务".into());
-                    }
-                }
-                _ => {}
-            }
-        }
-    });
+    bind_progress_commands(
+        &progress,
+        &confirm,
+        &hud,
+        &presenter_settings,
+        &runtime_settings,
+        &workbench,
+    );
     bind_confirm_commands(&confirm, &offer_state, &workbench);
     bind_complete_commands(
         &complete,
@@ -846,9 +611,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         let workbench = Rc::clone(&workbench);
         let native_workbench = Rc::clone(&native_workbench);
         let ui_sequence = Rc::clone(&ui_sequence);
-        let active_hud = Arc::clone(&active_hud);
-        let rendered_hud_task = Arc::clone(&rendered_hud_task);
-        let hud_action_gen = Arc::clone(&hud_action_gen);
+        let hud = hud.clone();
         let completed_task = Rc::clone(&completed_task);
         let completed_notified = Rc::clone(&completed_notified);
         let complete_shown_at = Rc::clone(&complete_shown_at);
@@ -856,7 +619,6 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         let settings_reload = settings_reload.clone();
         let runtime_settings = Rc::clone(&runtime_settings);
         let presenter_settings = Arc::clone(&presenter_settings);
-        let progress_user_moved = Arc::clone(&progress_user_moved);
         let confirm = confirm.as_weak();
         let progress = progress.as_weak();
         let complete = complete.as_weak();
@@ -956,29 +718,18 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                         CoreEvent::TaskCreated { snapshot }
                         | CoreEvent::TaskUpdated { snapshot }
                         | CoreEvent::TaskProgress { snapshot } => {
-                            let fallback_dir = presenter_settings
-                                .lock()
-                                .map(|settings| settings.download_dir.clone())
-                                .unwrap_or_default();
-                            let workbench_visible = current_workbench
-                                .as_ref()
-                                .is_some_and(|window| window.window.window().is_visible());
                             update_task_windows(
                                 snapshot,
-                                PresenterRuntimeSettings {
-                                    workbench_visible,
-                                    ..*runtime_settings.borrow()
-                                },
-                                &fallback_dir,
-                                &progress,
+                                runtime_settings_for_workbench(
+                                    *runtime_settings.borrow(),
+                                    current_workbench.as_ref(),
+                                ),
+                                &fallback_download_dir(&presenter_settings),
+                                &hud,
                                 &complete,
-                                &active_hud,
-                                &rendered_hud_task,
-                                &hud_action_gen,
                                 &completed_task,
                                 &completed_notified,
                                 Some(&complete_shown_at),
-                                Some(&progress_user_moved),
                             );
                         }
                         CoreEvent::TaskDeleted { task_id } => {
@@ -995,60 +746,14 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                     complete_shown_at.set(None);
                                 }
                             }
-                            let (primary, position, processing_elapsed) = active_hud
-                                .lock()
-                                .map(|mut hud| {
-                                    let primary = hud.remove(&task_id);
-                                    let pos = hud.task_position();
-                                    let elapsed = primary.as_ref().and_then(|task| {
-                                        hud.processing_elapsed_secs(
-                                            &task.task_id,
-                                            std::time::Instant::now(),
-                                        )
-                                    });
-                                    (primary, pos, elapsed)
-                                })
-                                .unwrap_or((None, (0, 0), None));
-                            let fallback_dir = presenter_settings
-                                .lock()
-                                .map(|settings| settings.download_dir.clone())
-                                .unwrap_or_default();
-                            match primary {
-                                Some(primary) => {
-                                    reset_progress_action_for_new_task(
-                                        &progress,
-                                        &rendered_hud_task,
-                                        &hud_action_gen,
-                                        &primary.task_id,
-                                    );
-                                    render_progress_hud(
-                                        &progress,
-                                        PresenterRuntimeSettings {
-                                            workbench_visible: current_workbench
-                                                .as_ref()
-                                                .is_some_and(|w| w.window.window().is_visible()),
-                                            ..*runtime_settings.borrow()
-                                        },
-                                        &primary,
-                                        position,
-                                        &fallback_dir,
-                                        processing_elapsed,
-                                        Some(&progress_user_moved),
-                                    )
-                                }
-                                None => {
-                                    clear_progress_hud_task_state(
-                                        &rendered_hud_task,
-                                        &hud_action_gen,
-                                    );
-                                    if let Some(item) = progress.upgrade() {
-                                        item.set_action_busy(false);
-                                        item.set_action_error(false);
-                                        item.set_action_text("".into());
-                                        let _ = item.hide();
-                                    }
-                                }
-                            }
+                            hud.show_selected(
+                                runtime_settings_for_workbench(
+                                    *runtime_settings.borrow(),
+                                    current_workbench.as_ref(),
+                                ),
+                                &fallback_download_dir(&presenter_settings),
+                                |tasks, _| tasks.remove(&task_id),
+                            );
                         }
                         CoreEvent::PowerActionPending {
                             action,
@@ -1104,10 +809,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             .lock()
             .map(|tasks| tasks.tasks().to_vec())
             .unwrap_or_default();
-        let fallback_dir = presenter_settings
-            .lock()
-            .map(|settings| settings.download_dir.clone())
-            .unwrap_or_default();
+        let fallback_dir = fallback_download_dir(&presenter_settings);
         for completed_quick in recent_quick_completed_tasks_for_cold_hud(
             &initial_snapshot,
             &initial_recent_quick_tasks,
@@ -1116,15 +818,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 completed_quick,
                 *runtime_settings.borrow(),
                 &fallback_dir,
-                &progress.as_weak(),
+                &hud,
                 &complete.as_weak(),
-                &active_hud,
-                &rendered_hud_task,
-                &hud_action_gen,
                 &completed_task,
                 &completed_notified,
                 Some(&complete_shown_at),
-                Some(&progress_user_moved),
             );
         }
     }

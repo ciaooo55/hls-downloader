@@ -548,64 +548,117 @@ impl ActiveTaskHud {
 
 pub(crate) const COMPLETE_AUTO_DISMISS_DURATION: Duration = Duration::from_secs(10);
 
+/// 悬浮进度条的共享状态：窗口、任务集合、当前渲染的任务和操作代数。
+#[derive(Clone)]
+pub(crate) struct ProgressHud {
+    pub(crate) window: slint::Weak<ProgressWindow>,
+    pub(crate) tasks: Arc<Mutex<ActiveTaskHud>>,
+    pub(crate) rendered_task: Arc<Mutex<Option<String>>>,
+    pub(crate) action_gen: Arc<std::sync::atomic::AtomicU64>,
+    /// 用户拖动过窗口后不再自动归位。
+    pub(crate) user_moved: Option<Arc<std::sync::atomic::AtomicBool>>,
+}
+
+/// 选中的任务、它在多任务切换器里的位置、本地处理已用秒数。
+pub(crate) struct HudSelection {
+    pub(crate) snapshot: TaskSnapshot,
+    pub(crate) position: (usize, usize),
+    pub(crate) processing_elapsed: Option<u64>,
+}
+
+impl ProgressHud {
+    pub(crate) fn new(
+        window: slint::Weak<ProgressWindow>,
+        user_moved: Option<Arc<std::sync::atomic::AtomicBool>>,
+    ) -> Self {
+        Self {
+            window,
+            tasks: Arc::default(),
+            rendered_task: Arc::default(),
+            action_gen: Arc::default(),
+            user_moved,
+        }
+    }
+
+    /// 在任务集合上执行 `select`，返回它选出的任务。
+    pub(crate) fn select(
+        &self,
+        select: impl FnOnce(&mut ActiveTaskHud, std::time::Instant) -> Option<TaskSnapshot>,
+    ) -> Option<HudSelection> {
+        let mut tasks = self.tasks.lock().ok()?;
+        let now = std::time::Instant::now();
+        let snapshot = select(&mut tasks, now)?;
+        Some(HudSelection {
+            position: tasks.task_position(),
+            processing_elapsed: tasks.processing_elapsed_secs(&snapshot.task_id, now),
+            snapshot,
+        })
+    }
+
+    pub(crate) fn show(
+        &self,
+        settings: PresenterRuntimeSettings,
+        fallback_dir: &str,
+        selection: &HudSelection,
+    ) {
+        reset_progress_action_for_new_task(
+            &self.window,
+            &self.rendered_task,
+            &self.action_gen,
+            &selection.snapshot.task_id,
+        );
+        render_progress_hud(
+            &self.window,
+            settings,
+            &selection.snapshot,
+            selection.position,
+            fallback_dir,
+            selection.processing_elapsed,
+            self.user_moved.as_ref(),
+        );
+    }
+
+    pub(crate) fn hide(&self) {
+        clear_progress_hud_task_state(&self.rendered_task, &self.action_gen);
+        if let Some(item) = self.window.upgrade() {
+            item.set_action_busy(false);
+            item.set_action_error(false);
+            item.set_action_text("".into());
+            let _ = item.hide();
+        }
+    }
+
+    /// 显示 `select` 选出的任务；没有可显示的任务就收起悬浮条。
+    pub(crate) fn show_selected(
+        &self,
+        settings: PresenterRuntimeSettings,
+        fallback_dir: &str,
+        select: impl FnOnce(&mut ActiveTaskHud, std::time::Instant) -> Option<TaskSnapshot>,
+    ) {
+        match self.select(select) {
+            Some(selection) => self.show(settings, fallback_dir, &selection),
+            None => self.hide(),
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn update_task_windows(
     snapshot: TaskSnapshot,
     settings: PresenterRuntimeSettings,
     fallback_dir: &str,
-    progress: &slint::Weak<ProgressWindow>,
+    hud: &ProgressHud,
     complete: &slint::Weak<CompleteWindow>,
-    active_hud: &Mutex<ActiveTaskHud>,
-    rendered_hud_task: &Mutex<Option<String>>,
-    hud_action_gen: &std::sync::atomic::AtomicU64,
     completed_task: &RefCell<Option<String>>,
     completed_notified: &RefCell<HashSet<String>>,
     complete_shown_at: Option<&std::cell::Cell<Option<std::time::Instant>>>,
-    progress_user_moved: Option<&Arc<std::sync::atomic::AtomicBool>>,
 ) {
     if task_is_active(&snapshot.status) {
         completed_notified.borrow_mut().remove(&snapshot.task_id);
     }
-    let (primary, position, processing_elapsed) = active_hud
-        .lock()
-        .map(|mut hud| {
-            let now = std::time::Instant::now();
-            let primary = hud.observe_at(snapshot.clone(), now);
-            let pos = hud.task_position();
-            let elapsed = primary
-                .as_ref()
-                .and_then(|task| hud.processing_elapsed_secs(&task.task_id, now));
-            (primary, pos, elapsed)
-        })
-        .unwrap_or((None, (0, 0), None));
-    match primary {
-        Some(primary) => {
-            reset_progress_action_for_new_task(
-                progress,
-                rendered_hud_task,
-                hud_action_gen,
-                &primary.task_id,
-            );
-            render_progress_hud(
-                progress,
-                settings,
-                &primary,
-                position,
-                fallback_dir,
-                processing_elapsed,
-                progress_user_moved,
-            )
-        }
-        None => {
-            clear_progress_hud_task_state(rendered_hud_task, hud_action_gen);
-            if let Some(item) = progress.upgrade() {
-                item.set_action_busy(false);
-                item.set_action_error(false);
-                item.set_action_text("".into());
-                let _ = item.hide();
-            }
-        }
-    }
+    hud.show_selected(settings, fallback_dir, |tasks, now| {
+        tasks.observe_at(snapshot.clone(), now)
+    });
     if crate::presenter::status_eq(&snapshot.status, hls_client::TaskStatus::Completed)
         && completed_notified
             .borrow_mut()

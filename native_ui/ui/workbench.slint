@@ -651,7 +651,7 @@ export component WorkbenchWindow inherits Window {
                                                                 PressSurface {
                                                                     pressed: row-touch.pressed;
                                                                     radius: Tokens.row-radius;
-                                                                    fill: row.selected ? (row-touch.pressed ? #0000001f : transparent) : row-touch.pressed ? Tokens.control-pressed : row-touch.has-hover ? Tokens.control-hover : transparent;
+                                                                    fill: row.selected ? (row-touch.pressed ? Tokens.control-pressed : transparent) : row-touch.pressed ? Tokens.control-pressed : row-touch.has-hover ? Tokens.control-hover : transparent;
                                                                 }
                                                                 // 拖拽排序：被拖的行像被拿起来一样，带强调色描边和阴影。
                                                                 Rectangle {

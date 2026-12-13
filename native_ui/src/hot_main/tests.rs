@@ -2181,7 +2181,6 @@ fn event_loop_forwards_handoff_resolved_to_workbench_closing_editor_without_dupl
 fn core_resync_respects_workbench_visible_without_popping_progress_hud_over_workbench() {
     use hls_client::TaskSnapshot;
     use slint::ComponentHandle;
-    use std::sync::{atomic::AtomicU64, Mutex};
 
     crate::offscreen::OffscreenPlatform::init_test();
     let progress = super::ProgressWindow::new().unwrap();
@@ -2198,9 +2197,7 @@ fn core_resync_respects_workbench_visible_without_popping_progress_hud_over_work
         speed_bytes_per_sec: 512,
         ..Default::default()
     };
-    let active_hud = Mutex::new(super::ActiveTaskHud::default());
-    let rendered_hud_task = Mutex::new(None);
-    let hud_action_gen = AtomicU64::new(0);
+    let hud = super::ProgressHud::new(progress.as_weak(), None);
     let base_runtime = super::PresenterRuntimeSettings {
         show_progress: true,
         ..Default::default()
@@ -2208,15 +2205,11 @@ fn core_resync_respects_workbench_visible_without_popping_progress_hud_over_work
 
     // While Workbench is visible, resync reconciles HUD state without showing ProgressWindow!
     super::resync_progress_hud(
-        &progress.as_weak(),
+        &hud,
         base_runtime,
         Some(&workbench),
         std::slice::from_ref(&active_task),
         r"D:\Downloads",
-        &active_hud,
-        &rendered_hud_task,
-        &hud_action_gen,
-        None,
     );
     assert_eq!(progress.get_filename().as_str(), "course.mp4");
     assert!(

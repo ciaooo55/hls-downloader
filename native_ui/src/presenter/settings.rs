@@ -18,6 +18,14 @@ pub(crate) struct PresenterSettings {
     pub(crate) completion_power_action: String,
 }
 
+/// 任务自身没有保存目录时使用的默认下载目录。
+pub(crate) fn fallback_download_dir(settings: &Mutex<PresenterSettings>) -> String {
+    settings
+        .lock()
+        .map(|settings| settings.download_dir.clone())
+        .unwrap_or_default()
+}
+
 impl Default for PresenterSettings {
     fn default() -> Self {
         Self {
