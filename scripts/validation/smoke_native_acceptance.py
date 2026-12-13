@@ -23,7 +23,7 @@ import zipfile
 
 from smoke_v7_resource_boundaries import Core, wait as wait_until
 from validation_workspace import test_tmp
-from native_workbench_accessibility import menu_item, select_tab, toolbar_layout
+from native_workbench_accessibility import menu_item, select_tab, toolbar_layout, visible_button
 
 
 def wait(check, *args):
@@ -113,12 +113,6 @@ def main():
         return [{'name': e.element_info.name, 'type': e.element_info.control_type,
                  'enabled': e.is_enabled(), 'visible': e.is_visible(),
                  'bounds': bounds(e)} for e in window.descendants()]
-
-    def wait_optional(check, timeout):
-        try:
-            return wait(check, timeout)
-        except TimeoutError:
-            return None
 
     def window(title):
         def find():
@@ -295,22 +289,15 @@ def main():
             screen_width = user32.GetSystemMetrics(0)
             assert user32.SetWindowPos(main_window.handle, None, min(0, screen_width-1400), 0, 1400, 700, 0x0004)
 
-            def hovered_drag_handle():
-                # Row actions, the handle included, are exposed only for the hovered or selected row.
+            def first_row_drag_handle():
+                # Queue order exposes a handle on every row, even before hover.
                 rows = sorted(main_window.descendants(control_type='ListItem'), key=lambda r: r.rectangle().top)
                 if len(rows) != 4:
                     return None
                 first = rows[0].rectangle()
-                mouse.move(coords=((first.left+first.right)//2, (first.top+first.bottom)//2))
-                handles = [e for e in main_window.descendants(control_type='Button')
-                           if e.element_info.name == '拖动调整队列顺序' and e.is_visible()]
-                return (handles[0], rows[1].rectangle().top - first.top) if len(handles) == 1 else None
-            found = wait_optional(hovered_drag_handle, 5)
-            if found is None:
-                # Handles also need queue order, the default sort.
-                menu_item(main_window, '按队列顺序排列').invoke()
-                found = wait(hovered_drag_handle, 10)
-            handle, row_height = found
+                handle = visible_button(main_window, '拖动调整队列顺序', first)
+                return (handle, rows[1].rectangle().top - first.top) if handle is not None else None
+            handle, row_height = wait(first_row_drag_handle, 10)
             before = [t['task_id'] for t in sorted(core.snapshot()['tasks'],
                 key=lambda t: (t['queue_index'], t['task_id']))]
             r = handle.rectangle()
@@ -319,8 +306,7 @@ def main():
             # while the pointer is on it. Then move in steps, as a real drag does.
             mouse.move(coords=start)
             time.sleep(0.5)
-            assert any(e.element_info.name == '拖动调整队列顺序' and e.is_visible()
-                       for e in main_window.descendants(control_type='Button')), tree(main_window)
+            assert first_row_drag_handle() is not None, tree(main_window)
             mouse.press(coords=start)
             for step in range(1, 5):
                 time.sleep(0.1)
@@ -334,10 +320,11 @@ def main():
                 key=lambda t: (t['queue_index'], t['task_id']))] == expected)
             report['checks'].append({'name': 'drag_queue_order_via_ui', 'passed': True, 'order': expected})
             export = root/'任务 导出.json'
-            menu_item(main_window, '导出任务…').invoke()
+            menu_item(main_window, '导出全部任务…').invoke()
             choose_file(export)
             wait(export.is_file)
-            assert url in export.read_text(encoding='utf-8-sig')
+            exported = export.read_text(encoding='utf-8-sig')
+            assert all(t['url'] in exported for t in core.snapshot()['tasks'])
             links = root/'导入 链接.txt'
             links.write_text(f'http://127.0.0.1:{server.server_port}/imported.bin\n', encoding='utf-8')
             menu_item(main_window, '导入任务…').invoke()
