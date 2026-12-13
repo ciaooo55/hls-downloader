@@ -860,7 +860,7 @@ impl CoreCoordinator {
             };
             // Published-path reads and filesystem metadata may block, e.g. on
             // a disconnected volume. Never perform them under the Core lock.
-            let missing = !resolved_snapshot_output(Some(&task), &paths).exists();
+            let missing = !resolved_snapshot_output(Some(&task), &paths).is_file();
             let mut core = self.lock()?;
             let unchanged = core.snapshot(&task.task_id).is_some_and(|current| {
                 matches!(current.status.as_str(), "completed" | "done")
@@ -1409,6 +1409,13 @@ impl CoreCoordinator {
         }
         if let CoreCommand::CheckUpdate { silent } = command {
             return check_update(self, silent);
+        }
+        if matches!(
+            command,
+            CoreCommand::DownloadUpdate | CoreCommand::InstallUpdate { .. }
+        ) && hls_client::portable_v7_root().is_some()
+        {
+            return Err("便携版不能通过 MSI 更新，请从发布页下载便携包".into());
         }
         if let CoreCommand::DownloadUpdate = command {
             return download_update(self);

@@ -62,7 +62,7 @@ use std::time::{Duration, Instant};
 const WRITE_BATCH: usize = 256 * 1024;
 const FILE_WRITE_BUFFER: usize = 1024 * 1024;
 const DURABLE_CHECKPOINT_BYTES: u64 = 8 * 1024 * 1024;
-// 持久检查点（payload sync_data + 记录 sync_all + 原子替换）代价高：实测 32 MiB fsync 约 0.65 s。
+// 持久检查点（payload sync_data + 记录持久写入 + 原子替换）代价高：实测 32 MiB fsync 约 0.65 s。
 // 达到 DURABLE_CHECKPOINT_BYTES 后，同一任务内全部 worker 合计至多每 DURABLE_CHECKPOINT_INTERVAL 提交一次；
 // 未同步量超过 DURABLE_CHECKPOINT_MAX_BYTES 时无条件提交，边播边下时保持按字节提交。
 // 只影响“何时登记”，不改变“先 flush/sync 再登记”的顺序，崩溃后最多重下未登记的部分。

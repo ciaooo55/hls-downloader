@@ -32,12 +32,12 @@ export global Tokens {
     out property <length> control-gap: 8px;
 
     // 表面（macOS/iOS 系统色）：rail = 侧栏与窗口底，canvas = 内容区，surface = 卡片，dialog = 分组背景。
-    out property <color> rail: dark ? #1c1c1e : #f5f5f7;
-    out property <color> canvas: dark ? #1e1e1e : #ffffff;
-    out property <color> surface: dark ? #2c2c2e : #ffffff;
-    out property <color> dialog: dark ? #1c1c1e : #f5f5f7;
-    out property <color> surface-2: dark ? #2c2c2e : #f5f5f7;
-    out property <color> surface-3: dark ? #3a3a3c : #e8e8ed;
+    out property <color> rail: dark ? #191c21 : #f4f7fc;
+    out property <color> canvas: dark ? #202329 : #ffffff;
+    out property <color> surface: dark ? #282c33 : #ffffff;
+    out property <color> dialog: dark ? #1c1f25 : #f2f5fa;
+    out property <color> surface-2: dark ? #2b3038 : #f4f6fa;
+    out property <color> surface-3: dark ? #3b414c : #e5eaf2;
     // 无底色控件的悬停/按下（半透明叠加）。
     out property <color> control-hover: dark ? #ffffff14 : #0000000d;
     out property <color> control-pressed: dark ? #ffffff1f : #00000017;
@@ -49,11 +49,12 @@ export global Tokens {
     // 一体式分段控件：凹槽底色与选中段（亮色白底浮起，暗色 #636366）。
     out property <color> segment-track: dark ? #ffffff1a : #0000000f;
     out property <color> segment-selected: dark ? #636366 : #ffffff;
-    // 列表选中行：强调色填充 + 白字（Mail/Music 列表）；侧栏选中：灰色圆角底。
+    // 任务表使用淡色选中底，保留文件和状态颜色。
     out property <color> selected: accent-fill;
-    out property <color> sidebar-selected: dark ? #ffffff1a : #0000000f;
+    out property <color> task-selection: dark ? #263855 : #edf4ff;
+    out property <color> sidebar-selected: dark ? #273c5d : #dfeaff;
     out property <color> hairline: dark ? #ffffff12 : #00000012;
-    out property <color> line: dark ? #38383a : #e5e5ea;
+    out property <color> line: dark ? #393f49 : #dfe5ef;
     out property <color> control-border: dark ? #98989d : #7c7c80;
     out property <color> border-strong: dark ? #98989d : #7c7c80;
     out property <color> shadow: dark ? #00000080 : #0000001f;
@@ -61,18 +62,18 @@ export global Tokens {
     out property <color> menu: dark ? #2c2c2e : #ffffff;
     out property <color> menu-shadow: dark ? #00000070 : #0000002e;
 
-    out property <color> ink: dark ? #f5f5f7 : #1d1d1f;
-    out property <color> muted: dark ? #d1d1d6 : #515154;
-    out property <color> faint: dark ? #aeaeb2 : #68686d;
+    out property <color> ink: dark ? #f0f3fa : #182238;
+    out property <color> muted: dark ? #c8d1df : #45536b;
+    out property <color> faint: dark ? #a6b2c6 : #59677c;
 
     // accent 用于文字、图标、进度；accent-fill 用于按钮/选中底色（配 on-accent 白字）。
-    out property <color> accent: dark ? #2997ff : #0066cc;
-    out property <color> accent-fill: #0071e3;
-    out property <color> accent-hover: #0077ed;
-    out property <color> accent-pressed: #006edb;
-    out property <color> accent-soft: dark ? #2997ff26 : #0071e31a;
-    out property <color> accent-border: dark ? #2997ff59 : #0071e352;
-    out property <color> focus-ring: dark ? #2997ff : #0071e3;
+    out property <color> accent: dark ? #8ab7ff : #174fc0;
+    out property <color> accent-fill: #235fe2;
+    out property <color> accent-hover: #1954d1;
+    out property <color> accent-pressed: #1446b5;
+    out property <color> accent-soft: accent.with-alpha(0.09);
+    out property <color> accent-border: accent.with-alpha(0.30);
+    out property <color> focus-ring: accent;
     out property <color> on-accent: #ffffff;
     // 强调色底（选中行）上无底色按钮的悬停/按下叠加。
     out property <color> on-accent-hover: #ffffff26;
@@ -82,22 +83,22 @@ export global Tokens {
     out property <color> switch-knob: #ffffff;
     out property <color> knob-shadow: #00000040;
 
-    out property <color> done: dark ? #30d158 : #1d7a35;
-    out property <color> warn: dark ? #ffb340 : #a65e00;
-    out property <color> fail: dark ? #ff6961 : #d70015;
+    out property <color> done: dark ? #62dfbf : #067458;
+    out property <color> warn: dark ? #ffc469 : #924f04;
+    out property <color> fail: dark ? #ff928c : #bf263c;
     // 危险操作的实心按钮底色（配白字，亮暗两套都保证对比度）。
     out property <color> fail-fill: dark ? #d93a32 : #d70015;
     out property <color> info: accent;
-    out property <color> success-surface: dark ? #1f3326 : #e8f7ec;
+    out property <color> success-surface: dark ? #193c36 : #e3f7ef;
     out property <color> warn-surface: dark ? #3d2e14 : #fff4e0;
     out property <color> fail-surface: dark ? #3d1f1f : #ffebee;
     out property <color> info-bg: dark ? #132a45 : #e8f2fd;
     out property <color> info-surface: info-bg;
 
-    out property <color> media-ink: dark ? #da8fff : #8944ab;
+    out property <color> media-ink: dark ? #c0afff : #7352cd;
     out property <color> archive-ink: dark ? #ffb340 : #a65e00;
     out property <color> program-ink: dark ? #5ac8fa : #0066cc;
-    out property <color> document-ink: dark ? #d1d1d6 : #515154;
+    out property <color> document-ink: dark ? #89dadd : #08777e;
 
     out property <color> cinema-bg: #07090d;
     out property <color> cinema-bar: #121722;

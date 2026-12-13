@@ -79,6 +79,7 @@ pub(crate) fn apply_passive_clipboard_prefill(editor: &TaskEditorWindow, raw: &s
     editor.set_url(url.into());
     if !filename.is_empty() && editor.get_filename().trim().is_empty() {
         editor.set_filename(filename.into());
+        editor.set_suggested_filename(true);
     }
     editor.set_kind(kind.into());
     editor.set_result_tone("info".into());

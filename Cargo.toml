@@ -10,8 +10,51 @@ codegen-units = 1
 # Core catches worker panics; preserve unwind across the workspace.
 panic = "unwind"
 
+# 只压缩启动入口和业务代码，网络、加密等依赖仍使用 release 默认速度优化。
+[profile.release.package.hls-native-shell]
+opt-level = "s"
+
+[profile.release.package.hls-native-clients]
+opt-level = "s"
+
+[profile.release.package.hls-client]
+opt-level = "s"
+
+[profile.release.package.hls-protocol]
+opt-level = "s"
+
 [profile.dev.package.hls-native-ui]
 debug = 0
+
+# Windows 首次从新路径启动时，加载引擎和浏览器宿主的成本随映像体积增长。
+[profile.dev.package.hls-native-shell]
+opt-level = "z"
+codegen-units = 1
+
+[profile.dev.package.hls-native-clients]
+opt-level = "s"
+
+[profile.dev.package.hls-client]
+opt-level = "s"
+
+[profile.dev.package.hls-protocol]
+opt-level = "s"
+
+[profile.dev.package.russh]
+opt-level = "s"
+
+[profile.dev.package.rustls]
+opt-level = "s"
+
+[profile.dev.package.tokio]
+opt-level = "s"
+
+[profile.dev.package.libsqlite3-sys]
+opt-level = "s"
+
+[profile.test.package.hls-native-shell]
+opt-level = 0
+codegen-units = 16
 
 [profile.test.package.hls-native-ui]
 debug = 0

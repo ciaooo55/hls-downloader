@@ -119,6 +119,51 @@ fn handoff_replay_cannot_replace_the_admitted_password() {
 }
 
 #[test]
+fn generated_handoff_after_restore_preserves_pending_and_resolved_requests() {
+    let mut store = CoreStore::in_memory().unwrap();
+    let pending = browser_admission("handoff-1", "original");
+    let rejected = browser_admission("handoff-2", "old").replace("pending", "rejected");
+    store
+        .save_handoff("handoff-1", &pending, "pending", None, 1)
+        .unwrap();
+    store
+        .save_handoff("handoff-2", &rejected, "rejected", None, 2)
+        .unwrap();
+    let mut core = PersistentCore::from_store(store).unwrap();
+    let events = core
+        .handle(CoreCommand::OfferResource {
+            offer: crate::ResourceOffer {
+                url: "https://cdn.test/other.zip".into(),
+                ..Default::default()
+            },
+        })
+        .unwrap();
+    let crate::CoreEvent::HandoffOffered { offer } = &events[0].event else {
+        panic!("missing offer");
+    };
+    core.handle(CoreCommand::RejectHandoff {
+        handoff_id: offer.handoff_id.clone(),
+        suppress_site_kind: false,
+    })
+    .unwrap();
+    assert_eq!(
+        core.pending_handoff("handoff-1").unwrap().url,
+        "https://cdn.test/setup.exe"
+    );
+    assert_eq!(
+        core.store()
+            .query_handoffs(None, Some("old"), false)
+            .unwrap(),
+        vec![rejected]
+    );
+    assert_eq!(
+        core.store().query_handoffs(None, None, true).unwrap(),
+        vec![pending]
+    );
+    assert_eq!(core.store().load_handoffs().unwrap().len(), 3);
+}
+
+#[test]
 fn handoff_admission_retries_return_one_offer_without_reopening_rejection() {
     let mut core = PersistentCore::in_memory().unwrap();
     let first = core

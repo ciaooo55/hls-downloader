@@ -81,11 +81,27 @@ impl Workbench {
                 this.editor_action(action.as_str());
             }
         });
+        let weak = Rc::downgrade(self);
         let editor_weak_url = editor.as_weak();
         editor.on_url_edited(move |_| {
-            if let Some(editor) = editor_weak_url.upgrade() {
+            let (Some(this), Some(editor)) = (weak.upgrade(), editor_weak_url.upgrade()) else {
+                return;
+            };
+            editor.set_result("".into());
+            if editor.get_mode() == "batch" {
                 update_batch_preview(&editor);
+                return;
             }
+            if editor.get_suggested_filename() {
+                editor.set_filename("".into());
+                editor.set_suggested_filename(false);
+            }
+            if !editor.get_manual_kind() {
+                editor.set_kind("自动识别".into());
+            }
+            this.editor_variants.borrow_mut().clear();
+            editor.set_variants(ModelRc::default());
+            editor.set_variant_index(0);
         });
         let weak = Rc::downgrade(self);
         editor.on_queue_selected(move |index| {

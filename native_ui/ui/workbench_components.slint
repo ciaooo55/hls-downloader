@@ -1,7 +1,30 @@
 import { Tokens, WorkbenchIcon, FocusRing, PressSurface } from "theme.slint";
 export { WorkbenchIcon } from "theme.slint";
 
-// 侧栏导航项（macOS 侧栏）：选中是灰色圆角底 + 强调色图标；计数是右侧灰字。
+// 各个传输视图共用归一化速度样本。样本很少时靠右排列，最新值始终在右侧。
+export component SpeedHistory inherits Rectangle {
+    in property <[float]> samples;
+    in property <color> tint: Tokens.accent;
+    private property <length> slot: self.width / max(20, samples.length);
+    clip: true;
+    for level in [0.25, 0.5, 0.75, 1.0]: Rectangle {
+        y: parent.height * level - 1px; height: 1px;
+        background: level == 1 ? Tokens.line : Tokens.hairline;
+    }
+    for sample[index] in root.samples: Rectangle {
+        x: parent.width - (root.samples.length - index) * root.slot;
+        width: max(1px, root.slot - Math.clamp(root.slot * 0.12, 1px, 4px));
+        height: (parent.height - 1px) * Math.clamp(sample, 0, 1);
+        y: parent.height - 1px - self.height;
+        border-top-left-radius: min(self.width / 2, 3px);
+        border-top-right-radius: self.border-top-left-radius;
+        background: root.tint;
+        opacity: index == root.samples.length - 1 ? 1 : 0.5 + sample * 0.3;
+        animate height { duration: Tokens.motion-fast; easing: ease-out; }
+    }
+}
+
+// 宽侧栏按右边缘对齐计数，紧凑模式保留图标与悬停提示。
 export component NavigationItem inherits Rectangle {
     in property <string> label;
     in property <string> icon;
@@ -11,7 +34,7 @@ export component NavigationItem inherits Rectangle {
     in property <bool> show-count: true;
     in property <bool> enabled: true;
     callback clicked;
-    height: 30px;
+    height: 34px;
     private property <bool> focus-visible;
     PressSurface {
         pressed: touch.pressed && root.enabled;
@@ -32,14 +55,22 @@ export component NavigationItem inherits Rectangle {
     FocusRing { x: -3px; y: -3px; width: root.width + 6px; height: root.height + 6px; radius: Tokens.row-radius; shown: root.focus-visible && focus.has-focus; }
     HorizontalLayout {
         padding-left: root.compact ? 0px : 10px; padding-right: root.compact ? 0px : 10px; spacing: 8px;
-        alignment: root.compact ? center : start;
-        WorkbenchIcon { name: root.icon; ink: Tokens.accent; width: 16px; height: 16px; y: (parent.height - self.height) / 2; }
+        alignment: root.compact ? center : stretch;
+        WorkbenchIcon { name: root.icon; ink: root.active || root.icon == "running" ? Tokens.accent
+            : root.icon == "completed" ? Tokens.done : root.icon == "failed" ? Tokens.fail
+            : root.icon == "paused" ? Tokens.warn : Tokens.muted; width: 17px; height: 17px; y: (parent.height - self.height) / 2; }
         if !root.compact: Text {
-            text: root.label; color: Tokens.ink; font-size: Tokens.text-body;
+            text: root.label; color: root.active ? Tokens.accent : Tokens.ink; font-size: Tokens.text-body; font-weight: root.active ? 600 : 400;
             overflow: elide; vertical-alignment: center; horizontal-stretch: 1;
         }
-        if !root.compact && root.show-count && root.count > 0: Text {
-            text: root.count; color: Tokens.faint; font-size: Tokens.text-caption; vertical-alignment: center;
+        if !root.compact && root.show-count && root.count > 0: Rectangle {
+            width: max(22px, number.preferred-width + 12px); height: 19px;
+            y: (parent.height - self.height) / 2; border-radius: 6px;
+            background: root.active ? Tokens.accent-fill : Tokens.control-hover;
+            number := Text {
+                text: root.count; color: root.active ? Tokens.on-accent : Tokens.muted;
+                font-size: Tokens.text-caption; font-weight: 600; horizontal-alignment: center; vertical-alignment: center;
+            }
         }
     }
     focus := FocusScope {
@@ -52,38 +83,50 @@ export component NavigationItem inherits Rectangle {
     touch := TouchArea { enabled: root.enabled; mouse-cursor: root.enabled ? pointer : default; clicked => { focus.focus(); root.clicked(); } }
 }
 
-// 文件类型图标：只用图标颜色区分类别，没有底色块。
+// 任务行和检视器使用大图标，紧凑弹窗保留原尺寸。
 export component FileTile inherits Rectangle {
     in property <string> kind;
-    in property <bool> on-accent;
     width: 20px; height: 20px;
+    private property <color> tint: root.kind == "media" ? Tokens.media-ink : root.kind == "archive" ? Tokens.archive-ink : root.kind == "program" ? Tokens.program-ink : Tokens.document-ink;
+    background: self.width > 20px ? tint.with-alpha(Tokens.dark ? 0.18 : 0.10) : transparent;
+    border-radius: Tokens.row-radius;
     WorkbenchIcon {
         name: root.kind == "media" || root.kind == "archive" || root.kind == "program" || root.kind == "document" ? root.kind : "file";
-        ink: root.on-accent ? Tokens.on-accent : root.kind == "media" ? Tokens.media-ink : root.kind == "archive" ? Tokens.archive-ink : root.kind == "program" ? Tokens.program-ink : Tokens.document-ink;
+        ink: root.tint;
         width: 18px; height: 18px;
         x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
     }
 }
 
-// 任务状态：圆点 + 文字，不做胶囊。
+// 窄列省去状态图标，优先保留完整状态文字。
 export component StatusBadge inherits HorizontalLayout {
     in property <string> label;
     in property <string> status-code;
-    in property <bool> show-dot: true;
-    in property <bool> on-accent;
+    in property <bool> show-icon: true;
     private property <bool> processing: status-code == "merging" || status-code == "checking" || status-code == "processing" || status-code == "remuxing" || status-code == "finalizing";
-    private property <color> tone: root.on-accent ? Tokens.on-accent : status-code == "paused" || processing ? Tokens.warn
+    private property <color> tone: status-code == "paused" || processing ? Tokens.warn
         : status-code == "completed" ? Tokens.done
         : status-code == "failed" || status-code == "canceled" ? Tokens.fail
         : status-code == "queued" ? Tokens.faint
         : Tokens.accent;
-    spacing: 6px;
     alignment: start;
-    if root.show-dot: Rectangle {
-        width: 8px;
-        Rectangle { width: 8px; height: 8px; y: (parent.height - self.height) / 2; border-radius: self.height / 2; background: root.tone; animate background { duration: Tokens.motion; } }
+    Rectangle {
+        height: 22px;
+        border-radius: 6px;
+        background: root.status-code == "completed" ? Tokens.success-surface
+            : root.status-code == "queued" ? Tokens.surface-2
+            : root.status-code == "failed" || root.status-code == "canceled" ? Tokens.fail-surface
+            : root.status-code == "paused" || root.processing ? Tokens.warn-surface : Tokens.info-surface;
+        HorizontalLayout {
+            spacing: 4px; padding-left: 7px; padding-right: 7px;
+            if root.show-icon: WorkbenchIcon {
+                name: root.status-code == "completed" ? "check" : root.status-code == "paused" ? "paused"
+                    : root.status-code == "queued" ? "queued" : root.status-code == "failed" || root.status-code == "canceled" ? "failed" : "running";
+                ink: root.tone; width: 13px; height: 13px; y: (parent.height - self.height) / 2;
+            }
+            Text { text: root.label; color: root.tone; font-size: Tokens.text-caption; vertical-alignment: center; overflow: elide; }
+        }
     }
-    Text { text: root.label; color: root.status-code == "queued" && !root.on-accent ? Tokens.muted : root.tone; font-size: Tokens.text-caption; vertical-alignment: center; overflow: elide; animate color { duration: Tokens.motion; } }
 }
 
 // macOS 式搜索框：圆角填充底、左侧放大镜、有内容时右侧圆形清除按钮；获得焦点时强调色焦点环。
@@ -95,7 +138,9 @@ export component SearchField inherits Rectangle {
     forward-focus: input;
     height: Tokens.control-height;
     border-radius: Tokens.control-radius;
-    background: Tokens.segment-track;
+    background: input.has-focus ? Tokens.surface : Tokens.surface-2;
+    border-width: 1px;
+    border-color: input.has-focus ? Tokens.accent-border : Tokens.line;
     accessible-role: text-input;
     accessible-label: "搜索任务";
     accessible-value: root.text;

@@ -450,12 +450,13 @@ fn segment_blocks_and_connection_summary_format_clean_chinese_telemetry() {
     assert_eq!(starting_blocks[1].fill_ratio, 1.0 / (256 * 1024) as f32);
 
     let summary = format_connection_summary(&task);
-    assert!(summary.contains("2 个活动连接 · 已完成 1/3 分段 · 动态分段传输中"));
-    assert!(summary.contains("分段 #01"));
-    assert!(summary.contains("已完成"));
-    assert!(summary.contains("传输中"));
-    assert!(summary.contains("待分配"));
-    assert!(!summary.contains("ConnectionPart {"));
+    assert_eq!(summary, "2 个活动连接 · 已完成 1/3 分段");
+    let rows = super::build_connection_rows(&task);
+    assert_eq!(rows.len(), blocks.len());
+    assert_eq!(rows[0].label, "已完成");
+    assert_eq!(rows[1].label, "传输中");
+    assert_eq!(rows[1].written, "128.0 KB");
+    assert_eq!(rows[2].label, "待分配");
 }
 
 #[test]
@@ -2642,4 +2643,50 @@ fn failed_task_hud_retains_reason_handles_early_failure_and_dismisses_cleanly() 
         .expect("dismissing failed alert must switch to remaining active task");
     assert_eq!(remaining.task_id, "active-dl");
     assert_eq!(remaining.status, "downloading");
+}
+
+#[test]
+fn failed_task_without_filename_shows_title_in_progress_hud() {
+    use super::{render_progress_hud, task_display_name, PresenterRuntimeSettings, ProgressWindow};
+    use slint::ComponentHandle;
+
+    crate::offscreen::OffscreenPlatform::init_test();
+
+    let failed = TaskSnapshot {
+        task_id: "task-1".into(),
+        title: "retry-test.bin".into(),
+        status: "failed".into(),
+        ..Default::default()
+    };
+    assert_eq!(task_display_name(&failed), "retry-test.bin");
+    assert_eq!(
+        task_display_name(&TaskSnapshot {
+            filename: "saved.bin".into(),
+            ..failed.clone()
+        }),
+        "saved.bin"
+    );
+    assert_eq!(
+        task_display_name(&TaskSnapshot {
+            title: String::new(),
+            ..failed.clone()
+        }),
+        "task-1"
+    );
+
+    let progress = ProgressWindow::new().unwrap();
+    render_progress_hud(
+        &progress.as_weak(),
+        PresenterRuntimeSettings {
+            show_progress: true,
+            ..Default::default()
+        },
+        &failed,
+        (1, 1),
+        "",
+        None,
+        None,
+    );
+    assert!(progress.get_failed());
+    assert_eq!(progress.get_filename().as_str(), "retry-test.bin");
 }

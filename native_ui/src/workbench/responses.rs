@@ -2,6 +2,59 @@
 
 use super::*;
 
+fn show_editor_issues(editor: &TaskEditorWindow, events: &[EventEnvelope], created: usize) {
+    let mut failures = Vec::new();
+    let mut duplicates = Vec::new();
+    for envelope in events {
+        match &envelope.event {
+            CoreEvent::Error { code, message } if code == "ui_connection" => {
+                // A missing receipt makes retrying the entire batch unsafe.
+                editor.set_result_tone("error".into());
+                editor.set_result(if created > 0 {
+                    format!("已新增 {created} 项。{message}。请先核对任务列表再重试").into()
+                } else {
+                    message.clone().into()
+                });
+                return;
+            }
+            CoreEvent::Error { message, .. } => failures.push(message.as_str()),
+            CoreEvent::DuplicateOffered { message, .. } => duplicates.push(message.as_str()),
+            _ => {}
+        }
+    }
+    if failures.is_empty() && duplicates.is_empty() {
+        return;
+    }
+    editor.set_result_tone(
+        if failures.is_empty() {
+            "warning"
+        } else {
+            "error"
+        }
+        .into(),
+    );
+    if editor.get_mode() == "batch" {
+        let summary = format!(
+            "新增 {created} 项，失败 {} 项，已有 {} 项",
+            failures.len(),
+            duplicates.len()
+        );
+        let details = failures
+            .into_iter()
+            .chain(duplicates)
+            .take(3)
+            .collect::<Vec<_>>();
+        editor.set_result(format!("{summary}。{}", details.join("；")).into());
+    } else if let Some(message) = failures.first() {
+        editor.set_result((*message).into());
+        if editor.window().is_visible() {
+            editor.set_advanced_expanded(true);
+        }
+    } else {
+        editor.set_result(format!("{}。如需再次添加，请勾选“允许重复下载”", duplicates[0]).into());
+    }
+}
+
 impl Workbench {
     pub(super) fn response(self: &Rc<Self>, response: CorePipeResponse) {
         if let Some(id) = response.request_id() {
@@ -62,6 +115,8 @@ impl Workbench {
                 if request_id == self.editor_id.get() {
                     if let Some(editor) = self.editor.borrow().as_ref() {
                         editor.set_busy(false);
+                        let mut created = 0;
+                        let mut hidden = 0;
                         for event in &events {
                             match &event.event {
                                 CoreEvent::ProbeResult {
@@ -73,6 +128,7 @@ impl Workbench {
                                     editor.set_result_tone("info".into());
                                     editor.set_result(label.clone().into());
                                     editor.set_kind(kind_label(*resource_kind).into());
+                                    editor.set_manual_kind(false);
                                     *self.editor_variants.borrow_mut() = variants.clone();
                                     editor.set_variant_index(0);
                                     editor.set_variants(ModelRc::new(VecModel::from(
@@ -90,27 +146,13 @@ impl Workbench {
                                             .collect::<Vec<_>>(),
                                     )));
                                 }
-                                CoreEvent::TaskCreated { .. } | CoreEvent::TaskUpdated { .. } => {
-                                    editor.set_result_tone("success".into());
-                                    editor.set_result("任务已交给下载引擎".into())
-                                }
-                                CoreEvent::DuplicateOffered { message, .. } => {
-                                    editor.set_result_tone("warning".into());
-                                    editor.set_result(
-                                        format!(
-                                            "{message}；可勾选“允许重复下载”或修改文件名后重试"
-                                        )
-                                        .into(),
-                                    );
-                                    if editor.window().is_visible() {
-                                        editor.set_advanced_expanded(true);
-                                    }
-                                }
-                                CoreEvent::Error { message, .. } => {
-                                    editor.set_result_tone("error".into());
-                                    editor.set_result(message.clone().into());
-                                    if editor.window().is_visible() {
-                                        editor.set_advanced_expanded(true);
+                                CoreEvent::TaskCreated { snapshot } => {
+                                    created += 1;
+                                    let state = self.state.borrow();
+                                    if state.tasks.contains_key(&snapshot.task_id)
+                                        && !state.is_visible(&snapshot.task_id)
+                                    {
+                                        hidden += 1;
                                     }
                                 }
                                 _ => {}
@@ -124,6 +166,17 @@ impl Workbench {
                                 editor.set_url("".into());
                             }
                             let _ = editor.hide();
+                            if hidden > 0 {
+                                self.show_notice(
+                                    "success",
+                                    format!("已新增 {created} 项，当前筛选隐藏了 {hidden} 项"),
+                                );
+                                self.window.set_notice_show_all(true);
+                            } else if created > 1 {
+                                self.show_notice("success", format!("已新增 {created} 个下载任务"));
+                            }
+                        } else {
+                            show_editor_issues(editor, &events, created);
                         }
                     }
                 }
@@ -164,6 +217,8 @@ impl Workbench {
             }
             response @ CorePipeResponse::Settings { request_id, .. } => {
                 self.set_engine_online(true);
+                *self.settings_response.borrow_mut() = Some(response.clone());
+                let mut refresh_rows = false;
                 if let CorePipeResponse::Settings {
                     task_sort,
                     reduce_motion,
@@ -174,9 +229,7 @@ impl Workbench {
                 } = &response
                 {
                     let concurrency = (*default_concurrency).clamp(1, u32::MAX as u64) as u32;
-                    if self.default_concurrency.replace(concurrency) != concurrency {
-                        self.render_status();
-                    }
+                    self.default_concurrency.set(concurrency);
                     let speed_toggle_settled = {
                         let mut pending_toggle = self.speed_limit_toggle.borrow_mut();
                         match &mut *pending_toggle {
@@ -202,11 +255,17 @@ impl Workbench {
                     if speed_toggle_settled {
                         self.sync_speed_limit_pill(*speed_limit_enabled, *speed_limit_kib);
                     }
-                    let changed = self.state.borrow().sort != *task_sort;
-                    if changed {
-                        self.state.borrow_mut().sort = task_sort.clone();
-                        self.state.borrow_mut().rebuild();
-                        self.render();
+                    let mut state = self.state.borrow_mut();
+                    let queue_removed = state.filter.strip_prefix("queue:").is_some_and(|id| {
+                        !self.queue_profiles().iter().any(|profile| profile.id == id)
+                    });
+                    if queue_removed {
+                        state.filter = "all".into();
+                    }
+                    if queue_removed || state.sort != *task_sort {
+                        state.sort.clone_from(task_sort);
+                        state.rebuild();
+                        refresh_rows = true;
                     }
                 }
                 let completed_queue_save = {
@@ -246,7 +305,6 @@ impl Workbench {
                     editor.receive_settings(&response, false);
                     sync_settings_edit_status(editor);
                 }
-                *self.settings_response.borrow_mut() = Some(response.clone());
                 if let Some(editor) = self.editor.borrow().as_ref() {
                     self.sync_editor_queues(editor, None);
                     if editor.get_download_dir().trim().is_empty() {
@@ -257,7 +315,11 @@ impl Workbench {
                         }
                     }
                 }
-                self.render_status();
+                if refresh_rows {
+                    self.render();
+                } else {
+                    self.render_status();
+                }
                 if self.settings_open_id.get() == Some(request_id) {
                     self.settings_open_id.set(None);
                     self.open_settings(&response);
