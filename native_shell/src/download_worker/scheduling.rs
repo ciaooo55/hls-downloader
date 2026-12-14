@@ -305,10 +305,6 @@ impl CoreCoordinator {
         Ok(())
     }
 
-    pub fn prepare_for_update(&self, timeout: Duration) -> Result<(), String> {
-        self.prepare_for_update_tracking(timeout).map(|_| ())
-    }
-
     /// 退出/升级被取消（检查点落盘失败、安装器启动失败）：把为退出写入库的恢复意图
     /// 回写成运行态的真实快照，再撤销“正在准备退出”，Core 恢复正常调度。
     pub(super) fn abort_prepared_shutdown(&self, tracked: Vec<String>) -> Result<(), String> {

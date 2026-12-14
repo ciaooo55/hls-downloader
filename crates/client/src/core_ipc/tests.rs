@@ -1,5 +1,11 @@
 use super::*;
+use crate::EventEnvelope;
 use crate::{CoreCommand, ResourceKind, TaskSpec};
+use std::net::{TcpListener, TcpStream};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::Instant;
 
 #[test]
 fn shutdown_reply_is_flushed_before_stop_becomes_visible() {

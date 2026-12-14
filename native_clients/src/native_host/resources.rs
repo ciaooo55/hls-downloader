@@ -2,7 +2,7 @@
 
 use super::*;
 
-impl NativeHostSession {
+impl<B: HostBackend> NativeHostSession<B> {
     pub(super) fn persist_browser_context(
         &mut self,
         payload: &Map<String, Value>,
@@ -48,18 +48,7 @@ impl NativeHostSession {
         if need == PresenterSpawnNeed::None {
             return Ok(());
         }
-        #[cfg(test)]
-        let outcome = if let Some(waker) = self.presenter_waker.as_mut() {
-            Some(waker())
-        } else if should_spawn_presenter(&self.core) {
-            Some(spawn_background_presenter())
-        } else {
-            None
-        };
-        #[cfg(not(test))]
-        let outcome = should_spawn_presenter(&self.core).then(spawn_background_presenter);
-
-        let Some(result) = outcome else {
+        let Some(result) = self.core.wake_presenter() else {
             return Ok(());
         };
         match (need, result) {
