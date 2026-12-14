@@ -2,7 +2,7 @@ use super::{
     bottom_right_hud_position, bottom_right_toast_position, clamp_window_to_work_area,
     dwm_color_ref, format_geometry_properties, is_parked_window_rect, parse_geometry_properties,
     quns_is_fullscreen_or_busy, rect_covers_monitor, resolve_maximized_save_geometry,
-    MonitorMetrics, SavedWindowGeometry,
+    toast_top_clear_of, MonitorMetrics, SavedWindowGeometry,
 };
 
 #[test]
@@ -326,4 +326,30 @@ fn maximized_close_persists_latest_normal_rect_over_stale_disk_geometry_and_fall
     }
 
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn toast_stacks_above_an_overlapping_hud_only_when_there_is_room() {
+    let work = (0, 0, 1920, 1040);
+    // 浮窗占着右下角：完成通知整体上移到它上方。
+    assert_eq!(
+        toast_top_clear_of(work, (1574, 868), (330, 156), (1560, 820, 1904, 1004), 16),
+        648
+    );
+    // 浮窗被拖到别处，不重叠：位置不变。
+    assert_eq!(
+        toast_top_clear_of(work, (1574, 868), (330, 156), (100, 100, 444, 284), 16),
+        868
+    );
+    // 上方放不下：保持原位，不把通知推出工作区。
+    assert_eq!(
+        toast_top_clear_of(
+            (0, 0, 400, 300),
+            (54, 128),
+            (330, 156),
+            (40, 60, 384, 264),
+            16
+        ),
+        128
+    );
 }

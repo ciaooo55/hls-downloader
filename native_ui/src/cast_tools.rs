@@ -464,7 +464,8 @@ impl CastTools {
             }
             "cancel_push" if !busy => self.resolve("canceled", "已取消设备选择", ""),
             "scan" => self.scan(),
-            "mode" => self.clear_devices(),
+            // 切换接收设备类型后直接搜索，TVBox 这类已配置好的接收端不用再手动点一次。
+            "mode" => self.scan(),
             "file" if !busy => {
                 let owner = self
                     .window
@@ -736,11 +737,16 @@ impl CastTools {
                     if !title.is_empty() {
                         st.session_label = format!("{title} · {device}");
                     }
-                    st.session_status = if !st.active && status == "STOPPED" {
-                        "投屏已停止".into()
-                    } else {
-                        status.clone()
-                    };
+                    st.session_status = match status.as_str() {
+                        "STOPPED" if !st.active => "投屏已停止",
+                        "PUBLISHED" => "播放地址已发布",
+                        "PLAYING" => "正在播放",
+                        "PAUSED" | "PAUSED_PLAYBACK" => "已暂停",
+                        "BUFFERING" | "TRANSITIONING" => "缓冲中",
+                        "STOPPED" | "IDLE" => "已停止",
+                        other => other,
+                    }
+                    .into();
                     if !media_url.is_empty() || !active {
                         st.session_url = media_url.clone();
                     }

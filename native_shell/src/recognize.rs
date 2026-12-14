@@ -168,7 +168,15 @@ pub fn probe_with_harvest_context(
     } else if variants.is_empty() {
         kind_name.to_string()
     } else {
-        format!("{} · {} 个画质", kind_name, variants.len())
+        let audio = variants.iter().filter(|item| item.kind == "audio").count();
+        let mut parts = vec![kind_name.to_string()];
+        if variants.len() > audio {
+            parts.push(format!("{} 个画质", variants.len() - audio));
+        }
+        if audio > 0 {
+            parts.push(format!("{audio} 条音轨"));
+        }
+        parts.join(" · ")
     };
     Ok((kind, label, variants, harvest))
 }

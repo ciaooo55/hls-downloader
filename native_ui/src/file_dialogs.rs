@@ -52,6 +52,7 @@ pub fn files(owner: Option<i64>, purpose: FileDialog) -> Result<Vec<String>, Str
             GetOpenFileNameW(&mut dialog)
         }
     };
+    reactivate_owner_chain(owner);
     if ok == 0 {
         // SAFETY: `CommDlgExtendedError` reads thread-local common-dialog status with no pointer arguments.
         let error = unsafe { CommDlgExtendedError() };
@@ -147,14 +148,17 @@ mod modern_folder_dialog {
         Foundation::HWND,
         System::Com::{CoCreateInstance, CoTaskMemFree, CLSCTX_INPROC_SERVER},
         UI::Shell::{
-            FileOpenDialog, FOS_FORCEFILESYSTEM, FOS_PATHMUSTEXIST, FOS_PICKFOLDERS,
-            SIGDN_FILESYSPATH,
+            FileOpenDialog, SHCreateItemFromParsingName, FOS_FORCEFILESYSTEM, FOS_PATHMUSTEXIST,
+            FOS_PICKFOLDERS, SIGDN_FILESYSPATH,
         },
     };
 
     // IID_IFileOpenDialog = {d57c7288-d4ad-4768-be02-9d969532d960}
     pub const IID_IFILE_OPEN_DIALOG: GUID =
         GUID::from_u128(0xd57c_7288_d4ad_4768_be02_9d96_9532_d960);
+
+    // IID_IShellItem = {43826d1e-e718-42ee-bc55-a1e261c37bfe}
+    const IID_ISHELL_ITEM: GUID = GUID::from_u128(0x4382_6d1e_e718_42ee_bc55_a1e2_61c3_7bfe);
 
     #[repr(C)]
     pub struct IShellItemRaw {
@@ -197,7 +201,8 @@ mod modern_folder_dialog {
         pub set_options: unsafe extern "system" fn(*mut IFileOpenDialogRaw, u32) -> HRESULT,
         pub get_options: unsafe extern "system" fn(*mut IFileOpenDialogRaw, *mut u32) -> HRESULT,
         pub set_default_folder: *const c_void,
-        pub set_folder: *const c_void,
+        pub set_folder:
+            unsafe extern "system" fn(*mut IFileOpenDialogRaw, *mut IShellItemRaw) -> HRESULT,
         pub get_folder: *const c_void,
         pub get_current_selection: *const c_void,
         pub set_file_name: *const c_void,
@@ -227,7 +232,7 @@ mod modern_folder_dialog {
         fn drop(&mut self) {
             if !self.0.is_null() {
                 // SAFETY: `self.0` is a non-null `IShellItem` COM interface pointer returned by
-                // `IFileDialog::GetResult` and owned exclusively by this guard.
+                // the Shell and owned exclusively by this guard.
                 unsafe {
                     ((*(*self.0).vtbl).release)(self.0);
                 }
@@ -250,7 +255,10 @@ mod modern_folder_dialog {
 
     /// Returns `None` only when `CoCreateInstance` fails so callers can fall back to
     /// `SHBrowseForFolderW` on exotic environments.
-    pub fn pick_folder(owner: Option<i64>) -> Option<Result<Option<String>, String>> {
+    pub fn pick_folder(
+        owner: Option<i64>,
+        initial: &str,
+    ) -> Option<Result<Option<String>, String>> {
         let mut raw: *mut c_void = std::ptr::null_mut();
         // SAFETY: `folder()` verified the current thread is in an STA; `FileOpenDialog` and
         // `IID_IFILE_OPEN_DIALOG` are valid static GUIDs and `raw` is a valid out-pointer.
@@ -285,6 +293,26 @@ mod modern_folder_dialog {
         let title: Vec<u16> = "选择下载保存位置\0".encode_utf16().collect();
         // SAFETY: `dialog.0` is valid and `title` is a NUL-terminated UTF-16 buffer outliving the call.
         let _ = unsafe { (vtbl.set_title)(dialog.0, title.as_ptr()) };
+        if std::path::Path::new(initial).is_dir() {
+            let wide: Vec<u16> = initial.encode_utf16().chain(Some(0)).collect();
+            let mut start: *mut c_void = std::ptr::null_mut();
+            // SAFETY: `wide` is a NUL-terminated UTF-16 path, the IID is `IShellItem`, and
+            // `start` is a valid out-pointer that receives an owned interface on success.
+            let hr = unsafe {
+                SHCreateItemFromParsingName(
+                    wide.as_ptr(),
+                    std::ptr::null_mut(),
+                    &IID_ISHELL_ITEM,
+                    &mut start,
+                )
+            };
+            if hr >= 0 && !start.is_null() {
+                let start = ShellItemGuard(start.cast());
+                // SAFETY: `dialog.0` and `start.0` are live COM pointers; the dialog takes its
+                // own reference. Failing to preselect a folder only loses the convenience.
+                let _ = unsafe { (vtbl.set_folder)(dialog.0, start.0) };
+            }
+        }
 
         let hwnd = owner.map_or(std::ptr::null_mut(), |handle| handle as HWND);
         // SAFETY: `dialog.0` is a live STA `IFileOpenDialog` instance; `hwnd` is null or the caller's owner window handle.
@@ -375,7 +403,7 @@ fn folder_legacy(owner: Option<i64>, changed_mode: bool) -> Result<Option<String
 }
 
 #[cfg(windows)]
-pub fn folder(owner: Option<i64>) -> Result<Option<String>, String> {
+pub fn folder(owner: Option<i64>, initial: &str) -> Result<Option<String>, String> {
     use windows_sys::Win32::System::Com::{
         CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE,
     };
@@ -400,16 +428,32 @@ pub fn folder(owner: Option<i64>) -> Result<Option<String>, String> {
         }
     }
     let _apartment = (mode == ComApartmentMode::StaInitialized).then_some(Apartment);
-    if mode == ComApartmentMode::StaInitialized {
-        if let Some(result) = modern_folder_dialog::pick_folder(owner) {
-            return result;
-        }
+    let picked = (mode == ComApartmentMode::StaInitialized)
+        .then(|| modern_folder_dialog::pick_folder(owner, initial))
+        .flatten()
+        .unwrap_or_else(|| folder_legacy(owner, mode == ComApartmentMode::ExistingMta));
+    reactivate_owner_chain(owner);
+    picked
+}
+
+/// 系统选择器关闭后重建激活顺序：先主窗口、再发起选择的对话框。
+/// 否则该对话框随后隐藏时，Windows 会把前台交给别的程序而不是主窗口。
+#[cfg(windows)]
+fn reactivate_owner_chain(dialog: Option<i64>) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetWindow, GW_OWNER};
+    let Some(dialog) = dialog else {
+        return;
+    };
+    // SAFETY: `GetWindow` validates the handle and returns null when there is no owner.
+    let owner = unsafe { GetWindow(dialog as _, GW_OWNER) };
+    if !owner.is_null() {
+        hls_client::activate_window(owner as i64);
+        hls_client::activate_window(dialog);
     }
-    folder_legacy(owner, mode == ComApartmentMode::ExistingMta)
 }
 
 #[cfg(not(windows))]
-pub fn folder(_owner: Option<i64>) -> Result<Option<String>, String> {
+pub fn folder(_owner: Option<i64>, _initial: &str) -> Result<Option<String>, String> {
     Err("文件夹选择器需要 Windows".into())
 }
 
@@ -694,6 +738,10 @@ mod tests {
             assert_eq!(
                 offset_of!(modern_folder_dialog::IFileDialogVtbl, get_options),
                 10 * ptr_size
+            );
+            assert_eq!(
+                offset_of!(modern_folder_dialog::IFileDialogVtbl, set_folder),
+                12 * ptr_size
             );
             assert_eq!(
                 offset_of!(modern_folder_dialog::IFileDialogVtbl, set_title),

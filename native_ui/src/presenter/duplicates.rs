@@ -109,10 +109,7 @@ pub(crate) fn find_duplicate_match_with_remux<'a>(
             if let Some(existing) = task_variants.get(&task.task_id) {
                 return *existing == offer_variant;
             }
-            if is_adaptive && offer_variant.is_explicit() {
-                return false;
-            }
-            true
+            !(is_adaptive && offer_variant.is_explicit())
         }) {
             return Some(DuplicateMatch {
                 task,

@@ -766,7 +766,7 @@ fn sync_resource(coordinator: &CoreCoordinator, id: &str, url: &str) -> Result<(
         spec.proxy = explicit_proxy;
         spec.queue_id = state.project.spec.queue_id.clone();
         spec.download_dir = Path::new(&state.project.spec.output_dir)
-            .join(".updates")
+            .join(SYNC_STAGING_DIR)
             .join(&hash(url)[..32])
             .to_string_lossy()
             .into_owned();
@@ -916,6 +916,17 @@ fn resource_error(
         Ok(())
     })
 }
+/// 同步任务先下载到 `<项目目录>/.updates/<hash>`，校验后再移入项目目录。
+const SYNC_STAGING_DIR: &str = ".updates";
+
+/// 由同步任务的下载目录反推项目目录；其他任务返回 `None`。
+pub(crate) fn sync_project_dir(download_dir: &Path) -> Option<&Path> {
+    let staging = download_dir.parent()?;
+    (staging.file_name()? == SYNC_STAGING_DIR)
+        .then(|| staging.parent())
+        .flatten()
+}
+
 fn finish_sync(coordinator: &CoreCoordinator, id: &str, url: &str) -> Result<(), String> {
     let mut core = coordinator.lock()?;
     let mut state = core.store().crawl_state(id)?;

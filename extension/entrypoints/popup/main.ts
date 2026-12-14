@@ -26,6 +26,7 @@ import {
 } from '../../lib/productCopy'
 import { withDeadline } from '../../lib/asyncDeadline'
 import { waitForDownloadConfirmation } from '../../lib/downloadConfirmation'
+import { safeResourceLocation } from '../../lib/mediaOverlay'
 import { MEDIA_PUSH_COPY, waitForMediaPushResult, type MediaPushKind } from '../../lib/mediaPush'
 import { formatBitrate, formatBytes, formatDuration } from '../../lib/format'
 import { countPopupCategories, filterPopupResources, type ResourceFilterCategory } from '../../lib/popupFilter'
@@ -853,7 +854,8 @@ async function main() {
       )
     }
 
-    setTextIfChanged(state.mime, itemHost)
+    // 同一页面的多个资源标题相同，带上路径末段才能分清是哪一个文件。
+    setTextIfChanged(state.mime, safeResourceLocation(selected.url))
     setAttrIfChanged(state.mime, 'title', [item.mimeType, itemHost].filter(Boolean).join(' \u00b7 '))
 
     if (state.copyBtn.dataset.copyUrl !== selected.url) state.copyBtn.dataset.copyUrl = selected.url

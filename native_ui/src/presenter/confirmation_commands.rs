@@ -262,7 +262,10 @@ pub(crate) fn bind_confirm_commands(
                     else {
                         return;
                     };
-                    let picked = file_dialogs::folder(native_window::hwnd(item.window()));
+                    let picked = file_dialogs::folder(
+                        native_window::hwnd(item.window()),
+                        item.get_download_dir().as_str(),
+                    );
                     // The modal picker pumps events, including resolution of the displayed offer.
                     if !active_handoff
                         .lock()

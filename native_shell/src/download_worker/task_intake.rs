@@ -791,7 +791,10 @@ pub(super) fn spec_from_url(
     // 已识别的同一资源保留媒体类型；导入/采集出来的新 URL 才重新分类。
     if let Some(kind) = known_kind {
         spec.resource_kind = kind;
-    } else if changed_url || spec.resource_kind == crate::ResourceKind::File {
+    } else if spec.crawl_resource_key.is_empty()
+        && (changed_url || spec.resource_kind == crate::ResourceKind::File)
+    {
+        // 抓站同步按原文件镜像：清单文件也原样保存，不当成流媒体下载。
         spec.resource_kind = if !changed_url && spec.request_method.eq_ignore_ascii_case("GET") {
             match spec
                 .mime_type

@@ -247,7 +247,7 @@ impl Workbench {
                     native_window::hwnd(editor.window.window())
                 };
                 // Drop RefCell borrow before Win32 modal folder loop pumps timers/IPC.
-                let picked = file_dialogs::folder(owner);
+                let picked = file_dialogs::folder(owner, "");
                 let mut settings = this.settings.borrow_mut();
                 let Some(editor) = settings.as_mut() else {
                     return;
@@ -348,7 +348,7 @@ impl Workbench {
                     let owner = native_window::hwnd(editor.window.window());
                     // Drop RefCell borrow before Win32 modal folder loop pumps timers/IPC.
                     drop(settings);
-                    let picked = file_dialogs::folder(owner);
+                    let picked = file_dialogs::folder(owner, "");
                     let mut settings = this.settings.borrow_mut();
                     let Some(editor) = settings.as_mut() else {
                         return;
