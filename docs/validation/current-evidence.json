@@ -16,6 +16,6 @@
   },
   "release_evidence": "https://github.com/ciaooo55/hls-downloader/releases/download/v11.0.2/RELEASE-EVIDENCE.json",
   "feature_parity": "https://github.com/ciaooo55/hls-downloader/releases/download/v11.0.2/FEATURE-PARITY.json",
-  "scope": "Windows x64。Windows 安装包未签名；Firefox 永久安装需要 Mozilla 签名。在线字幕翻译、物理扬声器、真实电视上的 TVBox 及实体 DLNA 和 Chromecast 投屏未验证；音频输出仅通过虚拟声卡确认。已校验正式 MSI 的 SHA-256；本索引不含发布后下载正式 MSI 的 Windows 实机复测（全新安装、启动、从 11.0.1 升级、卸载无残留）。",
+  "scope": "Windows x64。Windows 安装包未签名；Firefox 永久安装需要 Mozilla 签名。在线字幕翻译、物理扬声器、真实电视上的 TVBox 及实体 DLNA 和 Chromecast 投屏未验证；音频输出仅通过虚拟声卡确认。发布后在 Windows 上复核了正式包：5 个包的 SHA-256 与 SHA256SUMS.txt 一致，MSI 安装成功，Native Messaging 冷启动 59 ms；Chrome 和 Firefox 弹窗冒烟、Chrome／Edge／Firefox 经真实 Native Host 和 Core 接管、Edge 和 Firefox 媒体识别均通过。测试机已清理；本次复核不含正式 MSI 升级或卸载无残留验收。",
   "history": "git log -p -- docs/validation/current-evidence.json"
 }

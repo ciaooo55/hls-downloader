@@ -7,7 +7,7 @@
 - **同步序号** `#10`，核对日期 `2026-12-11`（UTC+8）。
 - **核对基线** `origin/main@4e523c24`（已正式发布 [v11.0.2](https://github.com/ciaooo55/hls-downloader/releases/tag/v11.0.2)）。改动通过 PR 同步；不直接推送 `main`。
 - **当前源码状态**：已整合 R4 原生界面与 Core 改进，保留本地字幕、TVBox、抓站、ZIP 预览和浏览器媒体移交；完整移除 BT。实现、采用取舍和实际验证见 [R4 整合记录](docs/architecture/download-first-review/r4-integration-20261208.md)。下述 PR #160–#192 记录属于历史版本。
-- **发布基线**：`v11.0.2` 已在 `main@4e523c24` 完成同源 `v7 CI`、`Rust Security`、`Maintenance Security`、候选包（含 11.0.1 → 11.0.2 候选 MSI 升级与故障回滚）、浏览器接管回归、独立安装器回归、原生桌面与 30 分钟长稳压测以及[正式发布工作流](https://github.com/ciaooo55/hls-downloader/actions/runs/49406669670)。已下载并核对正式 MSI 的 SHA-256，并用它作为后续 MSI 升级基线；发布后下载正式 MSI 的 Windows 实机复测未计入此验收索引。
+- **发布基线**：`v11.0.2` 已在 `main@4e523c24` 完成同源 `v7 CI`、`Rust Security`、`Maintenance Security`、候选包（含 11.0.1 → 11.0.2 候选 MSI 升级与故障回滚）、浏览器接管回归、独立安装器回归、原生桌面与 30 分钟长稳压测以及[正式发布工作流](https://github.com/ciaooo55/hls-downloader/actions/runs/49406669670)。已下载并核对正式 MSI 的 SHA-256，并用它作为后续 MSI 升级基线；发布后 Windows 正式包复核见[当前验证状态](docs/validation/v7-verification.md)。
 - 上轮要求认领的浏览器媒体回归门禁 `CR-P1-5` 已合入。云端也已提交对 #160、#161 的独立复核。详见 [PR #163](https://github.com/ciaooo55/hls-downloader/pull/163)、[PR #164](https://github.com/ciaooo55/hls-downloader/pull/164) 和[云端复核回执](docs/sync/CLOUD_REPORT.md)。
 
 - **发布与安全红线（不可违背）**：

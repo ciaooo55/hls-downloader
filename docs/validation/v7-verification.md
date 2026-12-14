@@ -6,7 +6,8 @@ Windows 安装包未签名，更新需手动安装；Firefox 正式版永久安�
 
 ## 已发布正式版验收索引
 
-- **11.0.2**：[当前验证索引](current-evidence.json)记录 [11.0.2](../releases/v11.0.2.md) 的同源候选构建、CI、安全扫描、浏览器接管、安装器（含候选 MSI 从 11.0.1 升级与强制回滚）、原生桌面与 30 分钟长稳压测以及正式发布记录。正式 MSI 已下载并核对 SHA-256；该索引不含发布后下载正式 MSI 的 Windows 实机复测。
+- **11.0.2**：[当前验证索引](current-evidence.json)记录 [11.0.2](../releases/v11.0.2.md) 的同源候选构建、CI、安全扫描、浏览器接管、安装器（含候选 MSI 从 11.0.1 升级与强制回滚）、原生桌面与 30 分钟长稳压测以及正式发布记录。
+  - **发布后 Windows 正式包复核**：5 个包的 SHA-256 与 `SHA256SUMS.txt` 一致，MSI 安装成功，Native Messaging 冷启动 59 ms。Chrome 和 Firefox 扩展弹窗冒烟通过；Chrome、Edge 和 Firefox 均通过真实 Native Host 和 Core 完成下载接管；Edge 和 Firefox 媒体识别通过。测试机已清理；本次复核不含正式 MSI 升级或卸载无残留验收。
 - **11.0.1**：历史 [11.0.1](../releases/v11.0.1.md) 的同源验收索引见 `current-evidence.json` 的提交历史。
 - **11.0.0**：历史 [11.0.0](../releases/v11.0.0.md) 的同源验收索引见 `current-evidence.json` 的提交历史；当时发布后用正式 MSI 做的 Windows 冒烟验收见 [11.0.0 正式 MSI 冒烟验收](v11.0.0-msi-smoke.md)。
 - **10.1.0**：历史正式版 [10.1.0](../releases/v10.1.0.md)（提交 `45ac123458d3470bfd393f5bd2857e1b4b159109`）的验收索引保留在 `docs/validation/current-evidence.json` 的提交历史与 `v10.1.0` 发布附件中。
