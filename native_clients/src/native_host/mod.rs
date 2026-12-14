@@ -5,6 +5,7 @@
 //! handoff offers. No HTTP request or Python process is required on this path.
 
 mod backend;
+use backend::HostBackend;
 mod handoffs;
 mod media_push;
 mod resources;
@@ -77,24 +78,13 @@ fn observe_workbench(
     observation
 }
 
-struct NativeHostSession {
-    core: HostCore,
+struct NativeHostSession<B: HostBackend = CoreIpcClient> {
+    core: B,
     media_push_ui_request_id: Option<String>,
-    #[cfg(test)]
-    presenter_waker: Option<Box<dyn FnMut() -> Result<(), String>>>,
-    #[cfg(test)]
-    workbench_opener: Option<Box<dyn FnMut() -> Result<(), String>>>,
-}
-
-#[allow(clippy::large_enum_variant)]
-enum HostCore {
-    #[cfg(test)]
-    Local(crate::PersistentCore),
-    Remote(CoreIpcClient),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct PopupSettingsSnapshot {
+pub(super) struct PopupSettingsSnapshot {
     takeover_enabled: bool,
     takeover_minimum_bytes: u64,
     quick_download_enabled: bool,
@@ -105,15 +95,15 @@ struct PopupSettingsSnapshot {
 
 impl NativeHostSession {
     fn open_existing() -> Result<Self, String> {
-        Ok(Self::from_backend(HostCore::Remote(connect_existing_core(
+        Ok(Self::from_backend(connect_existing_core(
             Duration::from_millis(25),
-        )?)))
+        )?))
     }
 
     fn open_or_start(explicit_autostart: bool) -> Result<Self, String> {
-        Ok(Self::from_backend(HostCore::Remote(connect_or_start_core(
+        Ok(Self::from_backend(connect_or_start_core(
             explicit_autostart,
-        )?)))
+        )?))
     }
 
     fn open_for_policy(
@@ -125,38 +115,14 @@ impl NativeHostSession {
             CoreConnectPolicy::AllowAutostart => Self::open_or_start(explicit_autostart),
         }
     }
+}
 
-    #[cfg(test)]
-    fn in_memory() -> Result<Self, String> {
-        Ok(Self::from_backend(HostCore::Local(
-            crate::PersistentCore::in_memory()?,
-        )))
-    }
-
-    fn from_backend(core: HostCore) -> Self {
+impl<B: HostBackend> NativeHostSession<B> {
+    fn from_backend(core: B) -> Self {
         Self {
             core,
             media_push_ui_request_id: None,
-            #[cfg(test)]
-            presenter_waker: None,
-            #[cfg(test)]
-            workbench_opener: None,
         }
-    }
-
-    #[cfg(test)]
-    fn with_presenter_waker(mut self, waker: impl FnMut() -> Result<(), String> + 'static) -> Self {
-        self.presenter_waker = Some(Box::new(waker));
-        self
-    }
-
-    #[cfg(test)]
-    fn with_workbench_opener(
-        mut self,
-        opener: impl FnMut() -> Result<(), String> + 'static,
-    ) -> Self {
-        self.workbench_opener = Some(Box::new(opener));
-        self
     }
 
     fn dispatch(&mut self, message: &Value) -> Result<Value, String> {
@@ -177,20 +143,7 @@ impl NativeHostSession {
                     .get("client_id")
                     .and_then(Value::as_str)
                     .unwrap_or(""));
-                match &mut self.core {
-                    HostCore::Remote(client) => {
-                        match client.request(&crate::CorePipeRequest::Subtitle {
-                            request_id: 1,
-                            request,
-                        })? {
-                            crate::CorePipeResponse::Subtitle { result, .. } => Ok(result),
-                            crate::CorePipeResponse::Error { message, .. } => Err(message),
-                            _ => Err("桌面端不支持在线字幕，请更新 HLS Downloader".into()),
-                        }
-                    }
-                    #[cfg(test)]
-                    HostCore::Local(_) => Err("字幕服务需要常驻 Core".into()),
-                }
+                self.core.subtitle(request)
             }
             "ping" => self.ping(),
             "activate" => self.activate(),
@@ -403,23 +356,6 @@ fn handoff_presenter_spawn_need(handoff: &Handoff) -> PresenterSpawnNeed {
     } else {
         PresenterSpawnNeed::None
     }
-}
-
-fn should_spawn_presenter(core: &HostCore) -> bool {
-    #[cfg(test)]
-    {
-        let _ = core;
-        false
-    }
-    #[cfg(not(test))]
-    {
-        matches!(core, HostCore::Remote(_))
-    }
-}
-
-fn spawn_background_presenter() -> Result<(), String> {
-    let root = crate::install_root().ok_or_else(|| "找不到主程序安装目录".to_string())?;
-    crate::core_spawn::ensure_presenter(&root)
 }
 
 fn public_handoff(handoff: &Handoff, task: Option<&TaskSnapshot>) -> Value {

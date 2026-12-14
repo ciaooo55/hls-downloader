@@ -224,7 +224,8 @@ impl CoreStore {
         })
     }
 
-    pub fn schema_version(&self) -> Result<u32, String> {
+    #[cfg(test)]
+    pub(crate) fn schema_version(&self) -> Result<u32, String> {
         self.connection
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .map_err(|error| format!("read Core schema version: {error}"))

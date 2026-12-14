@@ -4,6 +4,7 @@ use crate::http_engine::{
     entry_network_scope, fetch_manifest_bytes, media_network_scope, public_entry,
     set_media_network_scope, validate_media_target,
 };
+use crate::media::playlist_leaf;
 use crate::media::retry::{sleep_checked, RetryPolicy, SegmentError, MAX_CONSECUTIVE_SKIPS};
 use crate::media::subtitles::{
     has_cues, merge_webvtt_segments, unique_subtitle_label, webvtt_to_srt,
