@@ -161,7 +161,7 @@ Core 按队列启动任务 worker。普通多连接文件由范围 worker 领取
 | 路径 | 内容 | 依赖与调用 |
 | --- | --- | --- |
 | `protocol/src/{contract,ipc,crawl_contract}.rs` | 任务/资源/状态/动作与 IPC 请求响应、抓站数据 | 各层共享；无数据库和引擎依赖；当前合同不含 BT 字段或命令 |
-| `client/src/core_ipc.rs` | 有界 JSON 帧、Windows 命名管道与测试 loopback TCP、分页与事件恢复 | 调 protocol；长连接和超时属于当前运输合同 |
+| `client/src/core_ipc.rs`（子模块 `pipe` / `server` / `client`） | 有界 JSON 帧、Windows 命名管道与测试 loopback TCP、分页与事件恢复 | 调 protocol；长连接和超时属于当前运输合同 |
 | `client/src/cached_ipc.rs` | 缩略图/字幕复用连接，只读失效可重试 | UI 调用；写操作回执不明时不自动重放 |
 | `client/src/{core_spawn,instance,profile_paths}.rs` | 定位组件、启动、实例/启动锁、当前数据目录、主动退出标记 | 启动器、UI、Host、Core 共用 |
 | `client/src/{credential_vault,url_credentials}.rs` | DPAPI blob、密码安全表示 | Core 与 Host 的凭据通道使用；不在 UI 暴露明文 |
