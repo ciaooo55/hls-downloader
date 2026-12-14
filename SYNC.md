@@ -11,8 +11,8 @@
 - 上轮要求认领的浏览器媒体回归门禁 `CR-P1-5` 已合入。云端也已提交对 #160、#161 的独立复核。详见 [PR #163](https://github.com/ciaooo55/hls-downloader/pull/163)、[PR #164](https://github.com/ciaooo55/hls-downloader/pull/164) 和[云端复核回执](docs/sync/CLOUD_REPORT.md)。
 
 - **发布与安全红线（不可违背）**：
-  1. **严禁**擅自打任何版本的 Git 标签或触发 Release 工作流。例外：主人于 2026-12-10 明确授权 `v11.0.0` 发布、于 2026-12-13 明确授权整理完成后的 `v11.0.1` 发布，均按 `release-v7.yml` 的 `workflow_dispatch` 流程执行，不手工打标签或上传产物；
-  2. **严禁**擅自将 `config/release/feature-parity.json` 中的 `"release_ready": false` 改为 `true`。`v11.0.0` 与 `v11.0.1` 的冻结（`release_ready=true`、`audit_state` 为对应版本的 `release_ready`）属于上述授权范围，发布完成后的后续开发应恢复为 `false`；
+  1. **严禁**擅自打任何版本的 Git 标签或触发 Release 工作流。例外：主人于 2026-12-10 明确授权 `v11.0.0` 发布、于 2026-12-13 明确授权整理完成后的 `v11.0.1` 发布，并明确授权验证通过后发布 `v11.0.2`（包括浏览器扩展），均按 `release-v7.yml` 的 `workflow_dispatch` 流程执行，不手工打标签或上传产物；
+  2. **严禁**擅自将 `config/release/feature-parity.json` 中的 `"release_ready": false` 改为 `true`。`v11.0.0`、`v11.0.1` 与 `v11.0.2` 的冻结（`release_ready=true`、`audit_state` 为对应版本的 `release_ready`）属于上述授权范围，发布完成后的后续开发应恢复为 `false`；
   3. **严禁**直接推送 `main` 或强推覆盖他人分支，所有变更必须走 PR 并跑绿 GitHub CI（`v7 CI`、`Rust Security`、`Maintenance Security`）；
   4. **严禁**弱化任何安全不变式：`native_ui/src/file_dialogs.rs` 打开白名单、ZIP 路径穿越/双头/符号链接防护、SSRF/私网拦截、代理 fail-closed 策略、凭据与站点授权隔离、更新包签名校验与未签名回退边界。
 
@@ -45,7 +45,7 @@
 | 11.0.0 发布 | #196 播放分离与原生控件稳定，#197 整合下载优先架构与 R4 原生界面并移除 BT，#198 版本号与发布说明，#199 发布冻结，#200 升级 `p521` 与 `css-what`，#201、#202 验收脚本适配当前界面（#202 同时修复未选中行的行内按钮与拖动手柄在指针移上去时消失），#203 发布门禁在本地判定运行状态。正式发布 [v11.0.0](https://github.com/ciaooo55/hls-downloader/releases/tag/v11.0.0)（`main@1df0ff6b`）。 |
 | 11.0.1 修复与整理 | #204 记录 v11.0.0 发布证据并把 MSI 升级基线改到 v11.0.0，#205 协议与隐私文本删去 BT／P2P，#206 源码升到 11.0.1，#207 MSI 卸载不再残留窗口状态文件，#208 依赖审计每日定时，#209 界面改动合入前须跑候选验收，#210 修复已完成文件交接误报重复任务，#212 记录正式包 Windows 补测，#213 改善工作台任务操作、首次启动与中断恢复，#214–#216 后端去重与模块边界整理，#217 扩展合并重复的推送／投屏流程，#218 悬浮进度条状态收口，#219 修复 Windows 实测发现的抓站、投屏、对话框和扩展列表问题。 |
 
-当前公开发布为 `v11.0.1`（`main@636170b`），验收证据与 MSI 升级基准已同步记录于[验收证据](docs/validation/current-evidence.json)与[当前验证状态](docs/validation/v7-verification.md)。发布后源码版本升到 `11.0.2` 并恢复 `release_ready=false`（`audit_state=v11_0_2_iteration_in_progress`），下一版尚未打标签或发布。
+当前公开发布为 `v11.0.1`（`main@636170b`），验收证据与 MSI 升级基准已同步记录于[验收证据](docs/validation/current-evidence.json)与[当前验证状态](docs/validation/v7-verification.md)。当前源码已冻结用于 `v11.0.2` 正式发布（`release_ready=true`、`audit_state=v11_0_2_release_ready`），发布走 `release-v7.yml`；在 GitHub 上出现 `v11.0.2` Release 之前不视为已发布。
 
 - **对 `net_policy.rs:28-29` 的既定设计结论（继续生效）**：`GLOBAL_CONNECTION_LIMIT = 128` 与 `PER_HOST_CONNECTION_LIMIT = 24` 维持 `http_engine.rs` `run_job_once` 任务级槽位语义，**严禁**将 `acquire()` 塞入 `fetch_range` 以免父任务持槽引发 worker 饥饿/自锁。
 
