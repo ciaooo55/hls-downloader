@@ -1105,10 +1105,10 @@ mod tests {
     }
 
     #[test]
-    fn old_offer_and_task_json_default_to_automatic_variant_selection() {
-        let legacy = serde_json::json!({"url": "https://cdn.test/master", "resource_kind": "hls"});
-        let offer: ResourceOffer = serde_json::from_value(legacy.clone()).unwrap();
-        let spec: TaskSpec = serde_json::from_value(legacy).unwrap();
+    fn offer_and_task_json_default_to_automatic_variant_selection() {
+        let minimal = serde_json::json!({"url": "https://cdn.test/master", "resource_kind": "hls"});
+        let offer: ResourceOffer = serde_json::from_value(minimal.clone()).unwrap();
+        let spec: TaskSpec = serde_json::from_value(minimal).unwrap();
         assert!(offer.preferred_variant_id.is_empty());
         assert!(spec.preferred_variant_id.is_empty());
     }
@@ -1354,7 +1354,7 @@ mod tests {
         };
         let encoded_plain = serde_json::to_value(&plain).expect("encode plain AcceptHandoff");
         assert!(encoded_plain.get("spec_override").is_none());
-        let decoded_legacy: CoreCommand = serde_json::from_value(serde_json::json!({
+        let decoded_without_override: CoreCommand = serde_json::from_value(serde_json::json!({
             "kind": "accept_handoff",
             "handoff_id": "h-1",
             "filename": "video.mp4",
@@ -1362,8 +1362,8 @@ mod tests {
             "trusted_ui": true,
             "queue_id": "default"
         }))
-        .expect("decode legacy AcceptHandoff without spec_override");
-        assert_eq!(decoded_legacy, plain);
+        .expect("decode AcceptHandoff without spec_override");
+        assert_eq!(decoded_without_override, plain);
 
         let mut override_spec = TaskSpec {
             url: "https://cdn.example.test/override.m3u8".into(),

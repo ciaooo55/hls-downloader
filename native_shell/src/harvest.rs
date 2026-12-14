@@ -174,7 +174,7 @@ pub(crate) fn resolve(base: &str, reference: &str) -> Option<String> {
     if crate::http_engine::remote_resource_url_allowed(value) {
         return Some(value.to_string());
     }
-    if has_absolute_scheme(value) {
+    if crate::http_engine::has_absolute_scheme(value) {
         return None;
     }
     let clean_base = base.split(['?', '#']).next().unwrap_or(base);
@@ -246,20 +246,6 @@ pub(crate) fn normalize_url_path(path: &str) -> String {
         normalized.push('/');
     }
     normalized
-}
-
-fn has_absolute_scheme(value: &str) -> bool {
-    let bytes = value.as_bytes();
-    if !bytes.first().is_some_and(u8::is_ascii_alphabetic) {
-        return false;
-    }
-    let mut index = 1;
-    while index < bytes.len()
-        && (bytes[index].is_ascii_alphanumeric() || matches!(bytes[index], b'+' | b'.' | b'-'))
-    {
-        index += 1;
-    }
-    bytes.get(index) == Some(&b':')
 }
 
 fn to_link(url: &str) -> Option<HarvestLink> {

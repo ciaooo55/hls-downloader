@@ -24,6 +24,23 @@ const MAX_EXPANDED_MEDIA_BYTES: usize = 32 * 1024 * 1024;
 
 pub(crate) const MAX_MANIFEST_BYTES: u64 = 8 * 1024 * 1024;
 
+/// 本地预览清单只引用同目录下的安全文件名；其他一律落到占位名。
+pub(crate) fn playlist_leaf(path: &std::path::Path) -> String {
+    let name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("seg.bin");
+    if name
+        .chars()
+        .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '-' | '_'))
+        && !name.contains("..")
+    {
+        name.to_string()
+    } else {
+        "seg.bin".into()
+    }
+}
+
 /// Direct media callers can supply sensitive headers without a stored replay context.
 /// Bind them to the initial URL so every nested fetch uses the HTTP engine's origin rules.
 pub(crate) fn with_media_headers<R>(
