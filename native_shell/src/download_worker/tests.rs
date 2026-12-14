@@ -6754,7 +6754,9 @@ fn shutdown_timeout_does_not_persist_completed_stop_or_resume_intent() {
     .unwrap();
     paths.prepare().unwrap();
     coordinator.active.lock().unwrap().insert(task_id.clone());
-    assert!(coordinator.prepare_for_update(Duration::ZERO).is_err());
+    assert!(coordinator
+        .prepare_for_update_tracking(Duration::ZERO)
+        .is_err());
     assert!(coordinator.worker_is_active(&task_id).unwrap());
     assert!(!coordinator.update_shutdown.load(Ordering::SeqCst));
     assert_eq!(

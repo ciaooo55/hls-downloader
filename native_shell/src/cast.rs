@@ -246,7 +246,7 @@ fn didl_lite(url: &str, title: &str) -> String {
     )
 }
 
-fn xml_escape(value: &str) -> String {
+pub(crate) fn xml_escape(value: &str) -> String {
     value
         .replace('&', "&amp;")
         .replace('<', "&lt;")
