@@ -58,10 +58,16 @@ impl Workbench {
                 names.push(track.name.trim().into());
             }
             let current = editor.get_audio();
+            let current = current.trim();
             let index = names
                 .iter()
-                .position(|name| !name.is_empty() && name.eq_ignore_ascii_case(current.trim()))
-                .unwrap_or(0);
+                .position(|name| name.eq_ignore_ascii_case(current))
+                .unwrap_or_else(|| {
+                    // 手输的语言代码（如 en）不在音轨名里，保留为一个选项。
+                    labels.push(current.into());
+                    names.push(current.into());
+                    names.len() - 1
+                });
             editor.set_audio(names[index].clone());
             editor.set_audio_index(index as i32);
         } else {
