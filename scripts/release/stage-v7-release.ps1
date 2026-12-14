@@ -1,4 +1,4 @@
-[CmdletBinding()]
+﻿[CmdletBinding()]
 param(
     [string]$ManifestPath = 'artifacts\v7-productization\package\ARTIFACT-MANIFEST.json',
     [string]$ReleaseRoot = 'artifacts\v7-productization\release-staging',
@@ -94,12 +94,12 @@ try {
     $notes = @"
 HLS Downloader $version
 
-Source commit: $currentCommit
-Source tree: $currentTree
+源码提交：$currentCommit
+源码树：$currentTree
 
-This release was built from one frozen source commit. Executed gates and explicit user exclusions are recorded separately in RELEASE-EVIDENCE.json and FEATURE-PARITY.json. Real casting/TVBox and account-dependent cloud subtitle quality were excluded by the operator; their exclusion is not a passed test. Windows release binaries are unsigned. Install updates manually; the automatic updater requires a trusted signature. Verify every downloaded file against SHA256SUMS.txt before redistribution.
+本版本从同一个冻结的源码提交构建。已执行的发布门禁和用户明确排除的项目分别记录在 RELEASE-EVIDENCE.json 和 FEATURE-PARITY.json 中。实体投屏、真实电视上的 TVBox 和需要账户的在线字幕翻译质量不在验收范围内，不计为通过。Windows 发布包未签名，请手动安装更新；自动更新要求受信任的签名。再次分发前，请按 SHA256SUMS.txt 校验每个下载的文件。
 
-Firefox extension ZIP: unsigned package for temporary loading and subsequent Mozilla signing. Permanent installation in standard Firefox requires a signed XPI. This release does not claim that signing or permanent-install acceptance was completed.
+Firefox 扩展 ZIP 未签名，可用于临时载入和后续提交 Mozilla 签名。在标准版 Firefox 中永久安装需要已签名的 XPI。本版本未完成签名或永久安装验收。
 "@
     $changesPath = Join-Path $repo "docs\releases\v$version.md"
     if (Test-Path -LiteralPath $changesPath -PathType Leaf) {
