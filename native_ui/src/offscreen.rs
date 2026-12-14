@@ -143,7 +143,7 @@ impl Platform for OffscreenPlatform {
                     if let Some(pixels) = render(window)? {
                         let path =
                             std::path::PathBuf::from(format!("{}-f{frame:03}.png", stem.display()));
-                        save_png(&path, window.window().size(), &pixels)
+                        save_ppm(&path, window.window().size(), &pixels)
                             .map_err(slint::PlatformError::Other)?;
                     }
                     std::thread::sleep(std::time::Duration::from_millis(step));
@@ -152,7 +152,7 @@ impl Platform for OffscreenPlatform {
             let physical = window.window().size();
             let pixels = render(window)?
                 .ok_or_else(|| slint::PlatformError::Other("nothing rendered".into()))?;
-            save_png(&self.path_for(index), physical, &pixels)
+            save_ppm(&self.path_for(index), physical, &pixels)
                 .map_err(slint::PlatformError::Other)?;
         }
         Ok(())
@@ -202,7 +202,7 @@ fn render(window: &MinimalSoftwareWindow) -> Result<Option<Vec<Rgb8Pixel>>, slin
 
 /// Writes a binary PPM next to the PNG path for an external encoder;
 /// PPM keeps this crate free of an extra image codec.
-fn save_png(
+fn save_ppm(
     path: &std::path::Path,
     size: PhysicalSize,
     pixels: &[Rgb8Pixel],

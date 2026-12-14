@@ -91,57 +91,18 @@ pub(crate) fn runtime_settings_for_workbench(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn resync_progress_hud(
-    progress: &slint::Weak<ProgressWindow>,
+    hud: &ProgressHud,
     runtime_settings: PresenterRuntimeSettings,
     workbench: Option<&Rc<workbench::Workbench>>,
     tasks: &[TaskSnapshot],
     fallback_dir: &str,
-    active_hud: &Mutex<ActiveTaskHud>,
-    rendered_hud_task: &Mutex<Option<String>>,
-    hud_action_gen: &std::sync::atomic::AtomicU64,
-    progress_user_moved: Option<&Arc<std::sync::atomic::AtomicBool>>,
 ) {
-    let (primary, position, processing_elapsed) = active_hud
-        .lock()
-        .map(|mut hud| {
-            let primary = hud.reconcile(tasks);
-            let pos = hud.task_position();
-            let elapsed = primary.as_ref().and_then(|task| {
-                hud.processing_elapsed_secs(&task.task_id, std::time::Instant::now())
-            });
-            (primary, pos, elapsed)
-        })
-        .unwrap_or((None, (0, 0), None));
-    match primary {
-        Some(primary) => {
-            reset_progress_action_for_new_task(
-                progress,
-                rendered_hud_task,
-                hud_action_gen,
-                &primary.task_id,
-            );
-            render_progress_hud(
-                progress,
-                runtime_settings_for_workbench(runtime_settings, workbench),
-                &primary,
-                position,
-                fallback_dir,
-                processing_elapsed,
-                progress_user_moved,
-            );
-        }
-        None => {
-            clear_progress_hud_task_state(rendered_hud_task, hud_action_gen);
-            if let Some(item) = progress.upgrade() {
-                item.set_action_busy(false);
-                item.set_action_error(false);
-                item.set_action_text("".into());
-                let _ = item.hide();
-            }
-        }
-    }
+    hud.show_selected(
+        runtime_settings_for_workbench(runtime_settings, workbench),
+        fallback_dir,
+        |active, _| active.reconcile(tasks),
+    );
 }
 
 pub(crate) fn handle_settings_response(

@@ -26,5 +26,7 @@ mod settings_runtime;
 pub(crate) use settings_runtime::*;
 mod hud;
 pub(crate) use hud::*;
+mod progress_commands;
+pub(crate) use progress_commands::*;
 mod format;
 pub(crate) use format::*;
