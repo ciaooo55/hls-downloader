@@ -220,8 +220,10 @@ impl ResourceTools {
                 }
             }
             "folder" => {
-                if let Some(path) = file_dialogs::folder(native_window::hwnd(self.window.window()))?
-                {
+                if let Some(path) = file_dialogs::folder(
+                    native_window::hwnd(self.window.window()),
+                    self.window.get_output_dir().as_str(),
+                )? {
                     self.window.set_output_dir(path.into());
                 }
             }
@@ -467,9 +469,9 @@ impl ResourceTools {
             CorePipeResponse::ZipPreview { preview, .. } => {
                 self.window.set_summary(
                     format!(
-                        "{} 项 · ZIP64：{} · 读取元数据 {}",
+                        "{} 项{} · 读取元数据 {}",
                         preview.entries.len(),
-                        preview.zip64,
+                        if preview.zip64 { " · ZIP64" } else { "" },
                         crate::format_bytes(preview.metadata_bytes_read)
                     )
                     .into(),
@@ -483,10 +485,14 @@ impl ResourceTools {
                             id: index.to_string().into(),
                             label: entry.path.clone().into(),
                             detail: format!(
-                                "{} · 压缩后 {} · 方法 {}{}",
+                                "{} · 压缩后 {} · {}{}",
                                 crate::format_bytes(entry.uncompressed_bytes),
                                 crate::format_bytes(entry.compressed_bytes),
-                                entry.method,
+                                match entry.method {
+                                    0 => "仅存储".to_string(),
+                                    8 => "Deflate".to_string(),
+                                    other => format!("压缩方法 {other}"),
+                                },
                                 if entry.encrypted { " · 加密" } else { "" }
                             )
                             .into(),
@@ -541,7 +547,15 @@ impl ResourceTools {
     fn harvest_row_detail(link: &HarvestCandidate) -> slint::SharedString {
         format!(
             "{} · {} · {}",
-            link.category,
+            match link.category.as_str() {
+                "video" => "视频",
+                "audio" => "音频",
+                "archive" => "压缩包",
+                "document" => "文档",
+                "program" => "程序",
+                "playlist" => "播放列表",
+                _ => "其他",
+            },
             if link.size > 0 {
                 crate::format_bytes(link.size)
             } else {
@@ -868,7 +882,7 @@ mod tests {
         assert!(row0.detail.contains("大小未知"));
         assert_eq!(row1.label.as_str(), "beta.zip");
         assert!(row1.selected);
-        assert!(row1.detail.contains("archive") && row1.detail.contains("zip"));
+        assert!(row1.detail.contains("压缩包") && row1.detail.contains("zip"));
         assert!(!row1.detail.contains("大小未知"));
     }
 

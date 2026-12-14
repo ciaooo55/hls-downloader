@@ -383,6 +383,27 @@ export default defineContentScript({
       ]
       return metadata.find(value => value?.trim())?.trim().replace(/^\(\d+\)\s*/, '') || ''
     }
+    // 把页面里收集到的链接加入面板；已识别为媒体的同一地址不再重复列一行。
+    const addLinkResources = (urls: string[], evidence: string, owner: string, confidence: number) => {
+      const plainUrl = (url: string) => url.split('#', 1)[0]
+      const listed = new Set([...resources.values()]
+        .filter(item => selectionResourceIds?.has(resourceFingerprint(item)))
+        .map(item => plainUrl(item.url)))
+      for (const url of urls) {
+        const kind = classifyResource(url) || (/^(?:https?):/i.test(url) ? 'file' : null)
+        if (!kind || listed.has(plainUrl(url))) continue
+        let filename = ''
+        try { filename = decodeURIComponent(new URL(url).pathname.split('/').pop() || '') } catch {}
+        const resource: MediaResource = {
+          id: resourceId(url), url, kind, pageUrl: location.href,
+          title: (isGenericMediaName(filename) && pageMediaTitle()) || filename || url,
+          filename, seenAt: Date.now(), evidence: [evidence], owner, confidence,
+        }
+        addResource(resource)
+        selectionResourceIds?.add(resourceFingerprint(resource))
+        listed.add(plainUrl(url))
+      }
+    }
     const ui = await createShadowRootUi(ctx, {
       name: 'hls-downloader-media-panel', position: 'inline', anchor: () => document.body || document.documentElement,
       onMount(container) {
@@ -2632,18 +2653,7 @@ export default defineContentScript({
         selectionResourceIds = new Set<string>()
         activePlayback = null
         activeVideo = null
-        urls.forEach(url => {
-          const kind = classifyResource(url) || (/^(?:https?):/i.test(url) ? 'file' : null)
-          if (!kind) return
-          let filename = ''
-          try { filename = decodeURIComponent(new URL(url).pathname.split('/').pop() || '') } catch {}
-          const resource: MediaResource = {
-            id: resourceId(url), url, kind, pageUrl: location.href, title: filename || url,
-            filename, seenAt: Date.now(), evidence: ['text_selection'], owner: 'selection', confidence: 0.99,
-          }
-          addResource(resource)
-          selectionResourceIds?.add(resourceFingerprint(resource))
-        })
+        addLinkResources(urls, 'text_selection', 'selection', 0.99)
         setPanelTitle('选中的链接')
         openFloatingPanel()
         sendResponse?.({ ok: true, count: selectionResourceIds.size })
@@ -2704,18 +2714,7 @@ export default defineContentScript({
             selectionResourceIds.add(resourceFingerprint(existing))
           }
         }
-        urls.forEach(url => {
-          const kind = classifyResource(url) || (/^(?:https?):/i.test(url) ? 'file' : null)
-          if (!kind) return
-          let filename = ''
-          try { filename = decodeURIComponent(new URL(url).pathname.split('/').pop() || '') } catch {}
-          const resource: MediaResource = {
-            id: resourceId(url), url, kind, pageUrl: location.href, title: filename || url,
-            filename, seenAt: Date.now(), evidence: ['page_links_harvest'], owner: 'page-harvest', confidence: 0.95,
-          }
-          addResource(resource)
-          selectionResourceIds?.add(resourceFingerprint(resource))
-        })
+        addLinkResources(urls, 'page_links_harvest', 'page-harvest', 0.95)
         setPanelTitle('页面可下载链接')
         openFloatingPanel()
         sendResponse?.({ ok: true, count: selectionResourceIds.size })

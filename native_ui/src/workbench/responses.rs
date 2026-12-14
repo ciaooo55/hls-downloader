@@ -129,22 +129,7 @@ impl Workbench {
                                     editor.set_result(label.clone().into());
                                     editor.set_kind(kind_label(*resource_kind).into());
                                     editor.set_manual_kind(false);
-                                    *self.editor_variants.borrow_mut() = variants.clone();
-                                    editor.set_variant_index(0);
-                                    editor.set_variants(ModelRc::new(VecModel::from(
-                                        variants
-                                            .iter()
-                                            .map(|variant| {
-                                                format!(
-                                                    "{} · {}p · {} bit/s",
-                                                    variant.label,
-                                                    variant.height,
-                                                    variant.bandwidth
-                                                )
-                                                .into()
-                                            })
-                                            .collect::<Vec<_>>(),
-                                    )));
+                                    self.set_probed_variants(editor, variants);
                                 }
                                 CoreEvent::TaskCreated { snapshot } => {
                                     created += 1;

@@ -2941,6 +2941,20 @@ fn spec_from_url_drops_cross_origin_cookies() {
 }
 
 #[test]
+fn spec_from_url_keeps_crawl_manifests_as_plain_files() {
+    let mut template = spec();
+    template.url = "https://site.test/live/master.m3u8".into();
+    template.resource_kind = crate::ResourceKind::File;
+    let dirs = crate::category::CategoryDirs::default();
+    let url = template.url.clone();
+    let manual = spec_from_url(&template, &url, "master.m3u8", false, &dirs, None);
+    assert_eq!(manual.resource_kind, crate::ResourceKind::Hls);
+    template.crawl_resource_key = "project:resource".into();
+    let mirrored = spec_from_url(&template, &url, "master.m3u8", false, &dirs, None);
+    assert_eq!(mirrored.resource_kind, crate::ResourceKind::File);
+}
+
+#[test]
 fn player_control_accepts_speed_and_pause_on_null_backend() {
     let _guard = crate::player::TEST_PLAYER_ENV.lock().unwrap();
     std::env::set_var("HLS_V7_PLAYER_NULL", "1");
@@ -5763,6 +5777,41 @@ fn published_task_fixture(
     };
     let core = Arc::clone(&core);
     (core, paths, published, root)
+}
+
+#[test]
+fn crawl_sync_output_moved_into_the_project_dir_still_belongs_to_the_task() {
+    let project = audit_test_root("crawl-sync-output");
+    let spec = TaskSpec {
+        url: "https://site.test/one.mp4".into(),
+        filename: "abc.mp4".into(),
+        download_dir: project
+            .join(".updates")
+            .join("abc")
+            .to_string_lossy()
+            .into_owned(),
+        crawl_resource_key: "crawl-1
+https://site.test/one.mp4"
+            .into(),
+        ..Default::default()
+    };
+    let paths = TaskPaths::for_task("task-1", &spec).unwrap();
+    let mirrored = project.join("abc.mp4");
+    fs::write(&mirrored, b"payload").unwrap();
+    let task = crate::TaskSnapshot {
+        status: "completed".into(),
+        output_path: mirrored.to_string_lossy().into_owned(),
+        ..Default::default()
+    };
+
+    assert_eq!(resolved_snapshot_output(Some(&task), &paths), mirrored);
+    assert!(remove_owned_task_directory(&paths, Some(&mirrored)).is_ok());
+    assert!(mirrored.is_file());
+    assert!(!published_path_allowed(
+        &project.parent().unwrap().join("other.mp4"),
+        &paths
+    ));
+    let _ = fs::remove_dir_all(project);
 }
 
 #[test]

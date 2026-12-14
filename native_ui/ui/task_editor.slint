@@ -35,6 +35,10 @@ export component TaskEditorWindow inherits Window {
     in-out property <[string]> variants;
     in-out property <int> variant-index: 0;
     in-out property <string> audio;
+    // 探测到的音轨：两个列表下标一一对应，首项是“自动选择”（标识为空）。
+    in property <[string]> audio-labels;
+    in property <[string]> audio-names;
+    in-out property <int> audio-index: 0;
     in-out property <bool> start-paused: false;
     in-out property <bool> allow-duplicate: false;
     in property <string> batch-preview: "支持通配符：[001-050]、[1-100:2]、[a-z]";
@@ -160,7 +164,8 @@ export component TaskEditorWindow inherits Window {
                             }
                         }
                         if root.mode != "batch" && root.variants.length > 0: HorizontalLayout { spacing: Tokens.control-gap; FieldLabel { label: "清晰度"; width: 80px; } HotComboBox { enabled: !root.busy; height: Tokens.control-height; model: root.variants; current-index <=> root.variant-index; } }
-                        if root.mode == "new": HorizontalLayout { spacing: Tokens.control-gap; FieldLabel { label: "音轨"; width: 80px; } LineEdit { enabled: !root.busy; height: Tokens.control-height; text <=> root.audio; accessible-label: "音轨标识"; placeholder-text: "语言或音轨标识，留空自动选择"; } }
+                        if root.mode == "new" && root.audio-labels.length > 0: HorizontalLayout { spacing: Tokens.control-gap; FieldLabel { label: "音轨"; width: 80px; } HotComboBox { enabled: !root.busy; height: Tokens.control-height; a11y-label: "音轨"; model: root.audio-labels; current-index <=> root.audio-index; selected(value) => { root.audio = root.audio-names[root.audio-index]; } } }
+                        if root.mode == "new" && root.audio-labels.length == 0: HorizontalLayout { spacing: Tokens.control-gap; FieldLabel { label: "音轨"; width: 80px; } LineEdit { enabled: !root.busy; height: Tokens.control-height; text <=> root.audio; accessible-label: "音轨标识"; placeholder-text: "语言或音轨标识，留空自动选择"; } }
                     }
                 }
                 // 高级选项折叠卡片：新建默认收起，已有高级参数时由 Rust 初始展开，用户可随时自由收起或展开。

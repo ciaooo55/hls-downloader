@@ -158,7 +158,7 @@ pub(crate) fn should_hold_complete_toast(
     action_busy || power_seconds > 0 || !power_hint.is_empty() || cursor_inside
 }
 
-pub(crate) fn present_complete_toast(item: &CompleteWindow) {
+pub(crate) fn present_complete_toast(item: &CompleteWindow, hud: &slint::Weak<ProgressWindow>) {
     if !has_active_power_countdown(item) && native_window::is_foreground_fullscreen_or_busy() {
         trace("suppressing complete toast while foreground fullscreen/busy");
         return;
@@ -173,7 +173,8 @@ pub(crate) fn present_complete_toast(item: &CompleteWindow) {
             play_complete_entrance(item);
         }
         round_native_window(item.window());
-        native_window::prepare_bottom_right_toast(item, 16.0);
+        // 进度/失败浮窗还开着时叠在它上方，不盖住失败原因和重试按钮。
+        native_window::prepare_bottom_right_toast(item, 16.0, Some(hud.clone()));
     } else {
         native_window::set_cloaked(item.window(), false);
     }

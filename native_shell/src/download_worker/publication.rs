@@ -739,6 +739,10 @@ pub(super) fn published_path_allowed(candidate: &Path, paths: &TaskPaths) -> boo
     let mut roots = vec![logical_canonical(&paths.task_dir())];
     if let Some(parent) = paths.final_output.parent() {
         roots.push(logical_canonical(parent));
+        // 抓站同步的成品在校验后移入项目目录，仍属于该任务。
+        if let Some(project) = crate::crawl::sync_project_dir(parent) {
+            roots.push(logical_canonical(project));
+        }
     }
     roots
         .iter()

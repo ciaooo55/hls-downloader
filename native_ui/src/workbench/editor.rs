@@ -25,6 +25,52 @@ impl Workbench {
     }
 
     /// mode：`new`（单条）、`batch`（批量添加）、`curl`（导入 cURL），与 TaskEditorWindow.mode 一致。
+    /// 把探测结果分到“清晰度”和“音轨”两个下拉；音轨不占清晰度选项。
+    pub(super) fn set_probed_variants(
+        &self,
+        editor: &TaskEditorWindow,
+        variants: &[StreamVariant],
+    ) {
+        let (audio, video): (Vec<_>, Vec<_>) = variants
+            .iter()
+            .cloned()
+            .partition(|variant| variant.kind == "audio");
+        editor.set_variants(ModelRc::new(VecModel::from(
+            video
+                .iter()
+                .map(|variant| variant.label.clone().into())
+                .collect::<Vec<slint::SharedString>>(),
+        )));
+        editor.set_variant_index(0);
+        *self.editor_variants.borrow_mut() = video;
+
+        let audio: Vec<_> = audio
+            .into_iter()
+            .filter(|track| !track.name.trim().is_empty())
+            .collect();
+        let mut labels: Vec<slint::SharedString> = Vec::new();
+        let mut names: Vec<slint::SharedString> = Vec::new();
+        if !audio.is_empty() {
+            labels.push("自动选择".into());
+            names.push("".into());
+            for track in &audio {
+                labels.push(track.label.clone().into());
+                names.push(track.name.trim().into());
+            }
+            let current = editor.get_audio();
+            let index = names
+                .iter()
+                .position(|name| !name.is_empty() && name.eq_ignore_ascii_case(current.trim()))
+                .unwrap_or(0);
+            editor.set_audio(names[index].clone());
+            editor.set_audio_index(index as i32);
+        } else {
+            editor.set_audio_index(0);
+        }
+        editor.set_audio_labels(ModelRc::new(VecModel::from(labels)));
+        editor.set_audio_names(ModelRc::new(VecModel::from(names)));
+    }
+
     pub(super) fn open_editor(self: &Rc<Self>, mode: &str) {
         self.open_editor_with_prefill(mode, mode == "new");
     }
@@ -99,9 +145,7 @@ impl Workbench {
             if !editor.get_manual_kind() {
                 editor.set_kind("自动识别".into());
             }
-            this.editor_variants.borrow_mut().clear();
-            editor.set_variants(ModelRc::default());
-            editor.set_variant_index(0);
+            this.set_probed_variants(&editor, &[]);
         });
         let weak = Rc::downgrade(self);
         editor.on_queue_selected(move |index| {
@@ -140,15 +184,18 @@ impl Workbench {
 
     pub(super) fn editor_action(&self, action: &str) {
         if action == "folder" || action == "body_file" {
-            let owner = {
+            let (owner, current_dir) = {
                 let editor = self.editor.borrow();
                 let Some(editor) = editor.as_ref() else {
                     return;
                 };
-                native_window::hwnd(editor.window())
+                (
+                    native_window::hwnd(editor.window()),
+                    editor.get_download_dir(),
+                )
             };
             if action == "folder" {
-                let picked = file_dialogs::folder(owner);
+                let picked = file_dialogs::folder(owner, current_dir.as_str());
                 let editor = self.editor.borrow();
                 let Some(editor) = editor.as_ref() else {
                     return;

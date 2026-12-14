@@ -50,9 +50,9 @@ fn extract_urls(html: &str, base: &str) -> Vec<(String, u64)> {
     let mut urls = Vec::new();
     let mut rest = html;
     let mut href_scans = 0usize;
-    while let Some(index) = find_href(rest) {
+    while let Some(start) = find_link_attribute(rest) {
         href_scans += 1;
-        let after = rest[index + 5..].trim_start();
+        let after = rest[start..].trim_start();
         let (value, remaining) = match after.chars().next() {
             Some(quote @ ('"' | '\'')) => {
                 let tail = &after[1..];
@@ -105,10 +105,16 @@ fn extract_urls(html: &str, base: &str) -> Vec<(String, u64)> {
     urls
 }
 
-fn find_href(text: &str) -> Option<usize> {
-    text.as_bytes()
-        .windows(5)
-        .position(|window| window.eq_ignore_ascii_case(b"href="))
+/// 返回下一个 `href=` 或 `src=`（`<video>`、`<source>`、`<audio>` 的地址）取值的起始位置。
+fn find_link_attribute(text: &str) -> Option<usize> {
+    let bytes = text.as_bytes();
+    (0..bytes.len()).find_map(|index| {
+        let rest = &bytes[index..];
+        [b"href=".as_slice(), b"src="]
+            .into_iter()
+            .find(|name| rest.len() >= name.len() && rest[..name.len()].eq_ignore_ascii_case(name))
+            .map(|name| index + name.len())
+    })
 }
 
 fn parse_data_size(tag: &str) -> u64 {
@@ -357,6 +363,22 @@ mod tests {
             .any(|link| link.url == "https://site.test/中文.zip"));
         let long = format!("https://cdn.test/{}.zip", "中".repeat(700));
         let _ = harvest_html(&long, "https://site.test/page");
+    }
+
+    #[test]
+    fn harvests_media_src_attributes() {
+        let html = r#"<video src="clip.mp4"></video><source SRC='/v/a.m3u8'><img src="logo.png">"#;
+        let urls: Vec<_> = harvest_html(html, "https://site.test/watch/")
+            .into_iter()
+            .map(|item| item.url)
+            .collect();
+        assert_eq!(
+            urls,
+            [
+                "https://site.test/watch/clip.mp4",
+                "https://site.test/v/a.m3u8"
+            ]
+        );
     }
 
     #[test]

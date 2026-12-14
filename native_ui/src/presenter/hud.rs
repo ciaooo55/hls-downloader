@@ -690,7 +690,7 @@ pub(crate) fn update_task_windows(
                 if let Some(shown_at) = complete_shown_at {
                     shown_at.set(Some(std::time::Instant::now()));
                 }
-                present_complete_toast(&item);
+                present_complete_toast(&item, &hud.window);
             }
         }
     }

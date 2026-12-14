@@ -780,7 +780,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                     i32::try_from(delay_seconds).unwrap_or(i32::MAX),
                                 );
                                 complete_shown_at.set(Some(std::time::Instant::now()));
-                                present_complete_toast(&item);
+                                present_complete_toast(&item, &hud.window);
                             }
                         }
                         _ => {}

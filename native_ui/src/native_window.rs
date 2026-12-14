@@ -738,10 +738,35 @@ pub fn mark_no_activate(window: &Window) {
     set_no_activate(window, true);
 }
 
+/// Returns the toast's top edge, moved above `taken` when the two rectangles overlap
+/// and there is room inside the work area; otherwise the original top.
+pub fn toast_top_clear_of(
+    work_area: (i32, i32, i32, i32),
+    (x, y): (i32, i32),
+    (width, height): (i32, i32),
+    taken: (i32, i32, i32, i32),
+    margin: i32,
+) -> i32 {
+    let (left, top, right, bottom) = taken;
+    let overlaps = x < right && x + width > left && y < bottom && y + height > top;
+    let above = top - margin - height;
+    if overlaps && above >= work_area.1 {
+        above
+    } else {
+        y
+    }
+}
+
 /// Places a toast window in the bottom-right corner above the taskbar with
 /// `logical_margin` logical pixels of breathing room, keeping it topmost and
 /// never stealing keyboard focus.
-pub fn position_bottom_right_toast(window: &Window, logical_margin: f32) -> bool {
+/// When `avoid` is a visible window overlapping that spot (the progress HUD), the
+/// toast is stacked above it instead of covering it.
+pub fn position_bottom_right_toast(
+    window: &Window,
+    logical_margin: f32,
+    avoid: Option<&Window>,
+) -> bool {
     #[cfg(windows)]
     {
         use windows_sys::Win32::{
@@ -778,7 +803,24 @@ pub fn position_bottom_right_toast(window: &Window, logical_margin: f32) -> bool
                 1.0
             })
         .round() as i32;
-        let (x, y) = bottom_right_toast_position(work, (width, height), margin);
+        let (x, mut y) = bottom_right_toast_position(work, (width, height), margin);
+        if let Some(other) = avoid
+            .filter(|other| other.is_visible())
+            .and_then(self::hwnd)
+        {
+            // SAFETY: `RECT` is a plain integer `#[repr(C)]` struct valid when zero-initialized.
+            let mut taken: RECT = unsafe { std::mem::zeroed() };
+            // SAFETY: `other` is a live window handle on this GUI thread; `taken` is writable.
+            if unsafe { GetWindowRect(other as HWND, &mut taken) } != 0 {
+                y = toast_top_clear_of(
+                    work,
+                    (x, y),
+                    (width, height),
+                    (taken.left, taken.top, taken.right, taken.bottom),
+                    margin,
+                );
+            }
+        }
         // SAFETY: `hwnd` is the live window handle for `window`; `SetWindowPos`, `IsWindowVisible`,
         // and `ShowWindow` use `SWP_NOACTIVATE` / `SW_SHOWNOACTIVATE` without pointer out-params.
         unsafe {
@@ -792,7 +834,7 @@ pub fn position_bottom_right_toast(window: &Window, logical_margin: f32) -> bool
     }
     #[cfg(not(windows))]
     {
-        let _ = (window, logical_margin);
+        let _ = (window, logical_margin, avoid);
         false
     }
 }
@@ -997,9 +1039,13 @@ where
 /// Prepares a frameless notification toast: cloaks during setup, hides it from
 /// the taskbar, marks it non-activating, clamps to the work area, and anchors it
 /// in the bottom-right corner above the taskbar without ever stealing focus.
-pub fn prepare_bottom_right_toast<C: slint::ComponentHandle + 'static>(
+pub fn prepare_bottom_right_toast<
+    C: slint::ComponentHandle + 'static,
+    A: slint::ComponentHandle + 'static,
+>(
     component: &C,
     logical_margin: f32,
+    avoid: Option<slint::Weak<A>>,
 ) where
     for<'a> crate::Tokens<'a>: slint::Global<'a, C>,
 {
@@ -1042,7 +1088,12 @@ pub fn prepare_bottom_right_toast<C: slint::ComponentHandle + 'static>(
             }
             mark_no_activate(component.window());
             fit_to_work_area(component.window());
-            position_bottom_right_toast(component.window(), logical_margin);
+            let avoid = avoid.and_then(|other| other.upgrade());
+            position_bottom_right_toast(
+                component.window(),
+                logical_margin,
+                avoid.as_ref().map(|other| other.window()),
+            );
             if let Some(handle) = handle {
                 set_window_cloaked(handle, false);
             }
@@ -1152,6 +1203,9 @@ pub fn prepare_dialog<C: slint::ComponentHandle + 'static>(
                     {
                         hls_client::hide_window_from_taskbar(handle);
                     }
+                }
+                if owner.is_some() {
+                    install_owner_return_guard(handle);
                 }
                 fit_to_work_area(component.window());
                 if center {
@@ -1399,6 +1453,62 @@ pub(crate) fn format_geometry_properties(geometry: SavedWindowGeometry) -> Strin
         u8::from(geometry.maximized)
     ));
     out
+}
+
+/// 隐藏前台弹窗时，Windows 可能把焦点交给别的程序，主窗口被压到后面。
+/// 这里在隐藏前把焦点交还给同一主窗口下最近的弹窗或主窗口本身。
+#[cfg(windows)]
+fn install_owner_return_guard(handle: i64) {
+    use windows_sys::Win32::UI::Shell::SetWindowSubclass;
+    // SAFETY: `handle` is a live dialog HWND on the Slint UI thread.
+    unsafe {
+        SetWindowSubclass(handle as _, Some(owner_return_subclass), 1, 0);
+    }
+}
+
+#[cfg(windows)]
+unsafe extern "system" fn owner_return_subclass(
+    hwnd: windows_sys::Win32::Foundation::HWND,
+    message: u32,
+    wparam: usize,
+    lparam: isize,
+    id: usize,
+    _data: usize,
+) -> isize {
+    use windows_sys::Win32::UI::{
+        Shell::{DefSubclassProc, RemoveWindowSubclass},
+        WindowsAndMessaging::{
+            GetForegroundWindow, GetWindow, IsWindowVisible, SetForegroundWindow, GW_HWNDNEXT,
+            GW_OWNER, WM_NCDESTROY, WM_SHOWWINDOW,
+        },
+    };
+    // SAFETY: comctl32 calls this on the HWND's owning thread with the registered subclass ID.
+    // Messages are forwarded unchanged; the user32 calls take only window handles.
+    unsafe {
+        match message {
+            WM_SHOWWINDOW if wparam == 0 && lparam == 0 && GetForegroundWindow() == hwnd => {
+                let owner = GetWindow(hwnd, GW_OWNER);
+                let mut next = GetWindow(hwnd, GW_HWNDNEXT);
+                while !next.is_null() && !owner.is_null() {
+                    if IsWindowVisible(next) != 0
+                        && (next == owner || GetWindow(next, GW_OWNER) == owner)
+                    {
+                        SetForegroundWindow(next);
+                        break;
+                    }
+                    if next == owner {
+                        break;
+                    }
+                    next = GetWindow(next, GW_HWNDNEXT);
+                }
+            }
+            WM_NCDESTROY => {
+                RemoveWindowSubclass(hwnd, Some(owner_return_subclass), id);
+            }
+            _ => {}
+        }
+        DefSubclassProc(hwnd, message, wparam, lparam)
+    }
 }
 
 #[cfg(windows)]
