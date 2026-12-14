@@ -1,21 +1,21 @@
 {
-  "version": "11.0.1",
+  "version": "11.0.2",
   "status": "published",
-  "source_commit": "636170b9ad9252f299797d3db1a26f1c2aaf6a02",
-  "release": "https://github.com/ciaooo55/hls-downloader/releases/tag/v11.0.1",
+  "source_commit": "4e523c24bfa12f392dd228e314e424f34d70d133",
+  "release": "https://github.com/ciaooo55/hls-downloader/releases/tag/v11.0.2",
   "checks": {
-    "candidate": "https://github.com/ciaooo55/hls-downloader/actions/runs/49307511034",
-    "ci": "https://github.com/ciaooo55/hls-downloader/actions/runs/49307471365",
-    "rust_security": "https://github.com/ciaooo55/hls-downloader/actions/runs/49307470573",
-    "maintenance_security": "https://github.com/ciaooo55/hls-downloader/actions/runs/49307470334",
-    "browser": "https://github.com/ciaooo55/hls-downloader/actions/runs/49317259476",
-    "installer": "https://github.com/ciaooo55/hls-downloader/actions/runs/49317271689",
-    "native": "https://github.com/ciaooo55/hls-downloader/actions/runs/49317265791",
-    "release": "https://github.com/ciaooo55/hls-downloader/actions/runs/49327271535",
-    "installed_browser_launch": "https://github.com/ciaooo55/hls-downloader/actions/runs/49327271535"
+    "candidate": "https://github.com/ciaooo55/hls-downloader/actions/runs/49386090962",
+    "ci": "https://github.com/ciaooo55/hls-downloader/actions/runs/49386047376",
+    "rust_security": "https://github.com/ciaooo55/hls-downloader/actions/runs/49386047315",
+    "maintenance_security": "https://github.com/ciaooo55/hls-downloader/actions/runs/49386047495",
+    "browser": "https://github.com/ciaooo55/hls-downloader/actions/runs/49397725724",
+    "installer": "https://github.com/ciaooo55/hls-downloader/actions/runs/49397725994",
+    "native": "https://github.com/ciaooo55/hls-downloader/actions/runs/49397726015",
+    "release": "https://github.com/ciaooo55/hls-downloader/actions/runs/49406669670",
+    "installed_browser_launch": "https://github.com/ciaooo55/hls-downloader/actions/runs/49406669670"
   },
-  "release_evidence": "https://github.com/ciaooo55/hls-downloader/releases/download/v11.0.1/RELEASE-EVIDENCE.json",
-  "feature_parity": "https://github.com/ciaooo55/hls-downloader/releases/download/v11.0.1/FEATURE-PARITY.json",
-  "scope": "Windows x64。Windows 安装包未签名；Firefox 永久安装需要 Mozilla 签名。真实电视上的 TVBox、DLNA 和 Chromecast 实体投屏、声音输出、在线字幕翻译、Chrome 和物理多显示器切换未验证。已校验正式 MSI 的 SHA-256；发布后用正式 MSI 进行全新安装、启动、从 11.0.0 升级及卸载无残留的 Windows 实机验收尚未验证。",
+  "release_evidence": "https://github.com/ciaooo55/hls-downloader/releases/download/v11.0.2/RELEASE-EVIDENCE.json",
+  "feature_parity": "https://github.com/ciaooo55/hls-downloader/releases/download/v11.0.2/FEATURE-PARITY.json",
+  "scope": "Windows x64。Windows 安装包未签名；Firefox 永久安装需要 Mozilla 签名。在线字幕翻译、物理扬声器、真实电视上的 TVBox 及实体 DLNA 和 Chromecast 投屏未验证；音频输出仅通过虚拟声卡确认。已校验正式 MSI 的 SHA-256；本索引不含发布后下载正式 MSI 的 Windows 实机复测（全新安装、启动、从 11.0.1 升级、卸载无残留）。",
   "history": "git log -p -- docs/validation/current-evidence.json"
 }
