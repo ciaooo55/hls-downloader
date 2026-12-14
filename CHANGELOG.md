@@ -8,6 +8,16 @@
 
 ## [未发布]
 
+## [11.0.2] - 2026-12-15
+
+> 完整发布说明见 [docs/releases/v11.0.2.md](docs/releases/v11.0.2.md)。
+
+### 变更 (Changed)
+- **发布与升级验证**：桌面端和浏览器扩展版本统一为 11.0.2；MSI 升级和故障回滚验收以上一正式版 11.0.1 为基线（[#221](https://github.com/ciaooo55/hls-downloader/pull/221)）。
+
+### 修复 (Fixed)
+- **浏览器字幕回归脚本**：通过浏览器真实鼠标输入点击字幕浮层，避免扩展拒收脚本合成点击而误报字幕偏移失败；桌面端和扩展功能代码未改动（[#222](https://github.com/ciaooo55/hls-downloader/pull/222)）。
+
 ## [11.0.1] - 2026-12-14
 
 > 完整发布说明（含未验证范围和遗留问题）见 [docs/releases/v11.0.1.md](docs/releases/v11.0.1.md)。
