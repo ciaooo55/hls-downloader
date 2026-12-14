@@ -37,6 +37,22 @@ from smoke_extension_browsers import (
 from smoke_extension_takeover import _registered_host
 
 
+def _dispatch_click(websocket_url: str, x: float, y: float) -> None:
+    connection = websocket.create_connection(websocket_url, timeout=2, suppress_origin=True)
+    try:
+        for request_id, kind in enumerate(("mousePressed", "mouseReleased"), start=1):
+            connection.send(json.dumps({"id": request_id, "method": "Input.dispatchMouseEvent",
+                "params": {"type": kind, "x": x, "y": y, "button": "left", "clickCount": 1}}))
+            while True:
+                message = json.loads(connection.recv())
+                if message.get("id") == request_id:
+                    if message.get("error"):
+                        raise RuntimeError(f"Chromium click dispatch failed: {message['error']}")
+                    break
+    finally:
+        connection.close()
+
+
 class FixtureCore(socketserver.ThreadingTCPServer):
     allow_reuse_address = True
     daemon_threads = True
@@ -265,6 +281,20 @@ def run(args):
         def screenshot(target, destination):
             if driver is None: return _capture_screenshot(target, destination)
             driver.switch_to.window(target); driver.save_screenshot(str(destination))
+        def overlay_click(target, finder, times=1):
+            # 浮层按钮只响应真实点击（isTrusted），必须用浏览器输入事件而不是 element.click()。
+            x, y = evaluate(target, "(()=>{const root=document.querySelector('[data-hls-subtitle]').shadowRoot;"
+                "root.querySelector('details').open=true;const node=" + finder + ";"
+                "const r=node.getBoundingClientRect();return [r.left+r.width/2,r.top+r.height/2]})()")
+            for _ in range(times):
+                if driver is None:
+                    _dispatch_click(target, x, y)
+                else:
+                    from selenium.webdriver.common.actions.action_builder import ActionBuilder
+                    driver.switch_to.window(target)
+                    actions = ActionBuilder(driver)
+                    actions.pointer_action.move_to_location(int(x), int(y)).click()
+                    actions.perform()
         try:
             with _registered_host(manifest,family):
                 page_url = f"http://127.0.0.1:{origin.server_port}/player.html"
@@ -408,7 +438,7 @@ def run(args):
                     frames = core.audio_frames
                     time.sleep(1)
                     assert core.audio_frames <= frames+1 and max(core.prefetch_positions)<=paused_position+30.01, 'prefetch continued past the bounded window'
-                    evaluate(page,"(()=>{const root=document.querySelector('[data-hls-subtitle]').shadowRoot;root.querySelector('details').open=true;root.querySelector('button[title=\"跳到已翻译的下一句\"]').click()})()")
+                    overlay_click(page, "root.querySelector('button[title=\"跳到已翻译的下一句\"]')")
                     wait(lambda:evaluate(page,"window.testMedia.currentTime > 0.5"),"next cue did not seek into prepared subtitles")
                     prefetch_checks.extend(['manual commit waits for completed translation', 'originally paused player stays paused', 'PCM positions remain accurate during page thread stall', 'bounded pretranslation stops PCM', 'next cue seeks into prepared cache'])
                     core.hold_ready = True
@@ -416,7 +446,7 @@ def run(args):
                     wait(lambda:evaluate(page, 'window.testMedia.paused'), 'playback did not pause for missing subtitles')
                     wait(lambda:any(s['pending'] for s in core.sessions.values()), 'new seek window not committed', timeout=20)
                     assert evaluate(page, 'window.testMedia.currentTime < 40.5'), 'player ran ahead of untranslated seek window'
-                    evaluate(page, "(()=>{const root=document.querySelector('[data-hls-subtitle]').shadowRoot;root.querySelector('details').open=true;root.querySelector('button[title*=保持暂停]').click()})()")
+                    overlay_click(page, "root.querySelector('button[title*=保持暂停]')")
                     core.hold_ready = False
                     wait(lambda:evaluate(page, "document.querySelector('[data-hls-subtitle]').shadowRoot.querySelector('.status').textContent.includes('已备好 8.0 秒')"), 'held window not prepared')
                     assert evaluate(page, 'window.testMedia.paused'), 'hold-pause resumed the player'
@@ -439,7 +469,7 @@ def run(args):
                     # 实时路径的变速只更新播放器时钟，不重建采集连接。
                     time.sleep(.5)
                     assert core.resets == reset_count, 'rate change unexpectedly reset provider'
-                evaluate(page,"(()=>{const root=document.querySelector('[data-hls-subtitle]').shadowRoot;root.querySelector('details').open=true;const later=[...root.querySelectorAll('button')].find(b=>b.textContent==='延后 0.2s');for(let i=0;i<6;i++)later.click();return true})()")
+                overlay_click(page, "[...root.querySelectorAll('button')].find(b=>b.textContent==='延后 0.2s')", times=6)
                 wait(lambda:evaluate(page,"document.querySelector('[data-hls-subtitle]')?.shadowRoot?.querySelector('.status')?.textContent.includes('+1.2s')"),"subtitle offset not applied")
                 assert core.preferences['offset'] == 0, 'page adjustment overwrote desktop default offset'
                 core.fail_poll = True
