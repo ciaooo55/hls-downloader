@@ -74,7 +74,8 @@ fn extract_urls(html: &str, base: &str) -> Vec<(String, u64)> {
         let window = &after[..bound];
         let lookahead = window.split('>').next().unwrap_or(window);
         let tag_size = parse_data_size(lookahead);
-        if let Some(url) = resolve(base, value) {
+        // 不可下载的地址（图片、脚本等）不占用链接配额，否则会挤掉后面的下载链接。
+        if let Some(url) = resolve(base, value).filter(|url| to_link(url).is_some()) {
             urls.push((url, tag_size));
         }
         if urls.len() >= MAX_HARVEST_URLS || href_scans >= MAX_CANDIDATE_SCANS {
@@ -363,6 +364,19 @@ mod tests {
             .any(|link| link.url == "https://site.test/中文.zip"));
         let long = format!("https://cdn.test/{}.zip", "中".repeat(700));
         let _ = harvest_html(&long, "https://site.test/page");
+    }
+
+    #[test]
+    fn image_sources_do_not_use_up_the_link_quota() {
+        let html = format!(
+            "{}<a href=\"late.zip\">zip</a>",
+            "<img src=\"p.png\">".repeat(MAX_HARVEST_URLS + 8)
+        );
+        let urls: Vec<_> = harvest_html(&html, "https://site.test/")
+            .into_iter()
+            .map(|item| item.url)
+            .collect();
+        assert_eq!(urls, ["https://site.test/late.zip"]);
     }
 
     #[test]
