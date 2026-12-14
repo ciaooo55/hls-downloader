@@ -5,9 +5,9 @@
 ## 元信息
 
 - **同步序号** `#10`，核对日期 `2026-12-11`（UTC+8）。
-- **核对基线** `origin/main@1df0ff6b`（已正式发布 [v11.0.0](https://github.com/ciaooo55/hls-downloader/releases/tag/v11.0.0)）。改动通过 PR 同步；不直接推送 `main`。
+- **核对基线** `origin/main@636170b`（已正式发布 [v11.0.1](https://github.com/ciaooo55/hls-downloader/releases/tag/v11.0.1)）。改动通过 PR 同步；不直接推送 `main`。
 - **当前源码状态**：已整合 R4 原生界面与 Core 改进，保留本地字幕、TVBox、抓站、ZIP 预览和浏览器媒体移交；完整移除 BT。实现、采用取舍和实际验证见 [R4 整合记录](docs/architecture/download-first-review/r4-integration-20261208.md)。下述 PR #160–#192 记录属于历史版本。
-- **发布基线**：`v11.0.0` 已在 `main@1df0ff6b` 完成同源 `v7 CI`、`Rust Security`、`Maintenance Security`、候选包（含 10.1.0 → 11.0.0 MSI 真实升级与故障回滚）、浏览器接管回归、独立安装器回归、原生桌面与 30 分钟长稳压测以及正式发布工作流（`#48672549027`），`docs/validation/current-evidence.json` 与 `scripts/validation/verify-v7-msi-lifecycle.ps1` 已同步更新为 `v11.0.0` 基准。发布后正式 MSI 的 Windows 冒烟验收见 [11.0.0 正式 MSI 冒烟验收](docs/validation/v11.0.0-msi-smoke.md)：卸载后安装目录残留 2 个界面状态文件；播放器声音输出和实体投屏未验证。
+- **发布基线**：`v11.0.1` 已在 `main@636170b` 完成同源 `v7 CI`、`Rust Security`、`Maintenance Security`、候选包（含 11.0.0 → 11.0.1 候选 MSI 升级与故障回滚）、浏览器接管回归、独立安装器回归、原生桌面与 30 分钟长稳压测以及[正式发布工作流](https://github.com/ciaooo55/hls-downloader/actions/runs/49327271535)。已核对正式 MSI 的 SHA-256，并用它作为后续 MSI 升级基线；发布后的 Windows 实机安装、启动、升级和卸载无残留尚未验证。
 - 上轮要求认领的浏览器媒体回归门禁 `CR-P1-5` 已合入。云端也已提交对 #160、#161 的独立复核。详见 [PR #163](https://github.com/ciaooo55/hls-downloader/pull/163)、[PR #164](https://github.com/ciaooo55/hls-downloader/pull/164) 和[云端复核回执](docs/sync/CLOUD_REPORT.md)。
 
 - **发布与安全红线（不可违背）**：
@@ -45,7 +45,7 @@
 | 11.0.0 发布 | #196 播放分离与原生控件稳定，#197 整合下载优先架构与 R4 原生界面并移除 BT，#198 版本号与发布说明，#199 发布冻结，#200 升级 `p521` 与 `css-what`，#201、#202 验收脚本适配当前界面（#202 同时修复未选中行的行内按钮与拖动手柄在指针移上去时消失），#203 发布门禁在本地判定运行状态。正式发布 [v11.0.0](https://github.com/ciaooo55/hls-downloader/releases/tag/v11.0.0)（`main@1df0ff6b`）。 |
 | 11.0.1 修复与整理 | #204 记录 v11.0.0 发布证据并把 MSI 升级基线改到 v11.0.0，#205 协议与隐私文本删去 BT／P2P，#206 源码升到 11.0.1，#207 MSI 卸载不再残留窗口状态文件，#208 依赖审计每日定时，#209 界面改动合入前须跑候选验收，#210 修复已完成文件交接误报重复任务，#212 记录正式包 Windows 补测，#213 改善工作台任务操作、首次启动与中断恢复，#214–#216 后端去重与模块边界整理，#217 扩展合并重复的推送／投屏流程，#218 悬浮进度条状态收口，#219 修复 Windows 实测发现的抓站、投屏、对话框和扩展列表问题。 |
 
-当前公开发布为 `v11.0.0`（`main@1df0ff6b`），验收证据与 MSI 升级基准已同步记录于[验收证据](docs/validation/current-evidence.json)与[当前验证状态](docs/validation/v7-verification.md)。 当前源码已冻结用于 `v11.0.1` 正式发布（`release_ready=true`、`audit_state=v11_0_1_release_ready`），发布走 `release-v7.yml`；在 GitHub 上出现 `v11.0.1` Release 之前不视为已发布。
+当前公开发布为 `v11.0.1`（`main@636170b`），验收证据与 MSI 升级基准已同步记录于[验收证据](docs/validation/current-evidence.json)与[当前验证状态](docs/validation/v7-verification.md)。发布后源码版本升到 `11.0.2` 并恢复 `release_ready=false`（`audit_state=v11_0_2_iteration_in_progress`），下一版尚未打标签或发布。
 
 - **对 `net_policy.rs:28-29` 的既定设计结论（继续生效）**：`GLOBAL_CONNECTION_LIMIT = 128` 与 `PER_HOST_CONNECTION_LIMIT = 24` 维持 `http_engine.rs` `run_job_once` 任务级槽位语义，**严禁**将 `acquire()` 塞入 `fetch_range` 以免父任务持槽引发 worker 饥饿/自锁。
 
