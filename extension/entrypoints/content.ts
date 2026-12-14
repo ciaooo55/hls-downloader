@@ -11,7 +11,7 @@ import { THEME_STORAGE_KEY, applyTheme, normalizeThemePreference } from '../lib/
 import { withDeadline } from '../lib/asyncDeadline'
 import { waitForDownloadConfirmation } from '../lib/downloadConfirmation'
 import { SEND_LABELS, SEND_LOCKED, SEND_TITLES, canForceResend, sendClickAction, sendStateFromHandoff, type SendState } from '../lib/downloadSendState'
-import { mediaPushTerminalResult } from '../lib/mediaPush'
+import { MEDIA_PUSH_COPY, waitForMediaPushResult, type MediaPushKind } from '../lib/mediaPush'
 import { pageDownloadUrls, selectedDownloadUrls } from '../lib/selectionLinks'
 import { HARVEST_CATEGORY_CHIPS, countHarvestCategories, filterHarvestResources, type HarvestLinkCategory } from '../lib/harvestLinks'
 import { formatBitrate, formatBytes, formatDuration } from '../lib/format'
@@ -832,64 +832,30 @@ export default defineContentScript({
       })
     }
 
-    const pushToTv = (resource: MediaResource, button: HTMLButtonElement) => {
+    const pushMedia = (kind: MediaPushKind, resource: MediaResource, button: HTMLButtonElement) => {
+      const copy = MEDIA_PUSH_COPY[kind]
+      const fallback = overlayActionFallback(kind)
       const result = ui.shadow.querySelector<HTMLElement>('.result')
-      const key = overlaySendKey(resourceFingerprint(resource), 'tvbox')
+      const key = overlaySendKey(resourceFingerprint(resource), kind)
       if (resourceSendStates.get(key)?.disabled) return
       const generation = sendResetTracker.nextGeneration(key)
-      setSendState(resource, button, '等待选择', true, overlayActionFallback('tvbox'), 'tvbox')
-      const waitForResult = async (requestId: string) => {
-        const deadline = Date.now() + 130_000
-        while (Date.now() < deadline) {
-          await new Promise(resolve => setTimeout(resolve, 1_000))
-          const status = await runtimeMessage({ type: 'media-push-status', requestId }).catch(() => null)
-          const terminal = mediaPushTerminalResult(status); if (terminal) return terminal
-        }
-        return { status: 'pending', message: '桌面端尚未完成设备选择' }
-      }
-      void runtimeMessage({ type: 'push-to-tv', resource }).then(async response => {
+      setSendState(resource, button, '等待选择', true, fallback, kind)
+      void runtimeMessage({ type: copy.messageType, resource }).then(async response => {
         if (!sendResetTracker.isCurrent(key, generation)) return
-        if (!response?.ok) throw new Error(response?.error || '电视推送失败')
-        if (result) { result.hidden = false; result.classList.remove('error'); result.textContent = '请在桌面下载器选择 TVBox 设备' }
-        const status = await waitForResult(String(response.id || ''))
+        if (!response?.ok) throw new Error(response?.error || copy.requestFailed)
+        if (result) { result.hidden = false; result.classList.remove('error'); result.textContent = copy.awaiting }
+        const requestId = String(response.id || '')
+        const status = await waitForMediaPushResult(() => runtimeMessage({ type: 'media-push-status', requestId }))
         if (!sendResetTracker.isCurrent(key, generation)) return
-        if (status.status !== 'done') throw new Error(status.message || '电视推送未完成')
-        setSendState(resource, button, '已发送', true, overlayActionFallback('tvbox'), 'tvbox')
-        if (result) result.textContent = status.message || 'TVBox 推送成功'
-        sendResetTracker.scheduleReset(key, generation, 2_000, () => setSendState(resource, button, '', false, overlayActionFallback('tvbox'), 'tvbox'))
+        if (status.status !== 'done') throw new Error(status.message || copy.unfinished)
+        setSendState(resource, button, '已发送', true, fallback, kind)
+        if (result) result.textContent = status.message || copy.done
+        sendResetTracker.scheduleReset(key, generation, 2_000, () => setSendState(resource, button, '', false, fallback, kind))
       }).catch(reason => {
         if (!sendResetTracker.isCurrent(key, generation)) return
-        setSendState(resource, button, '重试', false, overlayActionFallback('tvbox'), 'tvbox', reason?.message || String(reason) || '推送失败')
-        if (result) { result.hidden = false; result.classList.add('error'); result.textContent = reason?.message || String(reason) || '推送失败' }
-      })
-    }
-
-    const castResource = (resource: MediaResource, button: HTMLButtonElement) => {
-      const result = ui.shadow.querySelector<HTMLElement>('.result')
-      const key = overlaySendKey(resourceFingerprint(resource), 'cast')
-      if (resourceSendStates.get(key)?.disabled) return
-      const generation = sendResetTracker.nextGeneration(key)
-      setSendState(resource, button, '等待选择', true, overlayActionFallback('cast'), 'cast')
-      void runtimeMessage({ type: 'cast-to-device', resource }).then(async response => {
-        if (!sendResetTracker.isCurrent(key, generation)) return
-        if (!response?.ok) throw new Error(response?.error || '投屏请求失败')
-        if (result) { result.hidden = false; result.classList.remove('error'); result.textContent = '请在桌面下载器选择投屏设备' }
-        const deadline = Date.now() + 130_000
-        let status: any = null
-        while (Date.now() < deadline) {
-          await new Promise(resolve => setTimeout(resolve, 1_000))
-          status = await runtimeMessage({ type: 'media-push-status', requestId: String(response.id || '') }).catch(() => null)
-          status = mediaPushTerminalResult(status); if (status) break
-        }
-        if (!sendResetTracker.isCurrent(key, generation)) return
-        if (status?.status !== 'done') throw new Error(status?.message || '投屏未完成')
-        setSendState(resource, button, '已发送', true, overlayActionFallback('cast'), 'cast')
-        if (result) result.textContent = status.message || '投屏成功'
-        sendResetTracker.scheduleReset(key, generation, 2_000, () => setSendState(resource, button, '', false, overlayActionFallback('cast'), 'cast'))
-      }).catch(reason => {
-        if (!sendResetTracker.isCurrent(key, generation)) return
-        setSendState(resource, button, '重试', false, overlayActionFallback('cast'), 'cast', reason?.message || String(reason) || '投屏请求失败')
-        if (result) { result.hidden = false; result.classList.add('error'); result.textContent = reason?.message || String(reason) || '投屏请求失败' }
+        const message = reason?.message || String(reason) || copy.requestFailed
+        setSendState(resource, button, '重试', false, fallback, kind, message)
+        if (result) { result.hidden = false; result.classList.add('error'); result.textContent = message }
       })
     }
 
@@ -1216,13 +1182,13 @@ export default defineContentScript({
         if (!event.isTrusted) return
         event.preventDefault()
         event.stopPropagation()
-        if (state.choices[0]) castResource(resolvePreferredVariant(state.choices[0]), hoverCast)
+        if (state.choices[0]) pushMedia('cast', resolvePreferredVariant(state.choices[0]), hoverCast)
       })
       hoverTvbox.addEventListener('click', event => {
         if (!event.isTrusted) return
         event.preventDefault()
         event.stopPropagation()
-        if (state.choices[0]) pushToTv(resolvePreferredVariant(state.choices[0]), hoverTvbox)
+        if (state.choices[0]) pushMedia('tvbox', resolvePreferredVariant(state.choices[0]), hoverTvbox)
       })
       hoverPanelBtn.addEventListener('click', event => {
         event.preventDefault()
@@ -1625,8 +1591,8 @@ export default defineContentScript({
       scheduleRender()
       void withDeadline(runtimeMessage({ type: 'download-batch', resources: selectedItems }), 20_000, '批量发送响应超时').then(response => {
         harvestBatchBusy = false
-        const sent = Number(response?.sent || 0)
-        const failed = Number(response?.failed || 0)
+        const sent = Number(response?.sentCount || 0)
+        const failed = Number(response?.failedCount || 0)
         if (result) {
           result.hidden = false
           result.classList.remove('info')
@@ -1728,10 +1694,10 @@ export default defineContentScript({
         if (event.isTrusted) sendResource(rowState.selected, downloadBtn, true)
       })
       castBtn.addEventListener('click', event => {
-        if (event.isTrusted) castResource(rowState.selected, castBtn)
+        if (event.isTrusted) pushMedia('cast', rowState.selected, castBtn)
       })
       pushBtn.addEventListener('click', event => {
-        if (event.isTrusted) pushToTv(rowState.selected, pushBtn)
+        if (event.isTrusted) pushMedia('tvbox', rowState.selected, pushBtn)
       })
       select.addEventListener('change', () => {
         const current = rowState.resource

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { mediaPushRequestId, mediaPushTerminalResult, resolveMediaPushResource, SPLIT_AUDIO_PUSH_ERROR } from './mediaPush'
+import { mediaPushRequestId, mediaPushTerminalResult, resolveMediaPushResource, SPLIT_AUDIO_PUSH_ERROR, waitForMediaPushResult } from './mediaPush'
 
 describe('resolveMediaPushResource', () => {
   it('restores master manifestUrl when pushing a variant-selected HLS or DASH stream', () => {
@@ -65,5 +65,24 @@ describe('mediaPushTerminalResult', () => {
       status: 'failed',
       message: '下载器连接已断开',
     })
+  })
+})
+
+describe('waitForMediaPushResult', () => {
+  it('keeps polling through pending and failed queries until a terminal state', async () => {
+    const replies: Array<() => Promise<unknown>> = [
+      () => Promise.reject(new Error('worker restarting')),
+      () => Promise.resolve({ ok: true, status: 'pending' }),
+      () => Promise.resolve({ ok: true, status: 'done', message: '已推送' }),
+    ]
+    let calls = 0
+    const result = await waitForMediaPushResult(() => replies[calls++](), 1_000, 1)
+    expect(result).toMatchObject({ status: 'done', message: '已推送' })
+    expect(calls).toBe(3)
+  })
+
+  it('reports pending when the desktop never finishes device selection', async () => {
+    const result = await waitForMediaPushResult(() => Promise.resolve({ ok: true, status: 'pending' }), 5, 1)
+    expect(result.status).toBe('pending')
   })
 })

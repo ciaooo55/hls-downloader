@@ -1,5 +1,4 @@
 import { classifyResource } from './resources'
-export { pageDownloadUrls, type PageLinkCandidate } from './selectionLinks'
 
 export const CONTEXT_MENU_IDS = {
   downloadLink: 'hls-download-link',
