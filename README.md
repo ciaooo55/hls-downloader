@@ -31,7 +31,7 @@ HLS Downloader 是一款面向 Windows 的原生桌面下载管理器，将普�
 
 Windows x64 用户请前往 [GitHub Releases](https://github.com/ciaooo55/hls-downloader/releases/latest) 下载 **Windows-x64.exe** 安装程序；如需部署或免安装运行，也可选择同版本的 **MSI** 或 **Portable ZIP**。需要浏览器下载接管与网页媒体嗅探时，请同时下载配套的 **Chromium**（Chrome / Edge）或 **Firefox** 扩展包。
 
-当前源码已冻结用于发布 [11.0.2](docs/releases/v11.0.2.md)，实际可下载版本以 GitHub Releases 为准。Windows 安装包暂未代码签名，更新版本时请手动运行安装包完成覆盖升级；Firefox 扩展提供待签名包与构建源码，在标准版 Firefox 中永久安装需经 Mozilla 签名。
+当前正式版为 [11.0.2](docs/releases/v11.0.2.md)。Windows 安装包暂未代码签名，更新版本时请手动运行安装包完成覆盖升级；Firefox 扩展提供待签名包与构建源码，在标准版 Firefox 中永久安装需经 Mozilla 签名。
 
 安装向导支持自定义安装目录。首次使用时默认保存至当前 Windows 用户的系统“下载”文件夹（支持已迁移到其他磁盘的系统下载目录），也可在全局设置或每次下载确认时自由更改。
 
