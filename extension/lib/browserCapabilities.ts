@@ -20,7 +20,7 @@ export interface RecurringAlarmScheduler {
 }
 
 /** Firefox clamps recurring alarms to one minute; older Chromium builds throw on sub-minute periods. */
-export const PORTABLE_RECURRING_ALARM_MINUTES = 1
+const PORTABLE_RECURRING_ALARM_MINUTES = 1
 
 /**
  * Create a recurring alarm with the requested period, falling back to the

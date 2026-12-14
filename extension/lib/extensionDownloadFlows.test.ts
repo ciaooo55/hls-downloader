@@ -3,7 +3,7 @@ import { fileURLToPath } from 'node:url'
 import { describe, expect, it, vi } from 'vitest'
 import { pageDownloadUrls } from './selectionLinks'
 import { mediaElementAtPoint } from './mediaOverlay'
-import { bilibiliPlayinfoCandidates, sitePageVideoId } from './siteManifest'
+import { extractBilibiliPlayinfo, sitePageVideoId } from './siteManifest'
 import { isDefaultPopupResource, isPlayableMediaResource, isSiteHostExcluded, playerPlaybackResources, selectMediaVariant, type MediaResource } from './resources'
 import { isDirectDownloadLink } from './directLink'
 import { resolveMediaPushResource, SPLIT_AUDIO_PUSH_ERROR } from './mediaPush'
@@ -81,7 +81,7 @@ describe('extension content script flows (page links, shadow players, Bilibili M
 
     const video1080 = 'https://upos-sz-mirrorcos.bilivideo.com/upgcxcode/1/2/123-1-30080.m4s?deadline=1900000000'
     const audio192 = 'https://upos-sz-mirrorcos.bilivideo.com/upgcxcode/1/2/123-1-30280.m4s?deadline=1900000000'
-    const [candidate] = bilibiliPlayinfoCandidates(enUrl, {
+    const [candidate] = extractBilibiliPlayinfo(enUrl, {
       data: {
         dash: {
           duration: 120,
@@ -203,7 +203,7 @@ describe('extension content script flows (page links, shadow players, Bilibili M
       await vi.advanceTimersByTimeAsync(1)
       expect(currentState).toBe('idle')
 
-      // Verify content.ts wires sendResetTracker across sendResource, pushToTv, and castResource,
+      // Verify content.ts wires sendResetTracker across sendResource and pushMedia,
       // and popup/main.ts resolves best/newest handoff state per key instead of locking onto stale 'canceled'.
       expect(content).toContain('const generation = sendResetTracker.nextGeneration(key)')
       expect(content).toContain('sendResetTracker.scheduleReset(key, generation, 2_500,')
@@ -222,7 +222,7 @@ describe('extension content script flows (page links, shadow players, Bilibili M
     const video1080 = 'https://upos-sz-mirrorcos.bilivideo.com/upgcxcode/1/2/123-1-30080.m4s?deadline=1900000000'
     const video720 = 'https://upos-sz-mirrorcos.bilivideo.com/upgcxcode/1/2/123-1-30064.m4s?deadline=1900000000'
     const audio192 = 'https://upos-sz-mirrorcos.bilivideo.com/upgcxcode/1/2/123-1-30280.m4s?deadline=1900000000'
-    const [biliCandidate] = bilibiliPlayinfoCandidates(pageUrl, {
+    const [biliCandidate] = extractBilibiliPlayinfo(pageUrl, {
       data: {
         dash: {
           duration: 120,

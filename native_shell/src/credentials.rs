@@ -230,7 +230,7 @@ fn apply_scoped_request_context_inner(
     let scoped_cookie = if let Some(cookies) = scoped.get("cookies").and_then(|v| v.as_array()) {
         replay_cookie_header(cookies, request_url)
     } else {
-        // 已保存的任务仍可能只有旧格式的 Cookie 字符串。
+        // 手动填写和 cURL 导入的 Cookie 没有逐条属性，按整串原样回放。
         scoped
             .get("cookie")
             .and_then(value_as_header_text)

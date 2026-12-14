@@ -27,7 +27,7 @@ export function isLikelyDownloadControl(hints: Array<string | null | undefined>)
 }
 
 /** Users often click the filename itself (`ubuntu-24.04.iso`) rather than a 下载 button. */
-export function hintsLookLikeDownloadFile(hints: Array<string | null | undefined>): boolean {
+function hintsLookLikeDownloadFile(hints: Array<string | null | undefined>): boolean {
   return FILE_NAME_IN_TEXT.test(controlText(hints))
 }
 

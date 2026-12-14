@@ -507,8 +507,6 @@ export function extractBilibiliPlayinfo(pageUrl: string, body: unknown): SiteMan
   return []
 }
 
-export const bilibiliPlayinfoCandidates = extractBilibiliPlayinfo
-
 export function isYouTubeManifestUrl(value: string, kind: ManifestKind): boolean {
   if (typeof value !== 'string' || value.length > 16 * 1024) return false
   try {

@@ -26,6 +26,7 @@ use subtitles::*;
 mod checkpoint;
 use super::checkpoint::{sync_segment_files, write_text_atomic, SegmentBatch};
 use super::identity::stable_media_url;
+use super::playlist_leaf;
 use super::retry::{sleep_checked, RetryPolicy, SegmentError, MAX_CONSECUTIVE_SKIPS};
 use super::transfer::{
     is_live_gap_error, is_retryable_live_manifest_error, is_retryable_segment_error, save_segment,
@@ -1089,22 +1090,6 @@ fn download_segment(
 
 fn file_len(path: &Path) -> u64 {
     path.metadata().map(|meta| meta.len()).unwrap_or(0)
-}
-
-fn playlist_leaf(path: &Path) -> String {
-    let name = path
-        .file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or("seg.bin");
-    if name
-        .chars()
-        .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '-' | '_'))
-        && !name.contains("..")
-    {
-        name.to_string()
-    } else {
-        "seg.bin".into()
-    }
 }
 
 fn sequence_iv(sequence: u64) -> [u8; 16] {

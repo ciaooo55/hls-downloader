@@ -132,7 +132,8 @@ impl CoreServer {
         *guard || self.stop.load(Ordering::Acquire)
     }
 
-    pub fn has_event_subscribers(&self) -> bool {
+    #[cfg(test)]
+    pub(crate) fn has_event_subscribers(&self) -> bool {
         self.presenter_bridge.has_subscribers()
     }
 

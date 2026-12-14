@@ -40,7 +40,7 @@ export interface LaunchView {
 }
 
 export const DESKTOP_RELEASES_URL = 'https://github.com/ciaooo55/hls-downloader/releases'
-export const LAUNCH_READY_TIMEOUT_MS = 15_000
+const LAUNCH_READY_TIMEOUT_MS = 15_000
 
 const FAILURE_CODES: ReadonlySet<string> = new Set<LaunchFailure>([
   'host_missing', 'host_forbidden', 'host_disconnected', 'core_unreachable',

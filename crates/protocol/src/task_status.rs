@@ -95,10 +95,6 @@ impl TaskStatus {
     pub fn is_live(self) -> bool {
         self == Self::Queued || self.is_running()
     }
-
-    pub fn is_terminal(self) -> bool {
-        matches!(self, Self::Completed | Self::Failed | Self::Canceled)
-    }
 }
 
 /// 字符串状态的便捷判断；未知状态一律为 false。

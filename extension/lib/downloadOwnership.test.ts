@@ -2205,7 +2205,7 @@ describe('browser download ownership through registered event listeners', () => 
       resolve,
     ))
     await flush()
-    expect(batchReply).toMatchObject({ ok: true, sent: 2, failed: 0 })
+    expect(batchReply).toMatchObject({ ok: true, sentCount: 2, failedCount: 0 })
     expect(mocks.native.mock.calls.filter(([m]) => m.op === 'offer')).toHaveLength(2)
   })
 

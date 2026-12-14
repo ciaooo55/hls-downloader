@@ -1,9 +1,241 @@
 use super::*;
 use std::io::Cursor;
 
+/// 测试后端：进程内 Core 或真实 IPC 连接，外加可注入的界面启动钩子。
+/// 默认不启动任何界面进程。
+struct TestBackend {
+    core: HostCore,
+    presenter_waker: Option<Box<dyn FnMut() -> Result<(), String>>>,
+    workbench_opener: Option<Box<dyn FnMut() -> Result<(), String>>>,
+}
+
+#[allow(clippy::large_enum_variant)]
+enum HostCore {
+    Local(crate::PersistentCore),
+    Remote(CoreIpcClient),
+}
+
+type TestSession = NativeHostSession<TestBackend>;
+
+fn test_session(core: HostCore) -> TestSession {
+    NativeHostSession::from_backend(TestBackend {
+        core,
+        presenter_waker: None,
+        workbench_opener: None,
+    })
+}
+
+fn in_memory_session() -> Result<TestSession, String> {
+    Ok(test_session(HostCore::Local(
+        crate::PersistentCore::in_memory()?,
+    )))
+}
+
+impl TestSession {
+    fn with_presenter_waker(mut self, waker: impl FnMut() -> Result<(), String> + 'static) -> Self {
+        self.core.presenter_waker = Some(Box::new(waker));
+        self
+    }
+
+    fn with_workbench_opener(
+        mut self,
+        opener: impl FnMut() -> Result<(), String> + 'static,
+    ) -> Self {
+        self.core.workbench_opener = Some(Box::new(opener));
+        self
+    }
+
+    fn persist_handoff(&mut self, handoff: &Handoff) -> Result<(), String> {
+        let encoded = serde_json::to_string(handoff)
+            .map_err(|error| format!("encode v6 handoff {}: {error}", handoff.id))?;
+        self.core.save_handoff(
+            &handoff.id,
+            &encoded,
+            &handoff.status,
+            handoff.task_id.as_deref(),
+            handoff.created_at_ms,
+        )
+    }
+}
+
+impl TestBackend {
+    fn local(&self) -> &crate::PersistentCore {
+        match &self.core {
+            HostCore::Local(core) => core,
+            HostCore::Remote(_) => panic!("test expected local core"),
+        }
+    }
+
+    fn save_handoff(
+        &mut self,
+        handoff_id: &str,
+        json: &str,
+        status: &str,
+        task_id: Option<&str>,
+        created_at_ms: u64,
+    ) -> Result<(), String> {
+        match &mut self.core {
+            HostCore::Local(core) => {
+                core.store_mut()
+                    .save_handoff(handoff_id, json, status, task_id, created_at_ms)
+            }
+            HostCore::Remote(client) => {
+                client.save_handoff(handoff_id, json, status, task_id, created_at_ms)
+            }
+        }
+    }
+}
+
+impl HostBackend for TestBackend {
+    fn handle(&mut self, command: CoreCommand) -> Result<Vec<EventEnvelope>, String> {
+        match &mut self.core {
+            HostCore::Local(core) => core.handle(command),
+            HostCore::Remote(client) => client.handle(command),
+        }
+    }
+
+    fn confirm_live(&mut self) -> Result<(), String> {
+        match &mut self.core {
+            HostCore::Local(_) => Ok(()),
+            HostCore::Remote(client) => client.confirm_live(),
+        }
+    }
+
+    fn events_after(&mut self, after: u64, wait_ms: u64) -> Result<hls_client::EventBatch, String> {
+        match &mut self.core {
+            HostCore::Local(core) => core.event_batch_after(after),
+            HostCore::Remote(client) => client.events_after(after, wait_ms),
+        }
+    }
+
+    fn admit_handoff(&mut self, handoff_json: &str) -> Result<crate::CorePipeResponse, String> {
+        match &mut self.core {
+            HostCore::Local(core) => Ok(match core.admit_handoff(handoff_json) {
+                Ok(encoded) => crate::CorePipeResponse::Handoffs {
+                    request_id: 1,
+                    items: vec![encoded],
+                    next: None,
+                },
+                Err(message) => crate::CorePipeResponse::Error {
+                    request_id: Some(1),
+                    code: "handoff_failed".into(),
+                    message,
+                },
+            }),
+            HostCore::Remote(client) => client.admit_handoff(handoff_json),
+        }
+    }
+
+    fn snapshot_tasks(&mut self) -> Result<Vec<TaskSnapshot>, String> {
+        match &mut self.core {
+            HostCore::Local(core) => Ok(core.tasks()),
+            HostCore::Remote(client) => client.snapshot_tasks(),
+        }
+    }
+
+    fn popup_settings(&mut self) -> Result<PopupSettingsSnapshot, String> {
+        let core = match &mut self.core {
+            HostCore::Local(core) => core,
+            HostCore::Remote(client) => return client.popup_settings(),
+        };
+        let store = core.store();
+        let speed_limit_kib = store.setting_u64("download_speed_limit_kib", 0)?;
+        Ok(PopupSettingsSnapshot {
+            takeover_enabled: store.setting_bool("browser_takeover_enabled", true)?,
+            takeover_minimum_bytes: store.setting_u64("browser_takeover_minimum_bytes", 0)?,
+            quick_download_enabled: store.setting_bool("browser_quick_download_enabled", false)?,
+            speed_limit_enabled: store
+                .setting_bool("download_speed_limit_enabled", speed_limit_kib > 0)?,
+            speed_limit_kib,
+            tvbox_configured: !store
+                .setting_string("tvbox_endpoint", "")?
+                .trim()
+                .is_empty(),
+        })
+    }
+
+    fn store_settings(
+        &mut self,
+        values: std::collections::BTreeMap<String, Value>,
+    ) -> Result<(), String> {
+        match &mut self.core {
+            HostCore::Local(core) => core.store_mut().set_settings(&values),
+            HostCore::Remote(client) => HostBackend::store_settings(client, values),
+        }
+    }
+
+    fn store_credential(
+        &mut self,
+        credential_ref: &str,
+        protected_blob: &str,
+        kind: &str,
+    ) -> Result<(), String> {
+        match &mut self.core {
+            HostCore::Local(core) => {
+                core.store_mut()
+                    .store_credential(credential_ref, protected_blob, kind)
+            }
+            HostCore::Remote(client) => {
+                HostBackend::store_credential(client, credential_ref, protected_blob, kind)
+            }
+        }
+    }
+
+    fn delete_credential(&mut self, credential_ref: &str) -> Result<(), String> {
+        match &mut self.core {
+            HostCore::Local(core) => core.store_mut().delete_credential(credential_ref),
+            HostCore::Remote(client) => HostBackend::delete_credential(client, credential_ref),
+        }
+    }
+
+    fn query_handoffs(
+        &mut self,
+        handoff_id: Option<&str>,
+        client_request_id: Option<&str>,
+        pending_only: bool,
+    ) -> Result<Vec<String>, String> {
+        match &mut self.core {
+            HostCore::Local(core) => {
+                core.store()
+                    .query_handoffs(handoff_id, client_request_id, pending_only)
+            }
+            HostCore::Remote(client) => {
+                HostBackend::query_handoffs(client, handoff_id, client_request_id, pending_only)
+            }
+        }
+    }
+
+    fn subtitle(&mut self, request: Value) -> Result<Value, String> {
+        match &mut self.core {
+            HostCore::Local(_) => Err("字幕服务需要常驻 Core".into()),
+            HostCore::Remote(client) => client.subtitle(request),
+        }
+    }
+
+    fn launch_workbench(&mut self, launch_id: Option<&str>) -> Result<(), String> {
+        match &mut self.core {
+            HostCore::Local(_) => Ok(()),
+            HostCore::Remote(client) => client.launch_workbench(launch_id),
+        }
+    }
+
+    fn open_workbench(&mut self) -> Result<(), String> {
+        if let Some(opener) = self.workbench_opener.as_mut() {
+            return opener();
+        }
+        self.handle(CoreCommand::OpenMain { launch_id: None })
+            .map_err(|error| format!("core:{error}"))?;
+        self.launch_workbench(None)
+    }
+
+    fn wake_presenter(&mut self) -> Option<Result<(), String>> {
+        self.presenter_waker.as_mut().map(|waker| waker())
+    }
+}
+
 #[test]
 fn rejects_unknown_operations_before_dispatch() {
-    let mut session = NativeHostSession::in_memory().unwrap();
+    let mut session = in_memory_session().unwrap();
     let error = session
         .dispatch(&json!({"op": "delete_everything"}))
         .unwrap_err();
@@ -12,7 +244,7 @@ fn rejects_unknown_operations_before_dispatch() {
 
 #[test]
 fn media_push_rejects_invalid_kind_without_creating_a_request() {
-    let mut session = NativeHostSession::in_memory().unwrap();
+    let mut session = in_memory_session().unwrap();
     let before = session.core.local().store().load_handoffs().unwrap();
     for mut message in [json!({}), json!({"kind": "unsupported"})] {
         message["op"] = json!("media_push");
@@ -28,7 +260,7 @@ fn media_push_rejects_invalid_kind_without_creating_a_request() {
 
 #[test]
 fn browser_cannot_write_subtitle_configuration() {
-    let mut session = NativeHostSession::in_memory().unwrap();
+    let mut session = in_memory_session().unwrap();
     let error = session
         .dispatch(&json!({"op": "subtitle", "request": {
             "action": "configure", "provider": "qwencloud", "clear_key": true
@@ -94,7 +326,7 @@ fn native_host_connection_and_handoff_io_ignore_unrelated_history() {
     let addr = listener.local_addr().unwrap();
     let _worker = server.serve(listener);
     let client = CoreIpcClient::connect_addr(addr).unwrap();
-    let mut session = NativeHostSession::from_backend(HostCore::Remote(client));
+    let mut session = test_session(HostCore::Remote(client));
     assert_eq!(session.dispatch(&json!({"op":"ping"})).unwrap()["ok"], true);
     assert_eq!(
         session.handoff("history-7").unwrap().request_id,
@@ -149,7 +381,7 @@ fn download_credential_rollback_is_transactional() {
     let addr = listener.local_addr().unwrap();
     let _worker = server.serve(listener);
     let client = CoreIpcClient::connect_addr(addr).unwrap();
-    let mut session = NativeHostSession::from_backend(HostCore::Remote(client));
+    let mut session = test_session(HostCore::Remote(client));
 
     session
         .core
@@ -208,7 +440,7 @@ fn download_credential_rollback_is_transactional() {
 
 #[test]
 fn offer_handoff_persistence_failure_rolls_back_browser_credential() {
-    let mut session = NativeHostSession::in_memory().unwrap();
+    let mut session = in_memory_session().unwrap();
     session
         .core
         .store_credential("offer-owned-failure", "protected", "browser_replay")
@@ -233,7 +465,7 @@ fn offer_handoff_persistence_failure_rolls_back_browser_credential() {
 
 #[test]
 fn browser_download_creates_a_durable_rust_task_without_http() {
-    let mut session = NativeHostSession::in_memory().unwrap();
+    let mut session = in_memory_session().unwrap();
     let response = session
         .dispatch(&json!({
             "op": "download",
@@ -288,7 +520,7 @@ fn browser_download_limits_are_unset_unless_explicitly_supplied() {
             0,
         ),
     ] {
-        let mut session = NativeHostSession::in_memory().unwrap();
+        let mut session = in_memory_session().unwrap();
         let mut resource = limits;
         resource["url"] = json!("https://cdn.test/file.bin");
         session
@@ -309,7 +541,7 @@ fn manifest_response_length_is_not_the_downloaded_media_length() {
         ("file", Some(336)),
     ] {
         for operation in ["download", "offer"] {
-            let mut session = NativeHostSession::in_memory().unwrap();
+            let mut session = in_memory_session().unwrap();
             let response = session.dispatch(&json!({
                 "op": operation,
                 "resource": {"url": "https://cdn.test/media", "filename": "media.mp4", "resource_kind": kind, "size": 336, "preferred_bandwidth": 2_500_000, "preferred_height": 720, "preferred_variant_id": "  v2  "}
@@ -365,7 +597,7 @@ fn browser_download_reports_core_start_errors_instead_of_false_success() {
 
 #[test]
 fn offer_is_idempotent_for_the_extension_request_id() {
-    let mut session = NativeHostSession::in_memory().unwrap();
+    let mut session = in_memory_session().unwrap();
     let request = json!({
         "op": "offer",
         "resource": {
@@ -419,7 +651,7 @@ fn credential_refs_advance_without_handoff_progress() {
 
 #[test]
 fn handoff_admission_recovery_uses_original_id_and_requires_it() {
-    let mut session = NativeHostSession::in_memory().unwrap();
+    let mut session = in_memory_session().unwrap();
     let offer = json!({"op": "recover_offer", "resource": {
         "url": "https://cdn.test/setup.exe", "filename": "setup.exe", "client_request_id": "journal-before-send"
     }});
@@ -446,7 +678,7 @@ fn handoff_admission_recovery_uses_original_id_and_requires_it() {
 
 #[test]
 fn browser_credentials_are_vaulted_or_rejected_without_echoing_them() {
-    let mut session = NativeHostSession::in_memory().unwrap();
+    let mut session = in_memory_session().unwrap();
     let result = session.dispatch(&json!({
         "op": "offer",
         "resource": {
@@ -478,7 +710,7 @@ fn ordinary_browser_headers_are_replay_context() {
 
 #[test]
 fn v7_ping_does_not_advertise_fastapi_loopback() {
-    let mut session = NativeHostSession::in_memory().unwrap();
+    let mut session = in_memory_session().unwrap();
     let response = session.dispatch(&json!({"op": "ping"})).unwrap();
     assert_eq!(response["ok"], true);
     assert_eq!(response["protocol"], "hls-downloader-v7-core");
@@ -507,7 +739,7 @@ fn v7_ping_does_not_advertise_fastapi_loopback() {
 
 #[test]
 fn offer_coerces_non_http_methods() {
-    let mut session = NativeHostSession::in_memory().unwrap();
+    let mut session = in_memory_session().unwrap();
     let response = session
         .dispatch(&json!({
             "op": "offer",
@@ -535,7 +767,7 @@ fn offer_coerces_non_http_methods() {
 
 #[test]
 fn media_push_returns_a_request_id() {
-    let mut session = NativeHostSession::in_memory().unwrap();
+    let mut session = in_memory_session().unwrap();
     let response = session
         .dispatch(&json!({
             "op": "media_push",
@@ -562,7 +794,7 @@ fn media_push_returns_a_request_id() {
 #[test]
 fn media_push_with_secrets_fails_closed_without_dpapi_and_rejects_post() {
     // 非 Windows 平台没有 DPAPI：带凭据的投送必须拒绝，不能把 Cookie/请求头以明文落库。
-    let mut session = NativeHostSession::in_memory().unwrap();
+    let mut session = in_memory_session().unwrap();
     let error = session
         .dispatch(&json!({
             "op":"media_push", "kind":"cast", "resource":{
@@ -588,7 +820,7 @@ fn media_push_with_secrets_fails_closed_without_dpapi_and_rejects_post() {
 #[cfg(windows)]
 #[test]
 fn media_push_vaults_context_without_exposing_secrets_and_rejects_post() {
-    let mut session = NativeHostSession::in_memory().unwrap();
+    let mut session = in_memory_session().unwrap();
     let response = session
         .dispatch(&json!({
             "op":"media_push", "kind":"cast", "resource":{
@@ -603,7 +835,7 @@ fn media_push_vaults_context_without_exposing_secrets_and_rejects_post() {
     let stored: MediaPushRequest = serde_json::from_str(&rows[0]).unwrap();
     assert_eq!(stored.mime_type, "application/dash+xml");
     assert!(!rows[0].contains("private") && !rows[0].contains("scoped"));
-    let HostCore::Local(core) = &mut session.core else {
+    let HostCore::Local(core) = &mut session.core.core else {
         unreachable!()
     };
     let reference = stored.credential_ref.as_ref().unwrap();
@@ -632,7 +864,7 @@ fn media_push_vaults_context_without_exposing_secrets_and_rejects_post() {
 
 #[test]
 fn workbench_receipts_are_scoped_to_the_launch() {
-    let mut session = NativeHostSession::in_memory().unwrap();
+    let mut session = in_memory_session().unwrap();
     let first = session.dispatch(&json!({"op": "activate"})).unwrap();
     let second = session.dispatch(&json!({"op": "activate"})).unwrap();
     assert_eq!(first["stage"], "launching");
@@ -645,7 +877,7 @@ fn workbench_receipts_are_scoped_to_the_launch() {
             "wait_ms": 0,
         })
     };
-    let send = |session: &mut NativeHostSession, launch: &Value, surface: &str| {
+    let send = |session: &mut TestSession, launch: &Value, surface: &str| {
         session
             .core
             .handle(CoreCommand::UiReady {
@@ -664,7 +896,7 @@ fn workbench_receipts_are_scoped_to_the_launch() {
 
 #[test]
 fn workbench_status_requires_launch_identity_and_cursor() {
-    let mut session = NativeHostSession::in_memory().unwrap();
+    let mut session = in_memory_session().unwrap();
     assert!(session
         .dispatch(&json!({"op": "workbench_status"}))
         .unwrap_err()
@@ -677,7 +909,7 @@ fn workbench_status_requires_launch_identity_and_cursor() {
 
 #[test]
 fn media_push_returns_core_overlap_rejection_without_reopening_ui() {
-    let mut session = NativeHostSession::in_memory().unwrap();
+    let mut session = in_memory_session().unwrap();
     let first = session
         .dispatch(&json!({
             "op": "media_push",
@@ -747,7 +979,7 @@ fn media_push_overlap_after_host_restart_reopens_restored_picker() {
     })
     .unwrap();
     let sequence_before_retry = core.latest_sequence();
-    let mut session = NativeHostSession::from_backend(HostCore::Local(core));
+    let mut session = test_session(HostCore::Local(core));
 
     let retry = session
         .dispatch(&json!({
@@ -783,7 +1015,7 @@ fn media_push_overlap_after_host_restart_reopens_restored_picker() {
 
 #[test]
 fn media_push_new_request_reopens_ui_after_previous_request_resolves() {
-    let mut session = NativeHostSession::in_memory().unwrap();
+    let mut session = in_memory_session().unwrap();
     let first = session
         .dispatch(&json!({
             "op": "media_push",
@@ -833,7 +1065,7 @@ fn media_push_new_request_reopens_ui_after_previous_request_resolves() {
 
 #[test]
 fn ui_accept_updates_handoff_status_with_task_fields() {
-    let mut session = NativeHostSession::in_memory().unwrap();
+    let mut session = in_memory_session().unwrap();
     let offered = session
         .dispatch(&json!({
             "op": "offer",
@@ -872,7 +1104,7 @@ fn ui_accept_updates_handoff_status_with_task_fields() {
 
 #[test]
 fn browser_offer_rejects_javascript_and_file_urls() {
-    let mut session = NativeHostSession::in_memory().unwrap();
+    let mut session = in_memory_session().unwrap();
     let sequence_before_invalid = session.core.local().latest_sequence();
     let javascript = session
         .dispatch(&json!({
@@ -949,7 +1181,7 @@ fn browser_offer_rejects_javascript_and_file_urls() {
 
 #[test]
 fn local_file_offer_requires_an_absolute_existing_file_with_matching_size() {
-    let mut session = NativeHostSession::in_memory().unwrap();
+    let mut session = in_memory_session().unwrap();
     let source = std::env::temp_dir().join(format!("hls-local-offer-{}", next_handoff_id()));
     let bytes = b"browser payload";
     std::fs::write(&source, bytes).unwrap();
@@ -1191,7 +1423,7 @@ fn core_connect_policy_classifies_passive_and_explicit_ops() {
 #[test]
 fn passive_ops_when_core_absent_never_autostart_and_return_core_unreachable() {
     // 1. Fresh/cold profile (no tray-quit marker): `ping` cold-starts Core.
-    let mut cold_session: Option<NativeHostSession> = None;
+    let mut cold_session: Option<TestSession> = None;
     let mut cold_autostarts = 0usize;
     let cold_ping = dispatch_session_message_with_policy(
         &mut cold_session,
@@ -1200,7 +1432,7 @@ fn passive_ops_when_core_absent_never_autostart_and_return_core_unreachable() {
         |policy| {
             assert_eq!(policy, CoreConnectPolicy::AllowAutostart);
             cold_autostarts += 1;
-            NativeHostSession::in_memory()
+            in_memory_session()
         },
         |active, msg| active.dispatch(msg),
     );
@@ -1211,7 +1443,7 @@ fn passive_ops_when_core_absent_never_autostart_and_return_core_unreachable() {
 
     // 2. After tray quit (`user_shutdown_active = true`), `ping` AND all
     // passive/background ops must fail with `core_unreachable` and zero autostart.
-    let mut session: Option<NativeHostSession> = None;
+    let mut session: Option<TestSession> = None;
     let mut autostart_calls = 0usize;
     let mut existing_only_calls = 0usize;
 
@@ -1240,7 +1472,7 @@ fn passive_ops_when_core_absent_never_autostart_and_return_core_unreachable() {
                 }
                 CoreConnectPolicy::AllowAutostart => {
                     autostart_calls += 1;
-                    NativeHostSession::in_memory()
+                    in_memory_session()
                 }
             },
             |active, msg| active.dispatch(msg),
@@ -1280,18 +1512,18 @@ fn passive_ops_after_core_shutdown_do_not_respawn_core() {
     let addr = listener.local_addr().unwrap();
     let worker = server.serve(listener);
     let client = CoreIpcClient::connect_addr(addr).unwrap();
-    let mut session = Some(NativeHostSession::from_backend(HostCore::Remote(client)));
+    let mut session = Some(test_session(HostCore::Remote(client)));
     let user_shutdown = std::sync::atomic::AtomicBool::new(false);
 
     let autostart_calls = std::sync::atomic::AtomicUsize::new(0);
     let mut open = |policy| match policy {
         CoreConnectPolicy::ExistingOnly => {
             CoreIpcClient::connect_addr_timeout(addr, Duration::from_millis(25))
-                .map(|client| NativeHostSession::from_backend(HostCore::Remote(client)))
+                .map(|client| test_session(HostCore::Remote(client)))
         }
         CoreConnectPolicy::AllowAutostart => {
             autostart_calls.fetch_add(1, Ordering::SeqCst);
-            NativeHostSession::in_memory()
+            in_memory_session()
         }
     };
 
@@ -1393,7 +1625,7 @@ fn explicit_launch_and_action_ops_autostart_core_when_absent_or_after_shutdown()
             "id",
         ),
     ] {
-        let mut session: Option<NativeHostSession> = None;
+        let mut session: Option<TestSession> = None;
         let mut autostart_calls = 0usize;
         let response = dispatch_session_message_with_policy(
             &mut session,
@@ -1402,7 +1634,7 @@ fn explicit_launch_and_action_ops_autostart_core_when_absent_or_after_shutdown()
             |policy| {
                 assert_eq!(policy, CoreConnectPolicy::AllowAutostart);
                 autostart_calls += 1;
-                NativeHostSession::in_memory()
+                in_memory_session()
             },
             |active, msg| active.dispatch(msg),
         );
@@ -1426,7 +1658,7 @@ fn explicit_launch_and_action_ops_autostart_core_when_absent_or_after_shutdown()
     let addr = listener.local_addr().unwrap();
     let worker = server.serve(listener);
     let client = CoreIpcClient::connect_addr(addr).unwrap();
-    let mut session = Some(NativeHostSession::from_backend(HostCore::Remote(client)));
+    let mut session = Some(test_session(HostCore::Remote(client)));
 
     let mut shutdown_client = CoreIpcClient::connect_addr(addr).unwrap();
     shutdown_client.command(CoreCommand::Shutdown).unwrap();
@@ -1441,7 +1673,7 @@ fn explicit_launch_and_action_ops_autostart_core_when_absent_or_after_shutdown()
         |policy| {
             assert_eq!(policy, CoreConnectPolicy::AllowAutostart);
             autostart_calls += 1;
-            NativeHostSession::in_memory()
+            in_memory_session()
         },
         |active, msg| active.dispatch(msg),
     );
@@ -1459,7 +1691,7 @@ fn ping_and_set_takeover_settings_roundtrip_popup_quick_download_and_speed_limit
     let addr = listener.local_addr().unwrap();
     let worker = server.serve(listener);
     let client = CoreIpcClient::connect_addr(addr).unwrap();
-    let mut session = NativeHostSession::from_backend(HostCore::Remote(client));
+    let mut session = test_session(HostCore::Remote(client));
 
     // 1. Default settings on `ping`.
     let initial_ping = session.dispatch(&json!({"op": "ping"})).unwrap();
@@ -1541,7 +1773,7 @@ fn ping_and_set_takeover_settings_roundtrip_popup_quick_download_and_speed_limit
 fn parse_offer_and_download_wire_audio_url_and_canonical_resource_key() {
     let video_url = "https://upos-sz-mirrorcos.bilivideo.com/upgcxcode/11/22/333-1-30080.m4s?e=ig8&deadline=1730000000&trid=abc&upsig=1111";
     let audio_url = "  https://upos-sz-mirrorcos.bilivideo.com/upgcxcode/11/22/333-1-30280.m4s?e=ig8&deadline=1730000000&trid=abc&upsig=2222  ";
-    let mut session = NativeHostSession::in_memory().unwrap();
+    let mut session = in_memory_session().unwrap();
 
     let offered = session
         .dispatch(&json!({
@@ -1650,7 +1882,7 @@ fn offer_local_file_and_recover_offer_autostart_only_when_not_user_shutdown_and_
             }
         }),
     ] {
-        let mut session: Option<NativeHostSession> = None;
+        let mut session: Option<TestSession> = None;
         let mut autostart_calls = 0usize;
         let ok_resp = dispatch_session_message_with_state(
             &mut session,
@@ -1659,7 +1891,7 @@ fn offer_local_file_and_recover_offer_autostart_only_when_not_user_shutdown_and_
             |policy| {
                 assert_eq!(policy, CoreConnectPolicy::AllowAutostart);
                 autostart_calls += 1;
-                NativeHostSession::in_memory()
+                in_memory_session()
             },
             |active, msg| active.dispatch(msg),
         );
@@ -1701,7 +1933,7 @@ fn offer_local_file_and_recover_offer_autostart_only_when_not_user_shutdown_and_
     assert_eq!(explicit_ok, 42);
 
     // Offline passive op without user_shutdown does NOT tag `error_code: "user_shutdown"`.
-    let mut offline_session: Option<NativeHostSession> = None;
+    let mut offline_session: Option<TestSession> = None;
     let crashed_resp = dispatch_session_message_with_state(
         &mut offline_session,
         &json!({"op": "handoff_status", "handoff_id": "h-missing"}),
@@ -1740,9 +1972,7 @@ fn quick_download_enabled_auto_accepts_in_core_unless_duplicate_requires_disambi
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
     let worker = server.serve(listener);
-    let mut session = NativeHostSession::from_backend(HostCore::Remote(
-        CoreIpcClient::connect_addr(addr).unwrap(),
-    ));
+    let mut session = test_session(HostCore::Remote(CoreIpcClient::connect_addr(addr).unwrap()));
     let set_resp = session
         .dispatch(&json!({
             "op": "set_takeover_settings",
@@ -1933,7 +2163,7 @@ fn stale_pipe_reconnects_and_autostarts_core_on_explicit_media_push_with_idempot
     let addr = listener.local_addr().unwrap();
     let worker = server.serve(listener);
     let client = CoreIpcClient::connect_addr(addr).unwrap();
-    let mut session = Some(NativeHostSession::from_backend(HostCore::Remote(client)));
+    let mut session = Some(test_session(HostCore::Remote(client)));
 
     let mut shutdown_client = CoreIpcClient::connect_addr(addr).unwrap();
     shutdown_client.command(CoreCommand::Shutdown).unwrap();
@@ -1958,7 +2188,7 @@ fn stale_pipe_reconnects_and_autostarts_core_on_explicit_media_push_with_idempot
         |policy| {
             assert_eq!(policy, CoreConnectPolicy::AllowAutostart);
             autostart_calls += 1;
-            NativeHostSession::in_memory()
+            in_memory_session()
         },
         |active, msg| active.dispatch(msg),
     );
@@ -1982,14 +2212,14 @@ fn workbench_status_propagates_pipe_transport_error_so_stale_session_retries_onc
     let addr1 = listener1.local_addr().unwrap();
     let worker1 = server1.serve(listener1);
     let client1 = CoreIpcClient::connect_addr(addr1).unwrap();
-    let mut session = Some(NativeHostSession::from_backend(HostCore::Remote(client1)));
+    let mut session = Some(test_session(HostCore::Remote(client1)));
 
     let mut shutdown1 = CoreIpcClient::connect_addr(addr1).unwrap();
     shutdown1.command(CoreCommand::Shutdown).unwrap();
     drop(shutdown1);
     worker1.join().unwrap().unwrap();
 
-    let mut replacement = NativeHostSession::in_memory().unwrap();
+    let mut replacement = in_memory_session().unwrap();
     replacement
         .core
         .handle(CoreCommand::UiReady {
@@ -2072,7 +2302,7 @@ fn quick_accepted_handoff_best_effort_wakes_background_presenter_while_headless_
         PresenterSpawnNeed::None
     );
 
-    // 2. Headless unit test guard: even `HostCore::Remote` returns `false` under `#[cfg(test)]`
+    // 2. Headless unit test guard: the test backend never spawns a Presenter unless a waker is installed,
     //    so automated test runs never spawn GUI windows.
     let server = crate::CoreServer::in_memory().unwrap();
     let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -2098,25 +2328,23 @@ fn quick_accepted_handoff_best_effort_wakes_background_presenter_while_headless_
     let addr = listener.local_addr().unwrap();
     let worker = server.serve(listener);
     let client = CoreIpcClient::connect_addr(addr).unwrap();
-    let remote_session = NativeHostSession::from_backend(HostCore::Remote(client));
-    assert!(!should_spawn_presenter(&remote_session.core));
+    let mut remote_session = test_session(HostCore::Remote(client));
+    assert!(remote_session.core.wake_presenter().is_none());
     drop(remote_session);
 
     // 3. `quick_download_enabled = true` wakes background Presenter on `offer` and idempotent retry,
     //    and does NOT fail the already-created task if Presenter wake errors!
     let wakes = Arc::new(AtomicUsize::new(0));
     let wakes_spy = Arc::clone(&wakes);
-    let mut session = NativeHostSession::from_backend(HostCore::Remote(
-        CoreIpcClient::connect_addr(addr).unwrap(),
-    ))
-    .with_presenter_waker(move || {
-        let count = wakes_spy.fetch_add(1, Ordering::SeqCst) + 1;
-        if count == 2 {
-            Err("simulated missing presenter binary".into())
-        } else {
-            Ok(())
-        }
-    });
+    let mut session = test_session(HostCore::Remote(CoreIpcClient::connect_addr(addr).unwrap()))
+        .with_presenter_waker(move || {
+            let count = wakes_spy.fetch_add(1, Ordering::SeqCst) + 1;
+            if count == 2 {
+                Err("simulated missing presenter binary".into())
+            } else {
+                Ok(())
+            }
+        });
     session
         .dispatch(&json!({
             "op": "set_takeover_settings",
@@ -2152,7 +2380,7 @@ fn quick_accepted_handoff_best_effort_wakes_background_presenter_while_headless_
     assert_eq!(wakes.load(Ordering::SeqCst), 2);
 
     // 4. By contrast, a `pending` offer requiring ConfirmWindow propagates Presenter spawn failure.
-    let mut failing_pending = NativeHostSession::in_memory()
+    let mut failing_pending = in_memory_session()
         .unwrap()
         .with_presenter_waker(|| Err("找不到下载确认组件".into()));
     let err = failing_pending
@@ -2186,16 +2414,14 @@ fn media_push_retries_open_workbench_after_transient_failure_without_dropping_pe
     // retries `open_workbench` (now succeeding), and preserves original credentials.
     let attempts = Arc::new(AtomicUsize::new(0));
     let attempts_spy = Arc::clone(&attempts);
-    let mut session = NativeHostSession::in_memory()
-        .unwrap()
-        .with_workbench_opener(move || {
-            let n = attempts_spy.fetch_add(1, Ordering::SeqCst) + 1;
-            if n == 1 {
-                Err("spawn:无法启动桌面工作台".into())
-            } else {
-                Ok(())
-            }
-        });
+    let mut session = in_memory_session().unwrap().with_workbench_opener(move || {
+        let n = attempts_spy.fetch_add(1, Ordering::SeqCst) + 1;
+        if n == 1 {
+            Err("spawn:无法启动桌面工作台".into())
+        } else {
+            Ok(())
+        }
+    });
 
     let first = session
         .dispatch(&json!({
@@ -2300,16 +2526,14 @@ fn media_push_retries_open_workbench_after_transient_failure_without_dropping_pe
     // without creating a duplicate pending request.
     let same_id_attempts = Arc::new(AtomicUsize::new(0));
     let same_id_spy = Arc::clone(&same_id_attempts);
-    let mut session2 = NativeHostSession::in_memory()
-        .unwrap()
-        .with_workbench_opener(move || {
-            let n = same_id_spy.fetch_add(1, Ordering::SeqCst) + 1;
-            if n == 1 {
-                Err("spawn:transient failure".into())
-            } else {
-                Ok(())
-            }
-        });
+    let mut session2 = in_memory_session().unwrap().with_workbench_opener(move || {
+        let n = same_id_spy.fetch_add(1, Ordering::SeqCst) + 1;
+        if n == 1 {
+            Err("spawn:transient failure".into())
+        } else {
+            Ok(())
+        }
+    });
     let push_msg = json!({
         "op": "media_push",
         "kind": "tvbox",
