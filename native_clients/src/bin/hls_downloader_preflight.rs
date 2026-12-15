@@ -3,9 +3,7 @@
 
 use std::fs::{File, OpenOptions};
 use std::io::Write;
-use std::path::Path;
-#[cfg(windows)]
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 #[cfg(windows)]
 use std::time::{Duration, Instant};
@@ -38,272 +36,20 @@ fn main() -> ExitCode {
     }
 }
 
-fn validate_checkpoint_response(response: &[u8]) -> Result<(), String> {
-    const ERR_MSG: &str = "Core 未成功保存检查点，旧安装和用户数据已保留";
-    let text = std::str::from_utf8(response).map_err(|_| ERR_MSG.to_string())?;
-    let mut parser = JsonParser::new(text.as_bytes());
-    let root = parser.parse_value(0).ok_or_else(|| ERR_MSG.to_string())?;
-    parser.skip_ws();
-    if parser.pos != parser.bytes.len() {
-        return Err(ERR_MSG.into());
-    }
-    let JsonValue::Object(entries) = root else {
-        return Err(ERR_MSG.into());
-    };
-    let is_events_type = entries
-        .iter()
-        .any(|(k, v)| k == "type" && matches!(v, JsonValue::String(s) if s == "events"));
-    let is_request_one = entries
-        .iter()
-        .any(|(k, v)| k == "request_id" && matches!(v, JsonValue::Number(n) if n == "1"));
-    let events = entries.iter().find_map(|(k, v)| {
-        if k == "events" {
-            match v {
-                JsonValue::Array(items) => Some(items),
-                _ => None,
-            }
-        } else {
-            None
-        }
-    });
-    let Some(events) = events else {
-        return Err(ERR_MSG.into());
-    };
-    if !is_events_type || !is_request_one {
-        return Err(ERR_MSG.into());
-    }
-    for item in events {
-        let JsonValue::Object(fields) = item else {
-            return Err(ERR_MSG.into());
-        };
-        let top_kind_is_error = fields
-            .iter()
-            .any(|(k, v)| k == "kind" && matches!(v, JsonValue::String(s) if s == "error"));
-        let nested_kind_is_error = fields.iter().any(|(k, v)| {
-            k == "event"
-                && matches!(v, JsonValue::Object(inner) if inner.iter().any(|(ik, iv)| {
-                    ik == "kind" && matches!(iv, JsonValue::String(s) if s == "error")
-                }))
+/// Core 的停机回执按 JSON 结构核对，不按 Rust 类型反序列化：升级时运行的是旧版 Core。
+fn validate_checkpoint_response(response: &serde_json::Value) -> Result<(), String> {
+    let is_error = |value: &serde_json::Value| value["kind"] == "error";
+    let accepted = response["type"] == "events"
+        && response["request_id"] == 1
+        && response["events"].as_array().is_some_and(|events| {
+            events
+                .iter()
+                .all(|item| item.is_object() && !is_error(item) && !is_error(&item["event"]))
         });
-        if top_kind_is_error || nested_kind_is_error {
-            return Err(ERR_MSG.into());
-        }
-    }
-    Ok(())
-}
-
-enum JsonValue {
-    Null,
-    Bool,
-    Number(String),
-    String(String),
-    Array(Vec<JsonValue>),
-    Object(Vec<(String, JsonValue)>),
-}
-
-struct JsonParser<'a> {
-    bytes: &'a [u8],
-    pos: usize,
-}
-
-impl<'a> JsonParser<'a> {
-    const MAX_DEPTH: usize = 16;
-
-    fn new(bytes: &'a [u8]) -> Self {
-        Self { bytes, pos: 0 }
-    }
-
-    fn skip_ws(&mut self) {
-        while let Some(&b) = self.bytes.get(self.pos) {
-            if matches!(b, b' ' | b'\t' | b'\r' | b'\n') {
-                self.pos += 1;
-            } else {
-                break;
-            }
-        }
-    }
-
-    fn parse_value(&mut self, depth: usize) -> Option<JsonValue> {
-        if depth > Self::MAX_DEPTH {
-            return None;
-        }
-        self.skip_ws();
-        match *self.bytes.get(self.pos)? {
-            b'"' => self.parse_string().map(JsonValue::String),
-            b'{' => self.parse_object(depth + 1),
-            b'[' => self.parse_array(depth + 1),
-            b't' => self.consume_literal(b"true").then_some(JsonValue::Bool),
-            b'f' => self.consume_literal(b"false").then_some(JsonValue::Bool),
-            b'n' => self.consume_literal(b"null").then_some(JsonValue::Null),
-            b'-' | b'0'..=b'9' => self.parse_number().map(JsonValue::Number),
-            _ => None,
-        }
-    }
-
-    fn consume_literal(&mut self, lit: &[u8]) -> bool {
-        if self.bytes.get(self.pos..self.pos + lit.len()) == Some(lit) {
-            self.pos += lit.len();
-            true
-        } else {
-            false
-        }
-    }
-
-    fn parse_string(&mut self) -> Option<String> {
-        if self.bytes.get(self.pos) != Some(&b'"') {
-            return None;
-        }
-        self.pos += 1;
-        let mut out = String::new();
-        while let Some(&b) = self.bytes.get(self.pos) {
-            if b == b'"' {
-                self.pos += 1;
-                return Some(out);
-            }
-            if b == b'\\' {
-                self.pos += 1;
-                let esc = *self.bytes.get(self.pos)?;
-                self.pos += 1;
-                match esc {
-                    b'"' => out.push('"'),
-                    b'\\' => out.push('\\'),
-                    b'/' => out.push('/'),
-                    b'b' => out.push('\u{0008}'),
-                    b'f' => out.push('\u{000C}'),
-                    b'n' => out.push('\n'),
-                    b'r' => out.push('\r'),
-                    b't' => out.push('\t'),
-                    b'u' => {
-                        let hex =
-                            std::str::from_utf8(self.bytes.get(self.pos..self.pos + 4)?).ok()?;
-                        let code = u16::from_str_radix(hex, 16).ok()?;
-                        self.pos += 4;
-                        if (0xD800..=0xDBFF).contains(&code) {
-                            if self.bytes.get(self.pos..self.pos + 2) != Some(b"\\u") {
-                                return None;
-                            }
-                            self.pos += 2;
-                            let low_hex =
-                                std::str::from_utf8(self.bytes.get(self.pos..self.pos + 4)?)
-                                    .ok()?;
-                            let low = u16::from_str_radix(low_hex, 16).ok()?;
-                            if !(0xDC00..=0xDFFF).contains(&low) {
-                                return None;
-                            }
-                            self.pos += 4;
-                            let combined =
-                                0x10000 + (((code as u32 - 0xD800) << 10) | (low as u32 - 0xDC00));
-                            out.push(char::from_u32(combined)?);
-                        } else {
-                            out.push(char::from_u32(code as u32)?);
-                        }
-                    }
-                    _ => return None,
-                }
-            } else if b < 0x20 {
-                return None;
-            } else {
-                let rest = std::str::from_utf8(self.bytes.get(self.pos..)?).ok()?;
-                let ch = rest.chars().next()?;
-                out.push(ch);
-                self.pos += ch.len_utf8();
-            }
-        }
-        None
-    }
-
-    fn parse_number(&mut self) -> Option<String> {
-        let start = self.pos;
-        if self.bytes.get(self.pos) == Some(&b'-') {
-            self.pos += 1;
-        }
-        match *self.bytes.get(self.pos)? {
-            b'0' => self.pos += 1,
-            b'1'..=b'9' => {
-                while self.bytes.get(self.pos).is_some_and(|b| b.is_ascii_digit()) {
-                    self.pos += 1;
-                }
-            }
-            _ => return None,
-        }
-        if self.bytes.get(self.pos) == Some(&b'.') {
-            self.pos += 1;
-            let frac_start = self.pos;
-            while self.bytes.get(self.pos).is_some_and(|b| b.is_ascii_digit()) {
-                self.pos += 1;
-            }
-            if self.pos == frac_start {
-                return None;
-            }
-        }
-        if matches!(self.bytes.get(self.pos), Some(b'e' | b'E')) {
-            self.pos += 1;
-            if matches!(self.bytes.get(self.pos), Some(b'+' | b'-')) {
-                self.pos += 1;
-            }
-            let exp_start = self.pos;
-            while self.bytes.get(self.pos).is_some_and(|b| b.is_ascii_digit()) {
-                self.pos += 1;
-            }
-            if self.pos == exp_start {
-                return None;
-            }
-        }
-        std::str::from_utf8(&self.bytes[start..self.pos])
-            .ok()
-            .map(str::to_string)
-    }
-
-    fn parse_array(&mut self, depth: usize) -> Option<JsonValue> {
-        self.pos += 1;
-        let mut items = Vec::new();
-        self.skip_ws();
-        if self.bytes.get(self.pos) == Some(&b']') {
-            self.pos += 1;
-            return Some(JsonValue::Array(items));
-        }
-        loop {
-            items.push(self.parse_value(depth)?);
-            self.skip_ws();
-            match *self.bytes.get(self.pos)? {
-                b',' => self.pos += 1,
-                b']' => {
-                    self.pos += 1;
-                    return Some(JsonValue::Array(items));
-                }
-                _ => return None,
-            }
-        }
-    }
-
-    fn parse_object(&mut self, depth: usize) -> Option<JsonValue> {
-        self.pos += 1;
-        let mut entries = Vec::new();
-        self.skip_ws();
-        if self.bytes.get(self.pos) == Some(&b'}') {
-            self.pos += 1;
-            return Some(JsonValue::Object(entries));
-        }
-        loop {
-            self.skip_ws();
-            let key = self.parse_string()?;
-            self.skip_ws();
-            if self.bytes.get(self.pos) != Some(&b':') {
-                return None;
-            }
-            self.pos += 1;
-            let value = self.parse_value(depth)?;
-            entries.push((key, value));
-            self.skip_ws();
-            match *self.bytes.get(self.pos)? {
-                b',' => self.pos += 1,
-                b'}' => {
-                    self.pos += 1;
-                    return Some(JsonValue::Object(entries));
-                }
-                _ => return None,
-            }
-        }
+    if accepted {
+        Ok(())
+    } else {
+        Err("Core 未成功保存检查点，旧安装和用户数据已保留".into())
     }
 }
 
@@ -427,18 +173,6 @@ fn is_player_child_env(block: &[u16]) -> bool {
 fn requires_core_checkpoint(name: &str, player_child: bool) -> bool {
     target_name(name) && !client_name(name) && !player_child
 }
-fn normalized(path: &Path) -> String {
-    let value = path.to_string_lossy().replace('/', "\\");
-    let value = if let Some(unc) = value.strip_prefix("\\\\?\\UNC\\") {
-        format!("\\\\{unc}")
-    } else {
-        value.strip_prefix("\\\\?\\").unwrap_or(&value).to_owned()
-    };
-    value.trim_end_matches('\\').to_lowercase()
-}
-fn belongs_to(path: &Path, root: &Path) -> bool {
-    normalized(path).starts_with(&(normalized(root) + "\\"))
-}
 /// Looks up one variable in a Windows environment block (`KEY=value\0...\0\0`).
 fn environment_value(block: &[u16], key: &str) -> Option<String> {
     block
@@ -455,10 +189,13 @@ fn environment_value(block: &[u16], key: &str) -> Option<String> {
 #[cfg(windows)]
 mod windows {
     use super::*;
+    use hls_client::update_install::path_is_under_install_root;
+    use hls_client::{
+        encode_message, read_message, verified_core_server_pid, CoreCommand, CorePipeRequest,
+        NamedPipeClient,
+    };
     use std::ffi::c_void;
-    use std::io::Read;
     use std::os::windows::fs::OpenOptionsExt;
-    use std::os::windows::io::AsRawHandle;
     type Handle = *mut c_void;
     const QUERY: u32 = 0x1000;
     const SYNCHRONIZE: u32 = 0x0010_0000;
@@ -490,21 +227,6 @@ mod windows {
         ) -> i32;
         fn TerminateProcess(process: Handle, code: u32) -> i32;
         fn WaitForSingleObject(handle: Handle, milliseconds: u32) -> u32;
-        fn GetNamedPipeServerProcessId(pipe: Handle, pid: *mut u32) -> i32;
-        fn SetNamedPipeHandleState(
-            pipe: Handle,
-            mode: *const u32,
-            collection_count: *const u32,
-            collection_timeout: *const u32,
-        ) -> i32;
-        fn PeekNamedPipe(
-            pipe: Handle,
-            buffer: *mut c_void,
-            buffer_size: u32,
-            bytes_read: *mut u32,
-            bytes_available: *mut u32,
-            bytes_left: *mut u32,
-        ) -> i32;
         fn ReadProcessMemory(
             process: Handle,
             address: usize,
@@ -613,7 +335,7 @@ mod windows {
                 if let Some(handle) = open(entry.pid, 0)? {
                     match image(handle.0) {
                         Ok(path)
-                            if belongs_to(&path, root)
+                            if path_is_under_install_root(&path, root)
                                 && path
                                     .file_name()
                                     .is_some_and(|file| file.eq_ignore_ascii_case(&name)) =>
@@ -660,7 +382,7 @@ mod windows {
                     return Err(error);
                 }
             };
-            if !belongs_to(&path, root) || normalized(&path) != normalized(&process.path) {
+            if !path_is_under_install_root(&path, root) || path != process.path {
                 return Err(format!("进程 {} 身份已变化，未停止该进程", process.pid));
             }
             // SAFETY: `handle.0` is a live handle opened with `TERMINATE | SYNCHRONIZE` whose image
@@ -780,7 +502,9 @@ mod windows {
     fn is_player_child(pid: u32) -> bool {
         process_env_block(pid).is_some_and(|block| is_player_child_env(&block))
     }
-    fn checkpoint_pipe(process: &Process) -> Result<Option<(OwnedHandle, File)>, String> {
+    fn checkpoint_pipe(
+        process: &Process,
+    ) -> Result<Option<(OwnedHandle, NamedPipeClient)>, String> {
         let Some(owner) = open(process.pid, 0)? else {
             return Ok(None);
         };
@@ -794,7 +518,7 @@ mod windows {
                 return Err(error);
             }
         };
-        if normalized(&path) != normalized(&process.path) {
+        if path != process.path {
             return Err(format!("Core {} 的进程身份已变化", process.pid));
         }
         let maintenance = format!(r"\\.\pipe\HLSDownloader.v7.maintenance.{}", process.pid);
@@ -824,23 +548,13 @@ mod windows {
         let deadline = Instant::now() + Duration::from_secs(2);
         loop {
             for name in &names {
-                // Limit impersonation even before checking the peer's identity.
-                let Ok(pipe) = OpenOptions::new()
-                    .read(true)
-                    .write(true)
-                    .custom_flags(0x0011_0000) // SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION
-                    .open(name)
-                else {
+                // 只尝试一次；共享客户端会以 SECURITY_IDENTIFICATION 打开并核对同一用户。
+                let Ok(pipe) = NamedPipeClient::connect(name, 0) else {
                     continue;
                 };
-                let mut pid = 0;
-                // SAFETY: `pipe` is an open named-pipe `File`, `&mut pid` is a valid writable `u32`,
-                // and `owner.0` is a live `SYNCHRONIZE` process handle (`258` == `WAIT_TIMEOUT`).
-                let verified_owner =
-                    unsafe { GetNamedPipeServerProcessId(pipe.as_raw_handle(), &mut pid) } != 0
-                        && pid == process.pid
-                        && unsafe { WaitForSingleObject(owner.0, 0) } == 258;
-                if verified_owner {
+                // SAFETY: `owner.0` is a live `SYNCHRONIZE` process handle (`258` == `WAIT_TIMEOUT`).
+                let owner_running = unsafe { WaitForSingleObject(owner.0, 0) } == 258;
+                if verified_core_server_pid() == Some(process.pid) && owner_running {
                     return Ok(Some((owner, pipe)));
                 }
             }
@@ -858,93 +572,30 @@ mod windows {
         }
     }
 
-    fn read_checkpoint_frame(
-        pipe: &mut File,
-        mut buffer: &mut [u8],
-        deadline: Instant,
+    fn checkpoint(
+        mut pipe: NamedPipeClient,
+        owner: OwnedHandle,
+        log: &mut File,
     ) -> Result<(), String> {
-        while !buffer.is_empty() {
-            if Instant::now() >= deadline {
-                return Err("Core 检查点超时，旧安装和用户数据已保留".into());
-            }
-            // std::fs::File can translate an empty nonblocking Windows pipe
-            // into a zero-byte read. Wait for actual bytes before reading.
-            let mut available = 0u32;
-            // SAFETY: `pipe` is an open named-pipe `File`, buffer/count pointers are null with
-            // `buffer_size == 0`, and `&mut available` is a valid writable `u32`.
-            let peek_ok = unsafe {
-                PeekNamedPipe(
-                    pipe.as_raw_handle(),
-                    std::ptr::null_mut(),
-                    0,
-                    std::ptr::null_mut(),
-                    &mut available,
-                    std::ptr::null_mut(),
-                )
-            };
-            if peek_ok == 0 {
-                return Err(format!(
-                    "Core 检查点回执连接结束: {}",
-                    std::io::Error::last_os_error()
-                ));
-            }
-            if available == 0 {
-                std::thread::sleep(Duration::from_millis(25));
-                continue;
-            }
-            let amount = buffer.len().min(available as usize);
-            match pipe.read(&mut buffer[..amount]) {
-                Ok(0) => return Err("Core 未确认检查点，旧安装和用户数据已保留".into()),
-                Ok(count) => buffer = &mut buffer[count..],
-                Err(error) if error.raw_os_error() == Some(232) => {
-                    std::thread::sleep(Duration::from_millis(25));
-                }
-                Err(error) => return Err(format!("读取 Core 检查点回执失败: {error}")),
-            }
-        }
-        Ok(())
-    }
-
-    fn checkpoint(mut pipe: File, owner: OwnedHandle, log: &mut File) -> Result<(), String> {
-        const REQUEST: &[u8] =
-            br#"{"type":"command","request_id":1,"command":{"kind":"shutdown"}}"#;
-        let mut frame = (REQUEST.len() as u32).to_le_bytes().to_vec();
-        frame.extend_from_slice(REQUEST);
-        // The checked handle carries both the command and its reply. No second
-        // connection can select a pipe from a different Core after verification.
-        const PIPE_NOWAIT_MODE: u32 = 1;
-        // SAFETY: `pipe` is an open named-pipe client `File`, `&PIPE_NOWAIT_MODE` is a valid `u32`
-        // pointer for the call duration, and optional collection pointers are null.
-        let state_ok = unsafe {
-            SetNamedPipeHandleState(
-                pipe.as_raw_handle(),
-                &PIPE_NOWAIT_MODE,
-                std::ptr::null(),
-                std::ptr::null(),
-            )
+        let request = CorePipeRequest::Command {
+            request_id: 1,
+            command: CoreCommand::Shutdown,
         };
-        if state_ok == 0 {
-            return Err(format!(
-                "无法设置 Core 管道等待模式: {}",
-                std::io::Error::last_os_error()
-            ));
-        }
+        let frame = encode_message(&request)?;
         writeln!(log, "helper stage=checkpoint-start")
             .and_then(|_| log.flush())
             .map_err(|error| error.to_string())?;
-        if pipe.write(&frame).map_err(|error| error.to_string())? != frame.len() {
-            return Err("未能发送完整的 Core 停机请求".into());
-        }
         // Core itself can wait up to eight seconds for active transfers.
         let deadline = Instant::now() + Duration::from_secs(12);
-        let mut header = [0; 4];
-        read_checkpoint_frame(&mut pipe, &mut header, deadline)?;
-        let length = u32::from_le_bytes(header) as usize;
-        if length == 0 || length > 4 * 1024 * 1024 {
-            return Err("Core 停机回执长度异常".into());
-        }
-        let mut response = vec![0; length];
-        read_checkpoint_frame(&mut pipe, &mut response, deadline)?;
+        pipe.set_write_timeout(Some(Duration::from_secs(2)));
+        pipe.write_all(&frame)
+            .map_err(|_| "未能发送完整的 Core 停机请求".to_string())?;
+        // The checked handle carries both the command and its reply. No second
+        // connection can select a pipe from a different Core after verification.
+        pipe.set_read_timeout(Some(deadline.saturating_duration_since(Instant::now())));
+        let response = read_message::<serde_json::Value>(&mut pipe)
+            .map_err(|error| format!("读取 Core 检查点回执失败: {error}，旧安装和用户数据已保留"))?
+            .ok_or_else(|| "Core 未确认检查点，旧安装和用户数据已保留".to_string())?;
         super::validate_checkpoint_response(&response)?;
         drop(pipe);
         let wait = deadline
@@ -1107,19 +758,6 @@ mod tests {
         assert!(target_name("hls-downloader-engine.exe"));
         assert!(!client_name("HLSDownloaderEngine.exe"));
         assert!(!target_name("another.exe"));
-    }
-    #[test]
-    fn installation_scope_requires_a_directory_boundary() {
-        let root = Path::new(r"\\?\C:\Program Files\HLSDownloader");
-        assert!(belongs_to(
-            Path::new(r"c:\program files\hlsdownloader\app\engine.exe"),
-            root
-        ));
-        assert!(!belongs_to(
-            Path::new(r"C:\Program Files\HLSDownloader-old\engine.exe"),
-            root
-        ));
-        assert!(!belongs_to(Path::new(r"D:\HLSDownloader\engine.exe"), root));
     }
     #[test]
     fn environment_lookup_reads_only_the_named_variable() {
@@ -1285,21 +923,23 @@ mod tests {
         std::fs::remove_dir_all(&root).unwrap();
     }
 
+    fn accepts(response: &[u8]) -> bool {
+        serde_json::from_slice(response)
+            .is_ok_and(|value| validate_checkpoint_response(&value).is_ok())
+    }
+
     #[test]
     fn checkpoint_response_validation_rejects_embedded_error_events() {
-        assert!(
-            validate_checkpoint_response(br#"{"type":"events","request_id":1,"events":[]}"#)
-                .is_ok()
-        );
-        assert!(validate_checkpoint_response(
+        assert!(accepts(br#"{"type":"events","request_id":1,"events":[]}"#));
+        assert!(accepts(
             br#"{"type":"events","request_id":1,"events":[{"seq":2,"event":{"kind":"shutdown_ready"}}]}"#
         )
-        .is_ok());
+        );
         // A literal substring inside a non-error event's message string must not false-positive.
-        assert!(validate_checkpoint_response(
+        assert!(accepts(
             br#"{"type":"events","request_id":1,"events":[{"seq":3,"event":{"kind":"toast","message":"not \"kind\":\"error\""}}]}"#
         )
-        .is_ok());
+        );
 
         // Embedded `{"kind":"error"}` inside `events` (with or without whitespace) must be rejected.
         for bad in [
@@ -1313,7 +953,7 @@ mod tests {
             br#"{"type":"events","request_id":1,"events":["#,
         ] {
             assert!(
-                validate_checkpoint_response(bad).is_err(),
+                !accepts(bad),
                 "must reject invalid/error checkpoint response: {}",
                 String::from_utf8_lossy(bad)
             );

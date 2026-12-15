@@ -52,12 +52,7 @@ try {
         if (-not (Test-Path -LiteralPath $resolvedPreflight -PathType Leaf)) { throw "Preflight executable is missing: $resolvedPreflight" }
         Copy-Item -LiteralPath $resolvedPreflight -Destination $preflight -Force
     } else {
-        $rustcCommand = Get-Command rustc.exe -ErrorAction SilentlyContinue
-        $rustc = if ($rustcCommand) { $rustcCommand.Source } else { Join-Path $env:USERPROFILE '.cargo\bin\rustc.exe' }
-        if (-not (Test-Path -LiteralPath $rustc -PathType Leaf)) { throw "Rust compiler not found: $rustc" }
-        Write-Verbose "Using Rust compiler: $rustc"
-        & $rustc --edition 2021 --crate-name hls_installer_preflight -C opt-level=s -C panic=abort -C target-feature=+crt-static (Join-Path $repo 'scripts\install\installer-preflight.rs') -o $preflight
-        if ($LASTEXITCODE -ne 0) { throw 'Installer preflight build failed.' }
+        & (Join-Path $PSScriptRoot 'build-installer-preflight.ps1') -OutFile $preflight
         if ($signEnabled) {
             Invoke-InstallerSign @($preflight)
         }

@@ -62,10 +62,7 @@ try {
         }
         Copy-Item -LiteralPath $resolvedPreflight -Destination $preflight -Force
     } else {
-        $rustCommand = Get-Command rustc.exe -ErrorAction SilentlyContinue
-        $rustc = if ($rustCommand) { $rustCommand.Source } else { Join-Path $env:USERPROFILE '.cargo\bin\rustc.exe' }
-        & $rustc --edition 2021 --crate-name hls_installer_preflight -C opt-level=s -C panic=abort -C target-feature=+crt-static (Join-Path $repo 'scripts\install\installer-preflight.rs') -o $preflight
-        if ($LASTEXITCODE -ne 0) { throw "Portable preflight build failed: $LASTEXITCODE" }
+        & (Join-Path $PSScriptRoot 'build-installer-preflight.ps1') -OutFile $preflight
     }
     $portableExtensions = Join-Path $portable 'extensions'
     New-Item -ItemType Directory -Force -Path $portableExtensions | Out-Null

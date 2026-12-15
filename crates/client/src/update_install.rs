@@ -1160,8 +1160,7 @@ fn process_running_in_install_root(pid: u32, install_root: &Path) -> bool {
     belongs
 }
 
-#[cfg(any(windows, test))]
-fn path_is_under_install_root(exe_path: &Path, install_root: &Path) -> bool {
+pub fn path_is_under_install_root(exe_path: &Path, install_root: &Path) -> bool {
     fn normalized(path: &Path) -> Option<Vec<String>> {
         let mut value = path.to_string_lossy().replace('\\', "/");
         if cfg!(windows) {

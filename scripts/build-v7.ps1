@@ -540,11 +540,7 @@ $env:HLS_ENGINE_PATH = $engine
             $preflightDir = Join-Path $artifactRoot '.preflight'
             New-Item -ItemType Directory -Force -Path $preflightDir | Out-Null
             $preflightBinary = Join-Path $preflightDir 'HLSDownloaderPreflight.exe'
-            $rustcCommand = Get-Command rustc.exe -ErrorAction SilentlyContinue
-            $rustc = if ($rustcCommand) { $rustcCommand.Source } else { Join-Path $env:USERPROFILE '.cargo\bin\rustc.exe' }
-            if (-not (Test-Path -LiteralPath $rustc -PathType Leaf)) { throw "Rust compiler not found: $rustc" }
-            & $rustc --edition 2021 --crate-name hls_installer_preflight -C opt-level=s -C panic=abort -C target-feature=+crt-static (Join-Path $repo 'scripts\install\installer-preflight.rs') -o $preflightBinary
-            if ($LASTEXITCODE -ne 0) { throw "Installer preflight build failed: $LASTEXITCODE" }
+            & "$repo\scripts\build\build-installer-preflight.ps1" -OutFile $preflightBinary
         }
         $nativeMsi = Join-Path $artifactRoot "HLSDownloader-$productVersion-Windows-x64$artifactSuffix.msi"
         $nativeExe = Join-Path $artifactRoot "HLSDownloader-$productVersion-Windows-x64$artifactSuffix.exe"

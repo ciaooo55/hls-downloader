@@ -14,7 +14,6 @@ if ([String]::IsNullOrWhiteSpace($Shell)) {
 $repo = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
 $upgradeScriptSrc = Join-Path $repo 'scripts\upgrade-v7-portable.ps1'
 $hashScriptSrc = Join-Path $repo 'scripts\V7HashFunctions.ps1'
-$preflightSource = Join-Path $repo 'scripts\install\installer-preflight.rs'
 $featureParitySource = Join-Path $repo 'config\release\feature-parity.json'
 $targetVersion = [string](Get-Content -LiteralPath $featureParitySource -Raw -Encoding UTF8 | ConvertFrom-Json).product_version
 if ([String]::IsNullOrWhiteSpace($targetVersion)) {
@@ -22,10 +21,10 @@ if ([String]::IsNullOrWhiteSpace($targetVersion)) {
 }
 $baseVersion = if ($targetVersion -eq '10.0.0') { '7.0.10' } else { '10.0.0' }
 
-$rustcCmd = Get-Command rustc -ErrorAction SilentlyContinue
-$rustc = if ($rustcCmd) { $rustcCmd.Source } else { Join-Path $env:USERPROFILE '.cargo\bin\rustc.exe' }
-if (-not (Test-Path -LiteralPath $rustc)) {
-    throw "rustc not found at $rustc"
+$cargoCmd = Get-Command cargo -ErrorAction SilentlyContinue
+$cargo = if ($cargoCmd) { $cargoCmd.Source } else { Join-Path $env:USERPROFILE '.cargo\bin\cargo.exe' }
+if (-not (Test-Path -LiteralPath $cargo)) {
+    throw "cargo not found at $cargo"
 }
 
 $work = Join-Path ([System.IO.Path]::GetTempPath()) ("hls-portable-test-" + [Guid]::NewGuid().ToString('N'))
@@ -90,13 +89,9 @@ try {
     Copy-Item -LiteralPath $hashScriptSrc -Destination (Join-Path $binDir 'V7HashFunctions.ps1') -Force
     $upgradeScript = Join-Path $binDir 'upgrade-v7-portable.ps1'
     $preflightExe = Join-Path $binDir 'HLSDownloaderPreflight.exe'
-    & $rustc --edition 2021 $preflightSource -o $preflightExe
-    if ($LASTEXITCODE -ne 0) { throw 'Failed to compile installer-preflight.rs' }
+    & (Join-Path $repo 'scripts\build\build-installer-preflight.ps1') -OutFile $preflightExe
 
-    $preflightTestsExe = Join-Path $binDir 'HLSDownloaderPreflightTests.exe'
-    & $rustc --edition 2021 --test $preflightSource -o $preflightTestsExe
-    if ($LASTEXITCODE -ne 0) { throw 'Failed to compile installer-preflight.rs tests' }
-    & $preflightTestsExe --test-threads=1 | Out-Host
+    & $cargo test --locked --manifest-path (Join-Path $repo 'Cargo.toml') -p hls-native-clients --bin HLSDownloaderPreflight -- --test-threads=1 | Out-Host
     if ($LASTEXITCODE -ne 0) { throw 'Installer preflight tests failed' }
 
     # Case 1: Clean upgrade ($baseVersion -> $targetVersion) preserves user data and downloads.
