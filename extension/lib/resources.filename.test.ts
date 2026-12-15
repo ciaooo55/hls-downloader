@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { isPlayableMediaResource, suggestedResourceFilename } from './resources'
+import { classifyDownload, isPlayableMediaName, isPlayableMediaResource, suggestedResourceFilename } from './resources'
 
 describe('resource filename bounds', () => {
   it('does not split a surrogate pair at the suggested filename limit', () => {
@@ -44,5 +44,15 @@ describe('resource filename bounds', () => {
     expect(isPlayableMediaResource({ kind: 'file', url: 'https://cdn.test/archive.zip' })).toBe(false)
     expect(isPlayableMediaResource({ kind: 'file', url: 'https://cdn.test/installer.iso' })).toBe(false)
     expect(isPlayableMediaResource({ kind: 'file', url: 'https://cdn.test/manual.pdf' })).toBe(false)
+  })
+})
+
+describe('后台请求附件', () => {
+  it('附件名是视频时仍算可播放媒体，广告附件不算', () => {
+    const url = 'https://cdn.example/api/blob?id=1'
+    expect(classifyDownload(url, 'application/octet-stream', 'clip.mp4', 'attachment; filename="clip.mp4"')).toBe('file')
+    expect(isPlayableMediaName('clip.mp4')).toBe(true)
+    expect(isPlayableMediaName('f.txt')).toBe(false)
+    expect(isPlayableMediaName('https://googleads.g.doubleclick.net/pagead/id?slf_rd=1')).toBe(false)
   })
 })

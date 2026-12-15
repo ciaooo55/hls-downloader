@@ -1365,6 +1365,7 @@ pub(super) fn download_live_dash(
     };
     finish_dash(
         task_dir,
+        false,
         merged_audio.map(|path| (path, live_av_offset(&primary, &audio))),
         subtitles,
         headers,

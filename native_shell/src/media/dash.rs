@@ -379,8 +379,10 @@ fn download_dash_scoped(
         concurrency,
     )?;
     write_dash_playlist(task_dir, &files)?;
+    let matroska = video.iter().chain(audio.iter()).any(is_webm);
     finish_dash(
         task_dir,
+        matroska,
         merged_audio.map(|path| (path, 0.0)),
         subtitles,
         headers,
@@ -388,6 +390,10 @@ fn download_dash_scoped(
         control,
         &mut vod,
     )
+}
+
+fn is_webm(item: &Representation) -> bool {
+    item.mime.to_ascii_lowercase().contains("webm")
 }
 
 fn track_kind(item: &Representation) -> u8 {
@@ -810,7 +816,11 @@ fn download_dash_primary(
     let merged_audio = if audio.is_some() {
         write_dash_playlist(&audio_dir, &all_audio)?;
         crate::http_engine::write_media_merging(&task_dir.join("progress.json"));
-        let output = audio_dir.join("merged.m4a");
+        let output = audio_dir.join(if audio.is_some_and(is_webm) {
+            "merged.mka"
+        } else {
+            "merged.m4a"
+        });
         crate::media::merge::merge_with_ffmpeg_opts(&audio_dir, &output, control, false)?;
         Some(output)
     } else {
@@ -822,6 +832,7 @@ fn download_dash_primary(
 #[allow(clippy::too_many_arguments)]
 fn finish_dash(
     task_dir: &Path,
+    matroska: bool,
     audio_merged: Option<(PathBuf, f64)>,
     subtitles: Vec<Representation>,
     headers: &HashMap<String, String>,
@@ -830,11 +841,13 @@ fn finish_dash(
     vod: &mut DashCheckpoint,
 ) -> Result<PathBuf, String> {
     crate::http_engine::write_media_merging(&task_dir.join("progress.json"));
-    let output = task_dir.join("merged.mp4");
+    // MP4 装不下 WebM 的 VP9/Opus/Vorbis，改用 Matroska 原样封装。
+    let extension = if matroska { "mkv" } else { "mp4" };
+    let output = task_dir.join(format!("merged.{extension}"));
     let has_external_audio = audio_merged.is_some();
     crate::media::merge::merge_with_ffmpeg_opts(task_dir, &output, control, !has_external_audio)?;
     let published = if let Some((audio, offset)) = audio_merged {
-        let muxed = task_dir.join("muxed.mp4");
+        let muxed = task_dir.join(format!("muxed.{extension}"));
         crate::media::merge::mux_av_with_offset(
             &output,
             Some(&audio),
