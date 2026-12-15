@@ -150,7 +150,7 @@ impl Workbench {
                             if editor.get_mode().as_str() == "curl" {
                                 editor.set_url("".into());
                             }
-                            let _ = editor.hide();
+                            super::editor::hide_task_editor(editor);
                             if hidden > 0 {
                                 self.show_notice(
                                     "success",

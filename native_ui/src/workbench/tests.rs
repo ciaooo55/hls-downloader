@@ -2535,6 +2535,27 @@ fn handoff_editor_duplicate_retry_reused_task_close_and_rapid_speed_limit_toggle
 }
 
 #[test]
+fn task_editor_title_bar_close_hides_editor_and_reopen_starts_fresh() {
+    crate::offscreen::OffscreenPlatform::init_test();
+    let workbench = Workbench::new(Vec::new(), 1, false, true, true).unwrap();
+    workbench.open_editor("new");
+    let editor = workbench.editor.borrow().as_ref().unwrap().clone_strong();
+    editor.set_url("https://example.invalid/file.mp4".into());
+    editor.set_cookie("synthetic=value".into());
+    editor
+        .window()
+        .dispatch_event(slint::platform::WindowEvent::CloseRequested);
+    assert!(!editor.window().is_visible());
+    assert!(editor.get_cookie().is_empty());
+
+    workbench.open_editor("new");
+    let reopened = workbench.editor.borrow();
+    let reopened = reopened.as_ref().unwrap();
+    assert!(reopened.window().is_visible());
+    assert!(reopened.get_url().is_empty());
+}
+
+#[test]
 fn closing_editor_during_inflight_accept_handoff_never_races_reject_and_cleans_up_on_failure() {
     use hls_client::{
         CoreCommand, CoreEvent, CorePipeRequest, CorePipeResponse, EventEnvelope, ResourceKind,
