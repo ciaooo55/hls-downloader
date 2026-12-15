@@ -29,7 +29,7 @@ component ConnectionPill inherits Rectangle {
     width: root.icon-only ? 28px : pill-row.preferred-width;
     animate width { duration: Tokens.motion-slow; easing: cubic-bezier(0.34, 1.56, 0.64, 1); }
     border-radius: self.height / 2;
-    background: Tokens.sidebar-selected;
+    background: Tokens.accent-soft;
     opacity: root.idle ? 0.6 : 1;
     animate opacity { duration: Tokens.motion; easing: cubic-bezier(0.32, 0.72, 0, 1); }
     accessible-role: text;
@@ -187,14 +187,14 @@ export component WorkbenchWindow inherits Window {
     in property <bool> can-clear-completed: false;
     out property <bool> compact-sidebar: viewport-width < 800px;
     out property <length> sidebar-width: compact-sidebar ? 64px : 200px;
-    out property <length> content-inset: viewport-width < 900px ? 12px : 16px;
+    out property <length> content-inset: viewport-width < 900px ? 12px : 20px;
     // 表格可用宽度（列宽由 Rust table_layout 按它计算，两边只此一份）：减去侧栏、1px 分隔线、两侧内边距、
     // 停靠的检视抽屉（含 12px 间距）和 18px 行内缩/滚动条余量。
     out property <length> table-viewport: viewport-width - sidebar-width - 1px - content-inset * 2 - (inspector-docked ? inspector-width + 12px : 0px) - 18px;
     out property <bool> compact-task-rows: table-viewport < 820px;
     // 浮动批量条/通知占住卡片底部的高度：列表在最后一行下面留出同样的空白，最后一行能滚到它们上方。
     private property <length> floating-inset: (root.selected-count > 0 ? 52px : 0px) + (root.notice != "" ? 48px : 0px);
-    out property <length> row-height: compact-task-rows ? 76px : 60px;
+    out property <length> row-height: compact-task-rows ? 84px : 76px;
     out property <bool> box-selecting: false;
     out property <length> task-scroll-y: 0px;
     private property <int> drag-source-index: -1;
@@ -414,9 +414,9 @@ export component WorkbenchWindow inherits Window {
                     spacing: 0px;
                     horizontal-stretch: 1;
 
-                    // macOS 式统一工具栏：左侧标题，右侧 新建下载 · 检视开关 · 「⋯」菜单 · 搜索框（搜索在最右）。
+                    // 标题与常用操作保持一条基线；工具入口单独一行，不再全部藏进「更多」。
                     Rectangle {
-                        height: 56px;
+                        height: root.viewport-height < 500px ? 56px : 80px;
                         HorizontalLayout {
                             padding-left: root.content-inset;
                             padding-right: root.content-inset;
@@ -430,7 +430,7 @@ export component WorkbenchWindow inherits Window {
                                     text: root.heading;
                                     color: Tokens.ink;
                                     font-size: Tokens.text-title;
-                                    font-weight: 600;
+                                    font-weight: 700;
                                     vertical-alignment: center;
                                     max-width: root.viewport-width < 1080px ? 96px : 160px;
                                     // 标题至少保留 4 个字，挤不下时先收旁边的计数和状态胶囊。
@@ -438,8 +438,8 @@ export component WorkbenchWindow inherits Window {
                                     overflow: elide;
                                 }
                                 // 计数只在侧栏看不到时出现：搜索中（匹配条数）或窄侧栏（侧栏不显示数字）。
-                                if root.viewport-width >= 720px && (root.query != "" || root.compact-sidebar): Text {
-                                    text: root.query != "" ? root.visible-count + " 个结果" : root.visible-count;
+                                if root.viewport-width >= 1000px || (root.viewport-width >= 720px && (root.query != "" || root.compact-sidebar)): Text {
+                                    text: root.query != "" ? root.visible-count + " 个结果" : root.visible-count + " 个任务";
                                     color: Tokens.faint;
                                     font-size: Tokens.text-body;
                                     vertical-alignment: center;
@@ -462,17 +462,20 @@ export component WorkbenchWindow inherits Window {
                                     }
                                 }
                             }
+                            search := SearchField {
+                                height: 32px;
+                                width: root.viewport-width < 760px ? 140px : root.viewport-width < 1080px ? 180px : 220px;
+                                y: (parent.height - self.height) / 2;
+                                text <=> root.query;
+                                placeholder: root.viewport-width < 1080px ? "搜索" : "搜索任务或链接";
+                                edited(text) => { root.query-edited(text); }
+                            }
                             AppButton {
                                 y: (parent.height - self.height) / 2;
                                 label: "新建下载"; icon: "new"; primary: true; height: 32px;
                                 icon-only: root.viewport-width < 620px;
                                 hint: "新建下载 (Ctrl+N)；Ctrl+V 直接粘贴链接";
                                 clicked => { root.action("new"); }
-                            }
-                            if root.viewport-width >= 1100px: AppButton {
-                                label: "批量下载"; icon: "batch"; height: 32px;
-                                y: (parent.height - self.height) / 2;
-                                clicked => { root.action("new:batch"); }
                             }
                             if root.viewport-width >= 820px: AppButton { subtle: true;
                                 label: root.inspector-open ? "收起任务检视" : "显示任务检视";
@@ -489,27 +492,40 @@ export component WorkbenchWindow inherits Window {
                             }
                             if root.viewport-width >= 1100px: AppButton {
                                 label: "设置"; hint: "设置 (Ctrl+,)"; icon: "settings";
-                                subtle: true; icon-only: true;
+                                height: 32px;
                                 y: (parent.height - self.height) / 2;
                                 clicked => { root.action("settings"); }
+                            }
+                            if root.viewport-width >= 720px: AppButton {
+                                label: Tokens.dark ? "切换为浅色" : "切换为深色"; hint: "切换浅色 / 深色；跟随系统可在设置 → 通用中选择";
+                                icon: Tokens.dark ? "sun" : "theme"; icon-only: true; height: 32px; width: 32px;
+                                y: (parent.height - self.height) / 2;
+                                clicked => { root.action(Tokens.dark ? "theme:light" : "theme:dark"); }
                             }
                             tools-button := AppButton { subtle: true;
                                 label: "更多"; hint: "更多：批量添加、导入导出、队列、投屏与设置"; icon: "more"; open: root.tools-open;
                                 icon-only: true;
                                 y: (parent.height - self.height) / 2;
-                                // 菜单右缘与按钮右缘对齐（按钮右边只有搜索框，位置按布局直接算出）。
-                                clicked => { root.context-open = false; root.tools-x = root.width - root.content-inset - search.width - 8px - 244px; root.tools-y = self.absolute-position.y + self.height + 4px; root.tools-open = !root.tools-open; }
-                            }
-                            search := SearchField {
-                                height: 32px;
-                                width: root.viewport-width < 760px ? 140px : root.viewport-width < 1080px ? 200px : 240px;
-                                y: (parent.height - self.height) / 2;
-                                text <=> root.query;
-                                placeholder: root.viewport-width < 1080px ? "搜索" : "搜索任务或链接";
-                                edited(text) => { root.query-edited(text); }
+                                clicked => { root.context-open = false; root.tools-x = self.absolute-position.x + self.width - 244px; root.tools-y = self.absolute-position.y + self.height + 4px; root.tools-open = !root.tools-open; }
                             }
                         }
-                        Rectangle { y: parent.height - 1px; height: 1px; background: Tokens.line; }
+                    }
+
+                    if root.viewport-width >= 1100px && root.viewport-height >= 500px: HorizontalLayout {
+                        height: 32px; padding-left: root.content-inset; padding-right: root.content-inset; spacing: 2px; alignment: start;
+                        for tool in [
+                            { id: "new:batch", label: "批量添加", icon: "batch" },
+                            { id: "new:curl", label: "导入 cURL", icon: "import" },
+                            { id: "resource_tools", label: "页面抓取", icon: "harvest" },
+                            { id: "resource:crawl", label: "抓站项目", icon: "network" },
+                            { id: "resource:zip", label: "ZIP 预览", icon: "archive" },
+                            { id: "queues", label: "队列管理", icon: "queue" },
+                            { id: "tool:cast", label: "投屏 / TVBox", icon: "cast" },
+                            { id: "system:browser", label: "插件", icon: "extension" },
+                        ]: AppButton {
+                            label: tool.label; icon: tool.icon; subtle: true;
+                            clicked => { root.action(tool.id); }
+                        }
                     }
 
                     // 主内容画布：悬浮任务表格卡片 + 右侧检视抽屉；批量操作条与通知浮在卡片上。
@@ -527,6 +543,10 @@ export component WorkbenchWindow inherits Window {
                                 // 切换左侧筛选（标题变化）时列表淡入一次；reduce-motion 时不做（FadePanel 内部处理）。
                                 FadePanel {
                                     page: root.heading;
+                                    background: Tokens.dark ? transparent : Tokens.surface;
+                                    border-radius: Tokens.card-radius;
+                                    border-width: Tokens.dark ? 0px : 1px;
+                                    border-color: Tokens.hairline;
                                     horizontal-stretch: 1;
                                     vertical-stretch: 1;
                                     clip: true;
@@ -538,7 +558,7 @@ export component WorkbenchWindow inherits Window {
                                                 // 表头栏；没有任务时整条收起（空状态上方不留多余的表头和禁用全选框）。
                                                 Rectangle {
                                                     height: root.tasks.length > 0 ? 36px : 0px;
-                                                    background: Tokens.surface-2; border-radius: Tokens.control-radius;
+                                                    background: Tokens.dark ? Tokens.canvas : Tokens.surface;
                                                     visible: root.tasks.length > 0;
                                                     HorizontalLayout {
                                                         spacing: 0px;
@@ -627,19 +647,25 @@ export component WorkbenchWindow inherits Window {
                                                             private property <bool> prev-selected: index > 0 && root.tasks[index - 1].selected;
                                                             private property <bool> next-selected: index + 1 < root.tasks.length && root.tasks[index + 1].selected;
                                                             private property <bool> drag-source: root.drag-source-index == index && root.drag-target-index >= 0;
-                                                            if index > 0 && !row.selected && !row-item.prev-selected: Rectangle {
+                                                            if Tokens.dark: Rectangle {
+                                                                x: 8px; y: 4px; width: parent.width - 16px; height: root.row-height - 8px;
+                                                                background: Tokens.surface; border-radius: Tokens.card-radius;
+                                                                border-width: 1px; border-color: Tokens.line;
+                                                            }
+                                                            if !Tokens.dark && index > 0 && !row.selected && !row-item.prev-selected: Rectangle {
                                                                 x: 12px; y: 0px; width: parent.width - 24px; height: 1px; background: Tokens.hairline;
                                                             }
                                                             // 连续选中的行合并成一整块（只有首尾圆角，像 Finder/Mail）。选中底色淡入淡出。
                                                             Rectangle {
-                                                                x: 8px; y: row-item.prev-selected ? 0px : 1px;
+                                                                x: 8px; y: Tokens.dark ? 4px : row-item.prev-selected ? 0px : 1px;
                                                                 width: parent.width - 16px;
-                                                                height: root.row-height - self.y - (row-item.next-selected ? 0px : 1px);
-                                                                border-top-left-radius: row-item.prev-selected ? 0px : Tokens.row-radius;
+                                                                height: root.row-height - self.y - (Tokens.dark ? 4px : row-item.next-selected ? 0px : 1px);
+                                                                border-top-left-radius: !Tokens.dark && row-item.prev-selected ? 0px : Tokens.row-radius;
                                                                 border-top-right-radius: self.border-top-left-radius;
-                                                                border-bottom-left-radius: row-item.next-selected ? 0px : Tokens.row-radius;
+                                                                border-bottom-left-radius: !Tokens.dark && row-item.next-selected ? 0px : Tokens.row-radius;
                                                                 border-bottom-right-radius: self.border-bottom-left-radius;
                                                                 background: Tokens.task-selection;
+                                                                border-width: Tokens.dark ? 1px : 0px; border-color: Tokens.accent-border;
                                                                 Rectangle { x: 0px; y: 7px; width: 3px; height: parent.height - 14px; border-radius: 2px; background: Tokens.accent; }
                                                                 opacity: row.selected ? 1 : 0;
                                                                 animate opacity { duration: Tokens.motion-fast; easing: cubic-bezier(0.32, 0.72, 0, 1); }
@@ -1081,6 +1107,7 @@ export component WorkbenchWindow inherits Window {
                             { id: "system:updates", label: "检查更新", icon: "refresh" },
                             { id: "system:about", label: "关于", icon: "info" },
                             { id: "settings", label: "设置… (Ctrl+,)", icon: "settings" },
+                            { id: "theme", label: "切换主题（浅色 / 深色 / 系统）", icon: "theme" },
                         ]: AppButton {
                             label: item.label; icon: item.icon; menu-item: true; enabled: root.tools-open;
                             clicked => { root.tools-open = false; root.action(item.id); }

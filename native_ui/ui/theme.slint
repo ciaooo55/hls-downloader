@@ -12,69 +12,69 @@ export global Tokens {
     out property <duration> motion-fast: reduce-motion ? 1ms : 120ms;
     out property <duration> motion-slow: reduce-motion ? 1ms : 320ms;
 
-    // 字体：Windows 上没有 SF Pro，中文用雅黑 UI。字号四级：说明 12、正文 13、小标题 15、标题 20（macOS 正文 13pt）。
+    // Windows 没有 SF Pro，中文沿用雅黑 UI；说明 12、正文 13、小标题 15、大标题 24。
     out property <string> type-face: "Microsoft YaHei UI";
     out property <length> text-caption: 12px;
     out property <length> text-body: 13px;
     out property <length> text-subtitle: 15px;
-    out property <length> text-title: 20px;
+    out property <length> text-title: 24px;
     out property <length> control-height: 28px;
     // 行内小按钮（常用目录胶囊等）；标题栏和工具按钮仍用 control-height。
     out property <length> control-height-small: 24px;
-    // 圆角只有这几级：small 4（复选框、提示、小标签）、control 7（按钮、输入框）、row 8（列表行、侧栏项）、
-    // card 10（卡片、分组、菜单）、panel 12（弹窗、抽屉、图标底板）、hero 20（空状态大图标）。胶囊形用 height / 2。
+    // 统一圆角：4 小标签、9 控件、10 列表、14 分组、16 面板、20 空状态。胶囊形用 height / 2。
     out property <length> small-radius: 4px;
-    out property <length> control-radius: 7px;
-    out property <length> row-radius: 8px;
-    out property <length> card-radius: 10px;
-    out property <length> panel-radius: 12px;
+    out property <length> control-radius: 9px;
+    out property <length> row-radius: 10px;
+    out property <length> card-radius: 14px;
+    out property <length> panel-radius: 16px;
     out property <length> hero-radius: 20px;
     out property <length> control-gap: 8px;
 
-    // 表面（macOS/iOS 系统色）：rail = 侧栏与窗口底，canvas = 内容区，surface = 卡片，dialog = 分组背景。
-    out property <color> rail: dark ? #191c21 : #f4f7fc;
-    out property <color> canvas: dark ? #202329 : #ffffff;
-    out property <color> surface: dark ? #282c33 : #ffffff;
-    out property <color> dialog: dark ? #1c1f25 : #f2f5fa;
-    out property <color> surface-2: dark ? #2b3038 : #f4f6fa;
-    out property <color> surface-3: dark ? #3b414c : #e5eaf2;
+    // iOS 分组表面：浅色雾灰底 + 白卡；深色近黑画布 + 炭灰卡片。
+    out property <color> rail: dark ? #1c1c1e : #f2f2f7;
+    out property <color> canvas: dark ? #111113 : #f2f2f7;
+    out property <color> surface: dark ? #242426 : #ffffff;
+    out property <color> dialog: dark ? #1c1c1e : #f9f9fc;
+    out property <color> surface-2: dark ? #1c1c1e : #f2f2f7;
+    out property <color> surface-3: dark ? #303034 : #e5e5ea;
     // 无底色控件的悬停/按下（半透明叠加）。
     out property <color> control-hover: dark ? #ffffff14 : #0000000d;
     out property <color> control-pressed: dark ? #ffffff1f : #00000017;
     // 有底色按钮（macOS push button）。
-    out property <color> control-fill: dark ? #48484a : #ffffff;
-    out property <color> control-fill-hover: dark ? #545456 : #fbfbfd;
-    out property <color> control-fill-pressed: dark ? #3a3a3c : #ececf0;
+    out property <color> control-fill: dark ? #303034 : #ffffff;
+    out property <color> control-fill-hover: dark ? #3a3a3e : #fbfbfd;
+    out property <color> control-fill-pressed: dark ? #252528 : #ececf0;
     out property <color> control-stroke: dark ? #ffffff12 : #0000001f;
     // 一体式分段控件：凹槽底色与选中段（亮色白底浮起，暗色 #636366）。
     out property <color> segment-track: dark ? #ffffff1a : #0000000f;
     out property <color> segment-selected: dark ? #636366 : #ffffff;
     // 任务表使用淡色选中底，保留文件和状态颜色。
     out property <color> selected: accent-fill;
-    out property <color> task-selection: dark ? #263855 : #edf4ff;
-    out property <color> sidebar-selected: dark ? #273c5d : #dfeaff;
+    out property <color> task-selection: dark ? #19343d : #e7f0ff;
+    out property <color> sidebar-selected: accent-fill;
     out property <color> hairline: dark ? #ffffff12 : #00000012;
-    out property <color> line: dark ? #393f49 : #dfe5ef;
+    out property <color> line: dark ? #38383b : #e5e5ea;
     out property <color> control-border: dark ? #98989d : #7c7c80;
     out property <color> border-strong: dark ? #98989d : #7c7c80;
-    out property <color> shadow: dark ? #00000080 : #0000001f;
+    out property <color> shadow: dark ? #00000040 : #0000000a;
     // 菜单、浮动工具条：暗色下比画布亮一档，才能和内容区分开。
     out property <color> menu: dark ? #2c2c2e : #ffffff;
     out property <color> menu-shadow: dark ? #00000070 : #0000002e;
 
-    out property <color> ink: dark ? #f0f3fa : #182238;
-    out property <color> muted: dark ? #c8d1df : #45536b;
-    out property <color> faint: dark ? #a6b2c6 : #59677c;
+    out property <color> ink: dark ? #f5f5f7 : #1c1c1e;
+    out property <color> muted: dark ? #c4c4cc : #54545c;
+    out property <color> faint: dark ? #b3b3bd : #62626b;
 
-    // accent 用于文字、图标、进度；accent-fill 用于按钮/选中底色（配 on-accent 白字）。
-    out property <color> accent: dark ? #8ab7ff : #174fc0;
-    out property <color> accent-fill: #235fe2;
-    out property <color> accent-hover: #1954d1;
-    out property <color> accent-pressed: #1446b5;
+    // 浅色蓝、深色青蓝；on-accent 随填充色切换，危险按钮固定使用 on-danger。
+    out property <color> accent: dark ? #5bd5f5 : #0062cc;
+    out property <color> accent-fill: dark ? #5bd5f5 : #006de0;
+    out property <color> accent-hover: dark ? #82e2fa : #0062cc;
+    out property <color> accent-pressed: dark ? #42bcd9 : #0057b8;
     out property <color> accent-soft: accent.with-alpha(0.09);
     out property <color> accent-border: accent.with-alpha(0.30);
     out property <color> focus-ring: accent;
-    out property <color> on-accent: #ffffff;
+    out property <color> on-accent: dark ? #102127 : #ffffff;
+    out property <color> on-danger: #ffffff;
     // 强调色底（选中行）上无底色按钮的悬停/按下叠加。
     out property <color> on-accent-hover: #ffffff26;
     out property <color> on-accent-pressed: #ffffff40;
@@ -95,10 +95,10 @@ export global Tokens {
     out property <color> info-bg: dark ? #132a45 : #e8f2fd;
     out property <color> info-surface: info-bg;
 
-    out property <color> media-ink: dark ? #c0afff : #7352cd;
-    out property <color> archive-ink: dark ? #ffb340 : #a65e00;
-    out property <color> program-ink: dark ? #5ac8fa : #0066cc;
-    out property <color> document-ink: dark ? #89dadd : #08777e;
+    out property <color> media-ink: accent;
+    out property <color> archive-ink: accent;
+    out property <color> program-ink: accent;
+    out property <color> document-ink: accent;
 
     out property <color> cinema-bg: #07090d;
     out property <color> cinema-bar: #121722;
@@ -262,7 +262,8 @@ export component AppButton inherits Rectangle {
     private property <bool> flat: root.subtle || root.menu-item;
     private property <bool> focus-visible;
     private property <length> inset: touch.pressed && root.live && !root.menu-item ? 1px : 0px;
-    private property <color> fg: root.primary || root.inverse ? Tokens.on-accent
+    private property <color> fg: root.primary && root.danger ? Tokens.on-danger
+        : root.primary || root.inverse ? Tokens.on-accent
         : root.danger ? Tokens.fail
         : root.checked ? Tokens.accent
         : Tokens.ink;

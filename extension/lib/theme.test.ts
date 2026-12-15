@@ -102,10 +102,10 @@ describe('token sheets', () => {
     const light = THEME_TOKENS_CSS.match(/\[data-hlsd-theme="light"\]\{[^}]+\}/)![0]
     expect(names(dark)).toEqual(names(light))
     expect(names(dark)).toContain('--primary')
-    expect(dark).toContain('--bg:#0f1115')
-    expect(dark).toContain('--surface:#171a20')
-    expect(dark).toContain('--primary:#7aa2ff')
-    expect(light).toContain('--border:#e2e5eb')
+    expect(dark).toContain('--bg:#111113')
+    expect(dark).toContain('--surface:#242426')
+    expect(dark).toContain('--primary:#5bd5f5')
+    expect(light).toContain('--border:#e5e5ea')
   })
 
   it('keeps base primitives free of hard-coded palette colors', () => {
