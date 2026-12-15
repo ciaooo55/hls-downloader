@@ -167,8 +167,8 @@ describe("focus ring token", () => {
   it("matches the desktop focus-ring colors in both themes and is used for keyboard focus", async () => {
     const theme = await import("./theme");
     const css = Object.values(theme).filter((v) => typeof v === "string").join("\n");
-    expect(css).toContain("--focus-ring:#97b6ff");
-    expect(css).toContain("--focus-ring:#2e5bea");
+    expect(css).toContain("--focus-ring:#5bd5f5");
+    expect(css).toContain("--focus-ring:#0062cc");
     expect(css).toContain(".hlsd-button:focus-visible{outline:2px solid var(--focus-ring)");
   });
 });
