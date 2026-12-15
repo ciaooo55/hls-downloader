@@ -578,6 +578,8 @@ export component FieldLabel inherits Text {
 // Keep Slint's native editing, password reveal, clipboard and accessibility;
 // only clip its square 1px frame into the design's rounded, filled field.
 export component HotLineEdit inherits Rectangle {
+    // This wrapper is not a second UIA input; the native field below owns it.
+    accessible-role: none;
     in-out property <string> text <=> input.text;
     in property <bool> enabled <=> input.enabled;
     in property <bool> read-only <=> input.read-only;
@@ -590,7 +592,6 @@ export component HotLineEdit inherits Rectangle {
     callback accepted <=> input.accepted;
     forward-focus: input;
     min-width: input.min-width;
-    min-height: input.min-height;
     height: Tokens.control-height;
     horizontal-stretch: 1;
     vertical-stretch: 0;
