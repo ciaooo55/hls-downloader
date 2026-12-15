@@ -2,7 +2,14 @@
 //! Layout: PKWARE APPNOTE 6.3.10, sections 4.3.12–4.3.16 and 4.5.3.
 use crate::{TaskSpec, ZipEntryPreview, ZipPreview};
 use std::fs::File;
-use std::io::{Read, Seek, SeekFrom};
+use std::io::{Cursor, Read, Seek, SeekFrom};
+use zip::read::{ArchiveOffset, Config};
+use zip::unstable::format::blocks::{
+    Zip32CentralDirectoryEnd, Zip64CentralDirectoryEndLocator, ZipCentralEntryBlock,
+};
+use zip::unstable::read::ZipIterable;
+use zip::unstable::LittleEndianReadExt;
+use zip::HasZipMetadata;
 
 const TAIL: u64 = 65535 + 22 + 20;
 const MAX_METADATA: u64 = 4 * 1024 * 1024;
@@ -145,44 +152,43 @@ pub(crate) fn preview(path: &str, spec: Option<TaskSpec>) -> Result<ZipPreview, 
 }
 
 fn preview_source(mut source: Source) -> Result<ZipPreview, String> {
-    let tail = source.tail.clone();
-    let eocd = (0..tail.len().saturating_sub(21))
+    let tail = &source.tail;
+    let (eocd, footer) = (0..tail.len().saturating_sub(21))
         .rev()
-        .find(|&at| {
-            tail.get(at..at + 4) == Some(b"PK\x05\x06")
-                && u16_at(&tail, at + 20).is_ok_and(|n| at + 22 + n as usize == tail.len())
+        .filter(|&at| tail.get(at..at + 4) == Some(b"PK\x05\x06"))
+        .find_map(|at| {
+            let mut record = &tail[at..];
+            let footer = Zip32CentralDirectoryEnd::parse(&mut record).ok()?;
+            record.is_empty().then_some((at, footer))
         })
         .ok_or(CORRUPT)?;
     let eocd_offset = source.total - tail.len() as u64 + eocd as u64;
-    let disk_number = u16_at(&tail, eocd + 4)?;
-    let cd_start_disk = u16_at(&tail, eocd + 6)?;
+    let disk_number = footer.disk_number;
+    let cd_start_disk = footer.disk_with_central_directory;
     if (disk_number != 0 && disk_number != 0xffff)
         || (cd_start_disk != 0 && cd_start_disk != 0xffff)
     {
         return Err("不支持分卷 ZIP 预览".into());
     }
-    let mut count = u16_at(&tail, eocd + 10)? as u64;
-    if u16_at(&tail, eocd + 8)? as u64 != count {
+    let mut count = u64::from(footer.number_of_files);
+    if u64::from(footer.number_of_files_on_this_disk) != count {
         return Err(CORRUPT.into());
     }
-    let mut size = u32_at(&tail, eocd + 12)? as u64;
-    let mut offset = u32_at(&tail, eocd + 16)? as u64;
+    let mut size = u64::from(footer.central_directory_size);
+    let mut offset = u64::from(footer.central_directory_offset);
     let zip64 = disk_number == 0xffff
         || cd_start_disk == 0xffff
-        || count == 0xffff
-        || size == 0xffffffff
-        || offset == 0xffffffff
+        || footer.may_be_zip64()
         || eocd >= 20 && tail.get(eocd - 20..eocd - 16) == Some(b"PK\x06\x07");
     let mut directory_end = eocd_offset;
     if zip64 {
         let locator = source.bytes(eocd_offset.checked_sub(20).ok_or(CORRUPT)?, 20)?;
-        if locator.get(..4) != Some(b"PK\x06\x07")
-            || u32_at(&locator, 4)? != 0
-            || u32_at(&locator, 16)? != 1
-        {
+        let locator = Zip64CentralDirectoryEndLocator::parse(&mut locator.as_slice())
+            .map_err(|_| "不支持分卷或损坏的 ZIP64")?;
+        if locator.disk_with_central_directory != 0 || locator.number_of_disks != 1 {
             return Err("不支持分卷或损坏的 ZIP64".into());
         }
-        let record_offset = u64_at(&locator, 8)?;
+        let record_offset = locator.end_of_central_directory_offset;
         let record = source.bytes(record_offset, 56)?;
         if record.get(..4) != Some(b"PK\x06\x06")
             || u64_at(&record, 4)? < 44
@@ -234,111 +240,129 @@ fn preview_source(mut source: Source) -> Result<ZipPreview, String> {
 }
 
 fn parse_directory(bytes: &[u8], count: u64) -> Result<Vec<ZipEntryPreview>, String> {
-    let mut at = 0;
-    let mut entries = Vec::new();
-    for _ in 0..count {
-        if bytes.get(at..at + 4) != Some(b"PK\x01\x02") {
-            return Err(CORRUPT.into());
-        }
-        let flags = u16_at(bytes, at + 8)?;
-        if flags & (1 << 13) != 0 {
+    // Present only the fetched directory to the library: it must never seek into entry payloads.
+    let count = u16::try_from(count).map_err(|_| CORRUPT)?;
+    let mut metadata = bytes.to_vec();
+    Zip32CentralDirectoryEnd {
+        disk_number: 0,
+        disk_with_central_directory: 0,
+        number_of_files_on_this_disk: count,
+        number_of_files: count,
+        central_directory_size: bytes.len() as u32,
+        central_directory_offset: 0,
+        zip_file_comment: Box::default(),
+    }
+    .write(&mut metadata)
+    .map_err(|_| CORRUPT)?;
+    let config = Config {
+        archive_offset: ArchiveOffset::Known(0),
+    };
+    let mut archive = ZipIterable::try_new(Cursor::new(metadata), config).map_err(|_| CORRUPT)?;
+    if archive.len() != usize::from(count) {
+        return Err(CORRUPT.into());
+    }
+
+    let mut remaining = bytes;
+    let mut entries = Vec::with_capacity(usize::from(count));
+    for entry in archive.files().map_err(|_| CORRUPT)? {
+        let header = ZipCentralEntryBlock::parse(&mut remaining).map_err(|_| CORRUPT)?;
+        let name_len = usize::from(header.file_name_length);
+        let extra_end = name_len + usize::from(header.extra_field_length);
+        let (fields, rest) = remaining
+            .split_at_checked(extra_end + usize::from(header.file_comment_length))
+            .ok_or(CORRUPT)?;
+        remaining = rest;
+        if header.flags & (1 << 13) != 0 {
             return Err("不支持加密 ZIP 目录".into());
         }
-        let method = u16_at(bytes, at + 10)?;
-        let mut compressed = u32_at(bytes, at + 20)? as u64;
-        let mut uncompressed = u32_at(bytes, at + 24)? as u64;
-        let name_len = u16_at(bytes, at + 28)? as usize;
-        let extra_len = u16_at(bytes, at + 30)? as usize;
-        let comment_len = u16_at(bytes, at + 32)? as usize;
-        let disk = u16_at(bytes, at + 34)?;
-        let local_offset = u32_at(bytes, at + 42)?;
-        let name = bytes.get(at + 46..at + 46 + name_len).ok_or(CORRUPT)?;
-        let extra = bytes
-            .get(at + 46 + name_len..at + 46 + name_len + extra_len)
-            .ok_or(CORRUPT)?;
-        let mut extras = 0;
-        let mut zip64 = None;
-        let mut unicode_name = None;
-        while extras < extra.len() {
-            let tag = u16_at(extra, extras)?;
-            let length = u16_at(extra, extras + 2)? as usize;
-            let data = extra.get(extras + 4..extras + 4 + length).ok_or(CORRUPT)?;
-            if tag == 1 {
-                zip64 = Some(data);
-            }
-            if tag == 0x7075 && data.len() >= 5 && data[0] == 1 && u32_at(data, 1)? == crc32(name) {
-                unicode_name = Some(
-                    std::str::from_utf8(&data[5..])
-                        .map_err(|_| CORRUPT)?
-                        .to_string(),
-                );
-            }
-            extras += 4 + length;
-        }
-        if uncompressed == 0xffffffff
-            || compressed == 0xffffffff
-            || local_offset == 0xffffffff
-            || disk == 0xffff
+        let extras = &fields[name_len..extra_end];
+        validate_entry_disk(header, extras)?;
+        let entry = entry.map_err(|_| CORRUPT)?;
+        let raw_name = &fields[..name_len];
+        if [
+            header.uncompressed_size,
+            header.compressed_size,
+            header.offset,
+        ]
+        .contains(&u32::MAX)
+            && !entry.get_metadata().large_file
         {
-            let data = zip64.ok_or(CORRUPT)?;
-            let mut pos = 0;
-            if uncompressed == 0xffffffff {
-                uncompressed = u64_at(data, pos)?;
-                pos += 8;
-            }
-            if compressed == 0xffffffff {
-                compressed = u64_at(data, pos)?;
-                pos += 8;
-            }
-            if local_offset == 0xffffffff {
-                u64_at(data, pos)?;
-                pos += 8;
-            }
-            if disk == 0xffff && u32_at(data, pos)? != 0 {
-                return Err("不支持分卷 ZIP".into());
-            }
+            return Err(CORRUPT.into());
         }
-        if disk != 0 && disk != 0xffff {
-            return Err("不支持分卷 ZIP".into());
-        }
-        let path = if flags & (1 << 11) != 0 {
-            String::from_utf8(name.to_vec()).map_err(|_| CORRUPT)?
+        let path = if header.flags & (1 << 11) != 0 {
+            std::str::from_utf8(raw_name)
+                .map_err(|_| CORRUPT)?
+                .to_owned()
+        } else if let Some(name) = unicode_path(raw_name, extras)? {
+            name.to_owned()
         } else {
-            unicode_name.unwrap_or_else(|| decode_cp437(name))
+            decode_cp437(raw_name)
         };
         entries.push(ZipEntryPreview {
             path,
-            compressed_bytes: compressed,
-            uncompressed_bytes: uncompressed,
-            method,
-            encrypted: flags & 1 != 0,
+            compressed_bytes: entry.compressed_size(),
+            uncompressed_bytes: entry.size(),
+            method: header.compression_method,
+            encrypted: entry.flags().is_encrypted(),
         });
-        at = at
-            .checked_add(46 + name_len + extra_len + comment_len)
-            .ok_or(CORRUPT)?;
-        if at > bytes.len() {
-            return Err(CORRUPT.into());
-        }
     }
     // The optional central-directory digital signature is metadata, not an entry.
-    if at != bytes.len()
-        && !(bytes.get(at..at + 4) == Some(b"PK\x05\x05")
-            && at + 6 + u16_at(bytes, at + 4)? as usize == bytes.len())
+    if !remaining.is_empty()
+        && !(remaining.starts_with(b"PK\x05\x05")
+            && 6 + usize::from(u16_at(remaining, 4)?) == remaining.len())
     {
         return Err(CORRUPT.into());
     }
     Ok(entries)
 }
 
-fn crc32(bytes: &[u8]) -> u32 {
-    let mut crc = !0u32;
-    for &byte in bytes {
-        crc ^= byte as u32;
-        for _ in 0..8 {
-            crc = (crc >> 1) ^ if crc & 1 != 0 { 0xedb88320 } else { 0 };
-        }
+// zip does not expose the per-entry disk number from the ZIP64 extra field.
+fn validate_entry_disk(header: ZipCentralEntryBlock, mut extras: &[u8]) -> Result<(), String> {
+    match header.disk_number {
+        0 => return Ok(()),
+        u16::MAX => {}
+        _ => return Err("不支持分卷 ZIP".into()),
     }
-    !crc
+    let offset = 8 * [
+        header.uncompressed_size,
+        header.compressed_size,
+        header.offset,
+    ]
+    .into_iter()
+    .filter(|&value| value == u32::MAX)
+    .count();
+    while !extras.is_empty() {
+        let tag = extras.read_u16_le().map_err(|_| CORRUPT)?;
+        let size = extras.read_u16_le().map_err(|_| CORRUPT)?;
+        let (data, rest) = extras.split_at_checked(usize::from(size)).ok_or(CORRUPT)?;
+        if tag == 1 {
+            return match u32_at(data, offset)? {
+                0 => Ok(()),
+                _ => Err("不支持分卷 ZIP".into()),
+            };
+        }
+        extras = rest;
+    }
+    Err(CORRUPT.into())
+}
+
+// zip discards the Unicode Path version before applying the extra field.
+fn unicode_path<'a>(raw_name: &[u8], mut extras: &'a [u8]) -> Result<Option<&'a str>, String> {
+    let mut name = None;
+    while !extras.is_empty() {
+        let tag = extras.read_u16_le().map_err(|_| CORRUPT)?;
+        let size = extras.read_u16_le().map_err(|_| CORRUPT)?;
+        let (data, rest) = extras.split_at_checked(usize::from(size)).ok_or(CORRUPT)?;
+        if tag == 0x7075
+            && data.len() >= 5
+            && data[0] == 1
+            && u32_at(data, 1)? == crc32fast::hash(raw_name)
+        {
+            name = Some(std::str::from_utf8(&data[5..]).map_err(|_| CORRUPT)?);
+        }
+        extras = rest;
+    }
+    Ok(name)
 }
 
 fn decode_cp437(name: &[u8]) -> String {
@@ -427,5 +451,43 @@ mod tests {
             corrupt[offset..offset + 2].fill(0xff);
             assert!(parse_directory(&corrupt, 1).is_err());
         }
+    }
+
+    #[test]
+    fn directory_preserves_duplicate_names_cp437_and_digital_signature() {
+        let name = b"\xc3\xa9.txt";
+        let mut entry = vec![0; 46];
+        entry[..4].copy_from_slice(b"PK\x01\x02");
+        entry[10..12].copy_from_slice(&99u16.to_le_bytes());
+        entry[28..30].copy_from_slice(&(name.len() as u16).to_le_bytes());
+        entry.extend_from_slice(name);
+        let mut directory = entry.repeat(2);
+        directory.extend_from_slice(b"PK\x05\x05\x01\x00\x00");
+        let entries = parse_directory(&directory, 2).unwrap();
+        assert_eq!(entries.len(), 2);
+        assert!(entries
+            .iter()
+            .all(|entry| entry.path == "├⌐.txt" && entry.method == 99));
+    }
+
+    #[test]
+    fn directory_ignores_unknown_unicode_path_version() {
+        let raw = b"\x82.txt";
+        let unicode = "目录.txt".as_bytes();
+        let mut entry = vec![0; 46];
+        entry[..4].copy_from_slice(b"PK\x01\x02");
+        entry[28..30].copy_from_slice(&(raw.len() as u16).to_le_bytes());
+        entry[30..32].copy_from_slice(&(9 + unicode.len() as u16).to_le_bytes());
+        entry.extend_from_slice(raw);
+        entry.extend_from_slice(&0x7075u16.to_le_bytes());
+        entry.extend_from_slice(&(5 + unicode.len() as u16).to_le_bytes());
+        let version = entry.len();
+        entry.push(2);
+        entry.extend_from_slice(&crc32fast::hash(raw).to_le_bytes());
+        entry.extend_from_slice(unicode);
+        assert_eq!(parse_directory(&entry, 1).unwrap()[0].path, "é.txt");
+
+        entry[version] = 1;
+        assert_eq!(parse_directory(&entry, 1).unwrap()[0].path, "目录.txt");
     }
 }

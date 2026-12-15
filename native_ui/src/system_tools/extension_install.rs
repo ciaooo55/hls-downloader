@@ -245,7 +245,7 @@ pub(super) fn locate_firefox_extension(
     if let Some(root) = install_root {
         for candidate in bundled_extension_archive_candidates(root, "Firefox", expected_version) {
             if candidate.is_file() {
-                validate_extension_zip_file(&candidate)?;
+                validate_extension_zip_entries(&read_extension_zip(&candidate)?)?;
                 return Ok(FirefoxExtensionTarget::Archive(candidate));
             }
         }
