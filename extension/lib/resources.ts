@@ -722,6 +722,8 @@ export function resourceMatchesPlaybackSource(resource: Pick<MediaResource, 'url
     .some(url => resourceFingerprint({ kind: resource.kind, url }) === fingerprint)
 }
 
+export const TINY_AUDIO_BYTES = 16 * 1024
+
 export function isUsefulResource(resource: MediaResource): boolean {
   if (!resource.url || !resource.kind) return false
   if (resource.statusCode && (resource.statusCode < 200 || resource.statusCode >= 400)) return false
@@ -737,7 +739,21 @@ export function isUsefulResource(resource: MediaResource): boolean {
   if (!confirmedFullTrack && (SEGMENT_EXT.test(resource.url) || SEGMENT_MIME.test(resource.mimeType || '') || isMseMediaSliceUrl(resource.url))) return false
   if (SEGMENT_PATH.test(path) && (!resource.size || resource.size < 8 * 1024 * 1024)) return false
   if (hasAdvertSignal(resource.url) && (!resource.duration || resource.duration < 60) && (!resource.size || resource.size < 20 * 1024 * 1024)) return false
+  if (isTinyUnplayedAudio(resource)) return false
   return true
+}
+
+function playedByElement(resource: MediaResource): boolean {
+  return Boolean(resource.evidence?.includes('current_src') || resource.evidence?.includes('playback_confirmed'))
+}
+
+// 页面提示音（如 YouTube 搜索音效）只有几 KB，未被 <audio> 播放过就不当作媒体。
+function isTinyUnplayedAudio(resource: MediaResource): boolean {
+  if (resource.kind === 'hls' || resource.kind === 'dash') return false
+  let path = resource.url
+  try { path = decodeURIComponent(new URL(resource.url).pathname) } catch {}
+  const audioLike = /^audio\//i.test(resource.mimeType || '') || /\.(?:mp3|m4a|aac|ogg|oga|opus|wav|flac)$/i.test(path)
+  return audioLike && !playedByElement(resource) && Boolean(resource.size) && (resource.size || 0) < TINY_AUDIO_BYTES
 }
 
 /**
@@ -979,7 +995,11 @@ function frameKey(resource: Pick<MediaResource, 'frameId'>): string {
 
 export function compactResources(resources: MediaResource[], limit = 40, separateFrames = false): MediaResource[] {
   const byKey = new Map<string, MediaResource>()
+  // 同一提示音的其他回报（如页面桥接）可能没有大小，按同一资源一起排除。
+  const tinyAudio = new Set(resources.filter(isTinyUnplayedAudio).map(resourceFingerprint))
+  resources.filter(playedByElement).forEach(resource => tinyAudio.delete(resourceFingerprint(resource)))
   for (const rawResource of resources) {
+    if (tinyAudio.has(resourceFingerprint(rawResource))) continue
     const canonicalUrl = canonicalMediaUrl(rawResource.url, rawResource.kind)
     const resource = canonicalUrl === rawResource.url
       ? rawResource

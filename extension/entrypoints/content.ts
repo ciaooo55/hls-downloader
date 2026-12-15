@@ -3,7 +3,7 @@ import { createSendResetTracker } from '../lib/sendResetTracker'
 import { browser } from 'wxt/browser'
 import { isolatedBridgeEvents } from '../lib/pageBridge'
 import { HOVER_DISMISS_DELAY_MS, clampOverlayPosition, mediaElementAtPoint, mediaOverlayAncestors, mediaOverlayMode, overlayActionFallback, overlayQualityOptions, overlayResourceDetails, overlaySendKey, safeResourceLocation, shouldKeepHoverOpen, visibleMediaRect, type OverlayAction, type OverlayQualityOption, type OverlayRect } from '../lib/mediaOverlay'
-import { boundedConfidence, canonicalMediaUrl, classifyPlaybackSource, classifyResource, compactResources, hasProtectedYouTubeManifest, isGenericMediaName, isPlayableMediaResource, isSameDocumentPlaybackFallback, isSiteHostExcluded, mergeResources, normalizeHost, playerPlaybackResources, refreshedYouTubeFrameResource, resourceFingerprint, resourceId, resourceMatchesPlaybackSource, resourceRank, selectMediaVariant, visiblePlaybackResources, type MediaResource, type PlaybackContext } from '../lib/resources'
+import { TINY_AUDIO_BYTES, boundedConfidence, canonicalMediaUrl, classifyPlaybackSource, classifyResource, compactResources, hasProtectedYouTubeManifest, isGenericMediaName, isPlayableMediaResource, isSameDocumentPlaybackFallback, isSiteHostExcluded, mergeResources, normalizeHost, playerPlaybackResources, refreshedYouTubeFrameResource, resourceFingerprint, resourceId, resourceMatchesPlaybackSource, resourceRank, selectMediaVariant, visiblePlaybackResources, type MediaResource, type PlaybackContext } from '../lib/resources'
 import { patchKeyedChildren, setAttrIfChanged, setTextIfChanged, syncSelectOptions } from '../lib/domPatch'
 import { resourceQuality } from '../lib/hlsManifest'
 import { isMseMediaSliceUrl } from '../lib/manifestSniff'
@@ -2588,7 +2588,15 @@ export default defineContentScript({
       const url = explicitElementSource(source)
       if (url) add(url, source.type || '', true)
     })
-    const resourceObserver = new PerformanceObserver(list => list.getEntries().forEach(entry => add(entry.name)))
+    // 资源计时里失败的请求和几 KB 的提示音不是可下载媒体。
+    const addTimingEntry = (entry: PerformanceEntry) => {
+      const timing = entry as PerformanceResourceTiming & { responseStatus?: number }
+      if (typeof timing.responseStatus === 'number' && timing.responseStatus >= 400) return
+      const body = timing.decodedBodySize || 0
+      if (body > 0 && body < TINY_AUDIO_BYTES && /\.(?:mp3|m4a|aac|ogg|oga|opus|wav|flac)(?:$|[?#])/i.test(timing.name)) return
+      add(timing.name)
+    }
+    const resourceObserver = new PerformanceObserver(list => list.getEntries().forEach(addTimingEntry))
     resourceObserver.observe({ type: 'resource', buffered: true })
     ctx.onInvalidated(() => resourceObserver.disconnect())
     const handleRuntimeMessage = (message: any, _sender?: unknown, sendResponse?: (value?: unknown) => void) => {
@@ -2752,7 +2760,7 @@ export default defineContentScript({
           const url = explicitElementSource(source)
           if (url) add(url, source.type || '', true, ['manual_rescan'])
         })
-        performance.getEntriesByType('resource').forEach(entry => add(entry.name))
+        performance.getEntriesByType('resource').forEach(addTimingEntry)
         syncPlayingVideos()
         scheduleRender()
         void Promise.all([...pendingResourceWrites]).then(

@@ -921,7 +921,26 @@ fn download_hls_scoped_with_control(
     } else if can_concat {
         concat_files(&files, &output)?;
     } else {
-        super::merge::merge_with_ffmpeg_opts(task_dir, &output, merge_control, !needs_final_mux)?;
+        let plain_ts = timeline.entries.iter().all(|entry| {
+            entry.init_map_path.is_none()
+                && extension(entry.path.to_string_lossy().as_ref()).eq_ignore_ascii_case("ts")
+        });
+        match super::merge::merge_with_ffmpeg_opts(
+            task_dir,
+            &output,
+            merge_control,
+            !needs_final_mux,
+        ) {
+            Ok(()) => {}
+            Err(error) if error == "paused" || error == "canceled" || !plain_ts => {
+                return Err(error)
+            }
+            Err(error) => {
+                // 插播广告等不连续段可能改变分辨率，MP4 无法容纳时保留拼接后的 TS。
+                eprintln!("HLS discontinuity merge failed, keeping concatenated TS: {error}");
+                concat_files(&files, &output)?;
+            }
+        }
     }
     if needs_final_mux {
         let muxed = task_dir.join("muxed.mp4");
