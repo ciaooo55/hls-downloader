@@ -191,8 +191,7 @@ mod windows {
     use super::*;
     use hls_client::update_install::path_is_under_install_root;
     use hls_client::{
-        encode_message, read_message, verified_core_server_pid, CoreCommand, CorePipeRequest,
-        NamedPipeClient,
+        encode_message, verified_core_server_pid, CoreCommand, CorePipeRequest, NamedPipeClient,
     };
     use std::ffi::c_void;
     use std::os::windows::fs::OpenOptionsExt;
@@ -592,8 +591,8 @@ mod windows {
             .map_err(|_| "未能发送完整的 Core 停机请求".to_string())?;
         // The checked handle carries both the command and its reply. No second
         // connection can select a pipe from a different Core after verification.
-        pipe.set_read_timeout(Some(deadline.saturating_duration_since(Instant::now())));
-        let response = read_message::<serde_json::Value>(&mut pipe)
+        let response = pipe
+            .read_message_deadline::<serde_json::Value>(deadline)
             .map_err(|error| format!("读取 Core 检查点回执失败: {error}，旧安装和用户数据已保留"))?
             .ok_or_else(|| "Core 未确认检查点，旧安装和用户数据已保留".to_string())?;
         super::validate_checkpoint_response(&response)?;

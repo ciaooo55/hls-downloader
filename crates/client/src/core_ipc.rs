@@ -35,9 +35,7 @@ pub fn tcp_loopback_enabled() -> bool {
     std::env::var_os("HLS_V7_CORE_TCP").is_some() || std::env::var_os("HLS_V7_CORE_BIND").is_some()
 }
 
-pub fn read_message<T: for<'de> Deserialize<'de>>(
-    reader: &mut impl Read,
-) -> Result<Option<T>, String> {
+fn read_message<T: for<'de> Deserialize<'de>>(reader: &mut impl Read) -> Result<Option<T>, String> {
     let mut header = [0u8; 4];
     let mut read = 0;
     while read < header.len() {
