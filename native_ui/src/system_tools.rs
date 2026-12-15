@@ -13,7 +13,6 @@ use std::{
     ffi::{OsStr, OsString},
     path::{Path, PathBuf},
     rc::Rc,
-    sync::atomic::{AtomicU64, Ordering},
 };
 
 const DEFAULT_GITHUB_RELEASES_URL: &str =
@@ -1297,14 +1296,7 @@ fn format_update_available_summary(
     summary
 }
 
-fn system_root_dir() -> PathBuf {
-    std::env::var_os("SystemRoot")
-        .or_else(|| std::env::var_os("WINDIR"))
-        .filter(|value| !value.is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(r"C:\Windows"))
-}
-
+#[cfg(all(test, windows))]
 fn configure_hidden_command(command: &mut std::process::Command) {
     command
         .stdin(std::process::Stdio::null())

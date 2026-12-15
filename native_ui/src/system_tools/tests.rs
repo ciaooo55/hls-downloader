@@ -1,4 +1,5 @@
 use super::*;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 struct RecordedOps {
     opened_targets: RefCell<Vec<String>>,
@@ -867,7 +868,7 @@ fn chromium_browser_candidate_order_exhausts_preferred_browser_across_all_roots_
         .unwrap();
     assert_eq!(first_existing_when_edge_preferred.1, "edge://extensions");
 
-    // Verify `.archive-stamp` is removed before publish and written ONLY if post-publish validation passes.
+    // Verify `.archive-stamp` is written only after publication.
     let version = env!("CARGO_PKG_VERSION");
     let manifest = chromium_manifest_json(version);
     let zip_bytes = build_test_zip(&[
@@ -880,28 +881,24 @@ fn chromium_browser_candidate_order_exhausts_preferred_browser_across_all_roots_
     unpack_chromium_extension_archive(&zip_path, &dest_dir, version).unwrap();
     assert!(dest_dir.join(".archive-stamp").is_file());
 
-    // Hold an exclusive (`share_mode(0)`) handle on `popup.html` inside `dest_dir` so neither
-    // `remove_dir_all(dest_dir)` nor `copy_directory_contents` can replace `popup.html`;
-    // stale `.archive-stamp` MUST be removed before publish and never recreated on failure!
-    std::fs::write(dest_dir.join(".archive-stamp"), "stale-stamp").unwrap();
     #[cfg(windows)]
-    let _exclusive_lock = {
+    {
         use std::os::windows::fs::OpenOptionsExt;
-        std::fs::OpenOptions::new()
+        // Hold an exclusive handle so neither removal nor overlay can replace popup.html.
+        std::fs::write(dest_dir.join(".archive-stamp"), "stale-stamp").unwrap();
+        let _exclusive_lock = std::fs::OpenOptions::new()
             .read(true)
             .write(true)
             .share_mode(0)
             .open(dest_dir.join("popup.html"))
-            .unwrap()
-    };
-    let err = unpack_chromium_extension_archive(&zip_path, &dest_dir, version);
-    assert!(err.is_err());
-    assert!(
-        !dest_dir.join(".archive-stamp").exists(),
-        ".archive-stamp must not remain after a failed fallback publish"
-    );
-    #[cfg(windows)]
-    drop(_exclusive_lock);
+            .unwrap();
+        let err = unpack_chromium_extension_archive(&zip_path, &dest_dir, version);
+        assert!(err.is_err());
+        assert!(
+            !dest_dir.join(".archive-stamp").exists(),
+            ".archive-stamp must not remain after a failed fallback publish"
+        );
+    }
 }
 
 struct CustomZipEntry<'a> {
@@ -1104,77 +1101,65 @@ fn extension_zip_validator_rejects_darwin_symlinks_vfat_reparse_eocd_mismatch_an
 }
 
 #[test]
-fn extract_zip_archive_fallback_clears_partial_tar_leftovers_and_rejects_reparse_dest() {
-    let sandbox = TempTestDir::new("zip-fallback-cleanup");
+fn extension_zip_deflate_and_crc_failure_leave_only_verified_install() {
+    use std::io::{Cursor, Write};
+    use zip::write::SimpleFileOptions;
+
+    let sandbox = TempTestDir::new("zip-deflate");
     let version = env!("CARGO_PKG_VERSION");
     let manifest = chromium_manifest_json(version);
-    let zip_bytes = build_test_zip(&[
-        ("manifest.json", "manifest.json", &manifest),
-        ("popup.html", "popup.html", b"<!doctype html><h1>ok</h1>"),
-        ("chunks/bg.js", "chunks/bg.js", b"console.log('clean');"),
-    ]);
+    let popup = b"<!doctype html><h1>ok</h1>";
+    let script = b"console.log('clean');";
+    let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    for (name, content) in [
+        ("manifest.json", manifest.as_slice()),
+        ("popup.html", popup.as_slice()),
+        ("chunks/bg.js", script.as_slice()),
+    ] {
+        zip.start_file(
+            name,
+            SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated),
+        )
+        .unwrap();
+        zip.write_all(content).unwrap();
+    }
+    let mut bytes = zip.finish().unwrap().into_inner();
     let zip_path = sandbox.path().join("Chromium.zip");
-    std::fs::write(&zip_path, &zip_bytes).unwrap();
-
-    // Simulate `tar.exe` failing after writing a conflicting `manifest.json` and extra partial file.
-    let dest_dir = sandbox.path().join("staging");
-    std::fs::create_dir_all(&dest_dir).unwrap();
-
-    #[cfg(windows)]
-    let powershell = system_root_dir()
-        .join("System32")
-        .join("WindowsPowerShell")
-        .join("v1.0")
-        .join("powershell.exe");
-
-    extract_zip_archive_with(
-        &zip_path,
-        &dest_dir,
-        |_, dest| {
-            std::fs::write(dest.join("manifest.json"), b"partial-corrupt").unwrap();
-            std::fs::write(dest.join("tar-partial.tmp"), b"leftover").unwrap();
-            false
-        },
-        #[cfg(windows)]
-        powershell.as_path(),
-    )
-    .expect("fallback extraction should clear partial leftovers and succeed");
-
-    assert!(
-        !dest_dir.join("tar-partial.tmp").exists(),
-        "stale partial file left by failed tar must be cleared before fallback"
-    );
+    let dest_dir = sandbox.path().join("Chromium");
+    std::fs::write(&zip_path, &bytes).unwrap();
+    unpack_chromium_extension_archive(&zip_path, &dest_dir, version).unwrap();
     assert_eq!(
         std::fs::read(dest_dir.join("manifest.json")).unwrap(),
         manifest
     );
+    assert_eq!(std::fs::read(dest_dir.join("popup.html")).unwrap(), popup);
     assert_eq!(
-        std::fs::read(dest_dir.join("popup.html")).unwrap(),
-        b"<!doctype html><h1>ok</h1>"
+        std::fs::read(dest_dir.join("chunks/bg.js")).unwrap(),
+        script
+    );
+    let stamp = std::fs::read(dest_dir.join(".archive-stamp")).unwrap();
+
+    let start = {
+        let mut archive = validate_extension_zip_entries(&bytes).unwrap();
+        let entry = archive.by_index(2).unwrap();
+        entry.data_start().unwrap() as usize
+    };
+    bytes[start] ^= 0xff;
+    std::fs::write(&zip_path, &bytes).unwrap();
+    assert!(unpack_chromium_extension_archive(&zip_path, &dest_dir, version).is_err());
+    assert_eq!(
+        std::fs::read(dest_dir.join(".archive-stamp")).unwrap(),
+        stamp
     );
     assert_eq!(
         std::fs::read(dest_dir.join("chunks/bg.js")).unwrap(),
-        b"console.log('clean');"
+        script
     );
-
-    // `reset_extraction_staging_dir` must refuse to follow/delete a symlink or NTFS junction.
-    let victim = sandbox.path().join("victim");
-    std::fs::create_dir_all(&victim).unwrap();
-    std::fs::write(victim.join("keep.txt"), b"safe").unwrap();
-    let link_dest = sandbox.path().join("staging-link");
-    if create_test_dir_link(&link_dest, &victim) {
-        let err = reset_extraction_staging_dir(&link_dest).unwrap_err();
-        assert!(err.contains("类型异常"), "err={err}");
-        assert!(
-            victim.join("keep.txt").is_file(),
-            "victim directory must remain untouched"
-        );
-        remove_test_dir_link(&link_dest);
-    }
+    assert_eq!(std::fs::read_dir(sandbox.path()).unwrap().count(), 2);
 }
 
 #[test]
-fn publish_extracted_directory_fallback_prunes_stale_files_verifies_tree_and_rejects_link_dest() {
+fn publish_extracted_directory_prunes_stale_files_and_rejects_link_dest() {
     let sandbox = TempTestDir::new("publish-fallback-prune");
     let version = env!("CARGO_PKG_VERSION");
     let manifest = chromium_manifest_json(version);
@@ -1211,22 +1196,7 @@ fn publish_extracted_directory_fallback_prunes_stale_files_verifies_tree_and_rej
             .unwrap()
     };
 
-    #[cfg(windows)]
-    {
-        unpack_chromium_extension_archive(&zip_path, &dest_dir, version).expect(
-            "fallback publish should prune stale entries and pass post-publish verification",
-        );
-    }
-    #[cfg(not(windows))]
-    {
-        let staging = sandbox.path().join("staging-direct");
-        std::fs::create_dir_all(staging.join("chunks")).unwrap();
-        std::fs::write(staging.join("manifest.json"), &manifest).unwrap();
-        std::fs::write(staging.join("popup.html"), b"<!doctype html>new").unwrap();
-        std::fs::write(staging.join("chunks/bg.js"), b"console.log('v2');").unwrap();
-        sync_directory_contents(&staging, &dest_dir).unwrap();
-        verify_extracted_tree(&dest_dir).unwrap();
-    }
+    unpack_chromium_extension_archive(&zip_path, &dest_dir, version).unwrap();
 
     assert!(
         !dest_dir.join("obsolete.js").exists(),
@@ -1250,11 +1220,9 @@ fn publish_extracted_directory_fallback_prunes_stale_files_verifies_tree_and_rej
     );
     assert!(verify_extracted_tree(&dest_dir).is_ok());
 
+    assert!(dest_dir.join(".archive-stamp").is_file());
     #[cfg(windows)]
-    {
-        assert!(dest_dir.join(".archive-stamp").is_file());
-        drop(_dir_handle);
-    }
+    drop(_dir_handle);
 
     // Symlink / NTFS junction `dest_dir` MUST be rejected before touching target contents.
     let victim = sandbox.path().join("victim-publish");
