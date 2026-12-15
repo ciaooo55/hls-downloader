@@ -18,7 +18,7 @@ body { margin: 0; width: 360px; min-width: 360px; max-width: 360px; background: 
 main { display: flex; min-height: 0; max-height: var(--popup-max-height, 600px); flex-direction: column; overflow: hidden; }
 
 /* 顶部栏与四态引擎连接状态胶囊 */
-header { display: flex; flex: none; justify-content: space-between; align-items: center; gap: 8px; height: 64px; padding: 0 12px; background: var(--bg); border-bottom: 1px solid color-mix(in srgb, var(--border) 60%, transparent); }
+header { display: flex; flex: none; justify-content: space-between; align-items: center; gap: 8px; height: 56px; padding: 0 12px; background: var(--bg); border-bottom: 1px solid color-mix(in srgb, var(--border) 60%, transparent); }
 .brand { display: flex; align-items: center; gap: 10px; min-width: 0; }
 .brand > div { min-width: 0; }
 .brand img, .header-actions { flex-shrink: 0; }
@@ -117,7 +117,7 @@ h1 { margin: 0; font-size: 15px; font-weight: 700; letter-spacing: -.015em; }
 
 /* 资源卡片与内联一键清晰度胶囊 */
 .list { display: grid; gap: 8px; padding: 0 4px 10px 12px; }
-article { display: grid; grid-template-columns: minmax(0, 1fr) 80px; gap: 10px; align-items: start; min-width: 0; padding: 14px 11px 14px 12px; border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--surface); transition: border-color .15s ease, box-shadow .15s ease, transform .12s ease; }
+article { display: grid; grid-template-columns: minmax(0, 1fr) 80px; gap: 10px; align-items: start; min-width: 0; padding: 11px 11px 11px 12px; border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--surface); transition: border-color .15s ease, box-shadow .15s ease, transform .12s ease; }
 article:hover { border-color: color-mix(in srgb, var(--primary) 34%, var(--border)); }
 article[data-state=queued] { border-color: color-mix(in srgb, var(--green) 35%, var(--border)); }
 article[data-state=checking], article[data-state=recoverable] { border-color: color-mix(in srgb, var(--amber) 42%, var(--border)); }

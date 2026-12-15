@@ -616,7 +616,7 @@ fn sort_header_accepts_keyboard_activation() {
     slint::platform::update_timers_and_animations();
     let position = slint::LogicalPosition::new(
         window.get_sidebar_width() + window.get_content_inset() + 120.,
-        94.,
+        window.get_command_height() + window.get_content_inset() + 18.,
     );
     for event in [
         WindowEvent::PointerPressed {
@@ -967,8 +967,11 @@ fn escape_during_box_selection_cancels_drag_and_prevents_selection_resurrection(
     slint::platform::update_timers_and_animations();
 
     // Start drag on row 0 and pull down across multiple rows.
-    let start = slint::LogicalPosition::new(420., 160.);
-    let mid = slint::LogicalPosition::new(420., 340.);
+    let start = slint::LogicalPosition::new(
+        420.,
+        ui.get_command_height() + ui.get_content_inset() + 36. + ui.get_row_height() / 2.,
+    );
+    let mid = slint::LogicalPosition::new(start.x, start.y + ui.get_row_height() * 2.5);
     ui.window()
         .dispatch_event(WindowEvent::PointerMoved { position: start });
     ui.window().dispatch_event(WindowEvent::PointerPressed {
@@ -1114,7 +1117,7 @@ fn sort_arrows_select_all_and_drop_overlay_sync_on_workbench_window() {
     // A partial selection becomes all selected on click, then clears on Space.
     let position = slint::LogicalPosition::new(
         workbench.window.get_sidebar_width() + workbench.window.get_content_inset() + 24.,
-        94.,
+        workbench.window.get_command_height() + workbench.window.get_content_inset() + 18.,
     );
     for event in [
         WindowEvent::PointerPressed {

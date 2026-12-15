@@ -187,14 +187,14 @@ export component WorkbenchWindow inherits Window {
     in property <bool> can-clear-completed: false;
     out property <bool> compact-sidebar: viewport-width < 800px;
     out property <length> sidebar-width: compact-sidebar ? 64px : 200px;
-    out property <length> content-inset: viewport-width < 900px ? 12px : 20px;
+    out property <length> content-inset: viewport-width < 900px ? 12px : 16px;
     // 表格可用宽度（列宽由 Rust table_layout 按它计算，两边只此一份）：减去侧栏、1px 分隔线、两侧内边距、
     // 停靠的检视抽屉（含 12px 间距）和 18px 行内缩/滚动条余量。
     out property <length> table-viewport: viewport-width - sidebar-width - 1px - content-inset * 2 - (inspector-docked ? inspector-width + 12px : 0px) - 18px;
     out property <bool> compact-task-rows: table-viewport < 820px;
     // 浮动批量条/通知占住卡片底部的高度：列表在最后一行下面留出同样的空白，最后一行能滚到它们上方。
     private property <length> floating-inset: (root.selected-count > 0 ? 52px : 0px) + (root.notice != "" ? 48px : 0px);
-    out property <length> row-height: compact-task-rows ? 84px : 76px;
+    out property <length> row-height: compact-task-rows ? 76px : 60px;
     out property <bool> box-selecting: false;
     out property <length> task-scroll-y: 0px;
     private property <int> drag-source-index: -1;
@@ -212,9 +212,9 @@ export component WorkbenchWindow inherits Window {
     in-out property <bool> shift-down: false;
     in-out property <bool> inspector-open: false;
     out property <bool> inspector-docked: root.inspector-open && root.viewport-width >= 900px;
-    private property <length> titlebar-height: root.viewport-height < 500px ? 56px : 80px;
+    private property <length> titlebar-height: 56px;
     private property <bool> show-tool-shortcuts: root.viewport-width >= 1100px && root.viewport-height >= 500px;
-    private property <length> command-height: root.titlebar-height + (root.show-tool-shortcuts ? 32px : 0px);
+    out property <length> command-height: root.titlebar-height + (root.show-tool-shortcuts ? 32px : 0px);
     out property <length> inspector-width: root.inspector-docked ? 316px : 0px;
     callback inspector-opened();
     in property <string> inspector-title;
