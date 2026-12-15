@@ -1597,6 +1597,7 @@ fn real_ffmpeg_ranged_fmp4_preserves_decoded_frames() {
     write_dash_playlist(&task, &files).unwrap();
     let output = finish_dash(
         &task,
+        false,
         None,
         Vec::new(),
         &HashMap::new(),
@@ -4809,6 +4810,7 @@ fn finish_dash_preserves_multi_period_temp_files_for_worker_publish_and_drm_catc
         let mut vod = DashCheckpoint::load(&root);
         let out = finish_dash(
             &root,
+            false,
             None,
             Vec::new(),
             &HashMap::new(),

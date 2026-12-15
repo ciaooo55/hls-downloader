@@ -2494,6 +2494,10 @@ function observedResponse(details: any, chain?: RequestChain) {
   // (only the store's internal tail swallows errors), so a storage.session failure
   // would otherwise surface as an unhandled rejection in the service worker with
   // no caller able to log or recover from it.
+  // 脚本/XHR/广告请求带附件头不是用户下载，只留给接管判断，不进媒体列表。
+  if (kind === 'file' && !['main_frame', 'sub_frame'].includes(String(details.type || ''))) {
+    return { disposition, resource }
+  }
   void saveResource(resource, details.tabId).catch(error => console.warn('HLS Downloader resource persistence failed', error))
   void inspectAdaptive(resource, details.tabId)
   void sendCapturedResource(details.tabId, resource)
