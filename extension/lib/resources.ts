@@ -722,6 +722,8 @@ export function resourceMatchesPlaybackSource(resource: Pick<MediaResource, 'url
     .some(url => resourceFingerprint({ kind: resource.kind, url }) === fingerprint)
 }
 
+export const TINY_AUDIO_BYTES = 16 * 1024
+
 export function isUsefulResource(resource: MediaResource): boolean {
   if (!resource.url || !resource.kind) return false
   if (resource.statusCode && (resource.statusCode < 200 || resource.statusCode >= 400)) return false
@@ -737,6 +739,10 @@ export function isUsefulResource(resource: MediaResource): boolean {
   if (!confirmedFullTrack && (SEGMENT_EXT.test(resource.url) || SEGMENT_MIME.test(resource.mimeType || '') || isMseMediaSliceUrl(resource.url))) return false
   if (SEGMENT_PATH.test(path) && (!resource.size || resource.size < 8 * 1024 * 1024)) return false
   if (hasAdvertSignal(resource.url) && (!resource.duration || resource.duration < 60) && (!resource.size || resource.size < 20 * 1024 * 1024)) return false
+  // 页面提示音（如 YouTube 搜索音效）只有几 KB，未被 <audio> 播放过就不当作媒体。
+  const audioLike = /^audio\//i.test(resource.mimeType || '') || /\.(?:mp3|m4a|aac|ogg|oga|opus|wav|flac)$/i.test(path)
+  const playedByElement = Boolean(resource.evidence?.includes('current_src') || resource.evidence?.includes('playback_confirmed'))
+  if (audioLike && !playedByElement && resource.size && resource.size < TINY_AUDIO_BYTES) return false
   return true
 }
 

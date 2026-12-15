@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { classifyDownload, isPlayableMediaName, isPlayableMediaResource, suggestedResourceFilename } from './resources'
+import { classifyDownload, isPlayableMediaName, isUsefulResource, isPlayableMediaResource, suggestedResourceFilename } from './resources'
 
 describe('resource filename bounds', () => {
   it('does not split a surrogate pair at the suggested filename limit', () => {
@@ -54,5 +54,14 @@ describe('后台请求附件', () => {
     expect(isPlayableMediaName('clip.mp4')).toBe(true)
     expect(isPlayableMediaName('f.txt')).toBe(false)
     expect(isPlayableMediaName('https://googleads.g.doubleclick.net/pagead/id?slf_rd=1')).toBe(false)
+  })
+})
+
+describe('页面提示音', () => {
+  it('几 KB 且未被播放的音频不列出，被 <audio> 播放的保留', () => {
+    const base = { id: 'a', url: 'https://www.youtube.com/s/search/audio/success.mp3', kind: 'media', mimeType: 'audio/mpeg', size: 6636 } as any
+    expect(isUsefulResource({ ...base, evidence: ['response_headers'] })).toBe(false)
+    expect(isUsefulResource({ ...base, evidence: ['current_src', 'playback_confirmed'] })).toBe(true)
+    expect(isUsefulResource({ ...base, size: 4 * 1024 * 1024, evidence: ['response_headers'] })).toBe(true)
   })
 })
