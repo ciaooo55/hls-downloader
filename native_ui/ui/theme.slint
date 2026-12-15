@@ -612,7 +612,7 @@ export component HotLineEdit inherits Rectangle {
     }
     changed has-focus => { if !root.has-focus { root.revealed = false; } }
     FocusRing { x: -3px; y: -3px; width: root.width + 6px; height: root.height + 6px; shown: input.has-focus; }
-    TouchArea { enabled: root.enabled; mouse-cursor: text; clicked => { input.focus(); } }
+    TouchArea { enabled: root.enabled; mouse-cursor: MouseCursor.text; clicked => { input.focus(); } }
     Rectangle {
         x: 8px; width: max(1px, root.width - (root.password ? 52px : 16px)); height: root.height;
         clip: true;
