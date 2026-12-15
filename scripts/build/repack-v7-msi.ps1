@@ -225,12 +225,8 @@ try {
         }
         $model.Save($wxs)
     }
-    # 安装前助手只使用 Rust 标准库并静态链接 CRT，可在干净 Windows 的临时目录运行。
-    $rustCommand = Get-Command rustc.exe -ErrorAction SilentlyContinue
-    $rustc = if ($rustCommand) { $rustCommand.Source } else { Join-Path $env:USERPROFILE '.cargo\bin\rustc.exe' }
     $preflight = Join-Path $work 'installer-preflight.exe'
-    & $rustc --edition 2021 --crate-name hls_installer_preflight -C opt-level=s -C panic=abort -C target-feature=+crt-static (Join-Path $PSScriptRoot '../install/installer-preflight.rs') -o $preflight
-    if ($LASTEXITCODE -ne 0) { throw "Installer preflight build failed: $LASTEXITCODE" }
+    & (Join-Path $PSScriptRoot 'build-installer-preflight.ps1') -OutFile $preflight
     foreach ($node in @($model.SelectNodes("//*[local-name()='Binary' and @Id='V7InstallerHelper'] | //*[local-name()='CustomAction' and @Id='V7StopRunningApplications'] | //*[local-name()='Custom' and @Action='V7StopRunningApplications']"))) {
         $node.ParentNode.RemoveChild($node) | Out-Null
     }

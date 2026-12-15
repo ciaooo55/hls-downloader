@@ -64,7 +64,7 @@ fn read_message<T: for<'de> Deserialize<'de>>(reader: &mut impl Read) -> Result<
     decode_message(&frame).map(Some)
 }
 
-fn write_message<T: Serialize>(writer: &mut impl Write, message: &T) -> Result<(), String> {
+pub fn write_message<T: Serialize>(writer: &mut impl Write, message: &T) -> Result<(), String> {
     writer
         .write_all(&encode_message(message)?)
         .and_then(|_| writer.flush())

@@ -276,6 +276,16 @@ impl NamedPipeClient {
         }
     }
 
+    pub fn read_message_deadline<T: for<'de> serde::Deserialize<'de>>(
+        &mut self,
+        deadline: Instant,
+    ) -> Result<Option<T>, String> {
+        self.stream
+            .as_mut()
+            .ok_or_else(|| "Core pipe closed".to_string())?
+            .read_message_deadline(deadline, None)
+    }
+
     fn request_inner(
         &mut self,
         request: &CorePipeRequest,

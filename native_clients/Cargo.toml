@@ -55,3 +55,7 @@ path = "src/bin/hls_downloader_native_host.rs"
 [[bin]]
 name = "HLSDownloaderUpdater"
 path = "src/bin/hls_downloader_updater.rs"
+
+[[bin]]
+name = "HLSDownloaderPreflight"
+path = "src/bin/hls_downloader_preflight.rs"
