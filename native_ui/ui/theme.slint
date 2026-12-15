@@ -1,4 +1,4 @@
-import { Palette, LineEdit, ScrollView, ComboBox } from "std-widgets.slint";
+import { Palette, ScrollView, ComboBox } from "std-widgets.slint";
 
 export global Tokens {
     in-out property <bool> dark: false;
@@ -575,34 +575,94 @@ export component FieldLabel inherits Text {
     vertical-alignment: center;
 }
 
-// Keep Slint's native editing, password reveal, clipboard and accessibility;
-// only clip its square 1px frame into the design's rounded, filled field.
+// Draw the filled field itself: the software renderer ignores rounded clips.
+// TextInput retains native editing/IME; only the text viewport is rectangular.
 export component HotLineEdit inherits Rectangle {
-    // This wrapper is not a second UIA input; the native field below owns it.
-    accessible-role: none;
+    in property <bool> enabled: true;
+    in property <bool> read-only: false;
+    in property <string> placeholder-text;
+    in property <InputType> input-type: InputType.text;
+    in property <TextHorizontalAlignment> horizontal-alignment: left;
+    in property <length> font-size: Tokens.text-body;
     in-out property <string> text <=> input.text;
-    in property <bool> enabled <=> input.enabled;
-    in property <bool> read-only <=> input.read-only;
-    in property <string> placeholder-text <=> input.placeholder-text;
-    in property <InputType> input-type <=> input.input-type;
-    in property <TextHorizontalAlignment> horizontal-alignment <=> input.horizontal-alignment;
-    in property <length> font-size <=> input.font-size;
     out property <bool> has-focus: input.has-focus;
-    callback edited <=> input.edited;
-    callback accepted <=> input.accepted;
+    private property <bool> revealed: false;
+    private property <bool> password: root.input-type == InputType.password;
+    callback edited(string);
+    callback accepted(string);
     forward-focus: input;
-    min-width: input.min-width;
+    min-width: 160px;
     height: Tokens.control-height;
     horizontal-stretch: 1;
     vertical-stretch: 0;
+    border-radius: Tokens.control-radius;
+    background: Tokens.surface-2;
+    border-width: 1px;
+    border-color: input.has-focus ? Tokens.accent-border : transparent;
+    opacity: root.enabled ? 1 : 0.55;
+    accessible-role: text-input;
+    accessible-enabled: root.enabled;
+    accessible-read-only: root.read-only;
+    accessible-placeholder-text: root.placeholder-text;
+    // Password contents must never become a Windows UIA ValuePattern value,
+    // including while the user explicitly reveals them on screen.
+    accessible-value: root.password ? "" : root.text;
+    accessible-action-set-value(value) => {
+        if root.enabled && !root.read-only { root.text = value; root.edited(value); }
+    }
+    changed has-focus => { if !root.has-focus { root.revealed = false; } }
     FocusRing { x: -3px; y: -3px; width: root.width + 6px; height: root.height + 6px; shown: input.has-focus; }
+    TouchArea { enabled: root.enabled; mouse-cursor: text; clicked => { input.focus(); } }
     Rectangle {
-        width: root.width; height: root.height;
-        border-radius: Tokens.control-radius; clip: true;
-        input := LineEdit {
-            x: -1px; y: -1px; width: parent.width + 2px; height: parent.height + 2px;
-            accessible-label: root.accessible-label;
+        x: 8px; width: max(1px, root.width - (root.password ? 52px : 16px)); height: root.height;
+        clip: true;
+        Text {
+            width: parent.width; height: parent.height;
+            text: root.text == "" && input.preedit-text == "" ? root.placeholder-text : "";
+            color: Tokens.faint; font-size: root.font-size;
+            vertical-alignment: center; horizontal-alignment: root.horizontal-alignment;
+            overflow: elide; accessible-role: none;
         }
+        ContextMenuArea {
+            enabled: root.enabled;
+            Menu {
+                MenuItem { title: "剪切"; enabled: !root.read-only && (!root.password || root.revealed); activated => { input.cut(); } }
+                MenuItem { title: "复制"; enabled: root.text != "" && (!root.password || root.revealed); activated => { input.copy(); } }
+                MenuItem { title: "粘贴"; enabled: !root.read-only; activated => { input.paste(); } }
+                MenuItem { title: "全选"; enabled: root.text != ""; activated => { input.select-all(); } }
+            }
+            input := TextInput {
+                private property <length> scroll-offset: 0px;
+                x: min(0px, max(parent.width - self.width - self.text-cursor-width, self.scroll-offset));
+                width: max(parent.width - self.text-cursor-width, self.preferred-width);
+                height: parent.height;
+                enabled: root.enabled; read-only: root.read-only;
+                input-type: root.revealed ? InputType.text : root.input-type;
+                font-size: root.font-size; color: Tokens.ink;
+                single-line: true; vertical-alignment: center;
+                horizontal-alignment: root.horizontal-alignment;
+                selection-background-color: Tokens.accent-fill;
+                selection-foreground-color: Tokens.on-accent;
+                accessible-role: none;
+                cursor-position-changed(position) => {
+                    if position.x + self.scroll-offset < 0px {
+                        self.scroll-offset = -position.x;
+                    } else if position.x + self.scroll-offset > parent.width - self.text-cursor-width {
+                        self.scroll-offset = parent.width - position.x - self.text-cursor-width;
+                    }
+                }
+                edited => { root.edited(self.text); }
+                accepted => { root.accepted(self.text); }
+            }
+        }
+    }
+    if root.password: Rectangle {
+        x: root.width - 40px; width: 36px; height: root.height;
+        accessible-role: button; accessible-label: root.revealed ? "隐藏密码" : "显示密码";
+        accessible-enabled: root.enabled;
+        accessible-action-default => { if root.enabled { root.revealed = !root.revealed; input.focus(); } }
+        Text { width: parent.width; height: parent.height; text: root.revealed ? "隐藏" : "显示"; color: Tokens.accent; font-size: Tokens.text-caption; horizontal-alignment: center; vertical-alignment: center; accessible-role: none; }
+        TouchArea { enabled: root.enabled; clicked => { root.revealed = !root.revealed; input.focus(); } }
     }
 }
 
