@@ -87,6 +87,10 @@ fn install_panic_log() {
 }
 
 fn main() -> std::process::ExitCode {
+    // Slint 1.17.1's Parley renderer ignores viewport clips for selection/caret
+    // rectangles. Its bundled text renderer clips them correctly. Set this
+    // before Slint initialization or any background threads are started.
+    env::set_var("SLINT_SOFTWARE_RENDERER_PARLEY_DISABLED", "1");
     install_panic_log();
     match run() {
         Ok(()) => std::process::ExitCode::SUCCESS,
