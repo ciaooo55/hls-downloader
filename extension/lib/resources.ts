@@ -304,6 +304,10 @@ export function suggestedResourceFilename(
   return cleanName(resource.filename || resource.title || '', true)
 }
 
+export function isPlayableMediaName(name: string): boolean {
+  return PLAYABLE_MEDIA_EXT.test(name)
+}
+
 export function classifyResource(url: string, mimeType = ''): ResourceKind | null {
   if (!url.startsWith('http://') && !url.startsWith('https://')) return null
   if (SEGMENT_EXT.test(url)) return null

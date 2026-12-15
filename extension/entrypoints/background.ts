@@ -4,7 +4,7 @@ import { downloadSelectionKey, localDownloadIntentUrl } from '../lib/resources'
 import { MEDIA_PUSH_COPY, mediaPushRequestId, resolveMediaPushResource, SPLIT_AUDIO_PUSH_ERROR, type MediaPushKind } from '../lib/mediaPush'
 import { isSniffCurrentPageCommand, openMediaPanelCommandDispatch, shouldAggregateTabMedia } from '../lib/sniffCommand'
 import { NativeBridge, NativeBridgeError, NativeHostError, isDefiniteUnsentNativeError, type NativePortLike } from '../lib/nativeBridge'
-import { boundedConfidence, canonicalMediaUrl, capturedRequestIdentity, classifyDownload, classifyPlaybackSource, classifyResource, compactResources, isConcreteDownloadMime, isShortLivedMediaSignatureUsable, isSiteHostExcluded, mergeResources, normalizeHost, pageIdentity, pageResourceKey, pruneExpiredResources, replayableRequestHeaders, resourceBelongsToFrame, resourceFingerprint, resourceId, resourceRequestIdentity, shouldTakeover, suggestedResourceFilename, usesShortLivedMediaSignature, type DownloadClickIntent, type MediaResource } from '../lib/resources'
+import { boundedConfidence, canonicalMediaUrl, capturedRequestIdentity, classifyDownload, classifyPlaybackSource, classifyResource, compactResources, isConcreteDownloadMime, isPlayableMediaName, isShortLivedMediaSignatureUsable, isSiteHostExcluded, mergeResources, normalizeHost, pageIdentity, pageResourceKey, pruneExpiredResources, replayableRequestHeaders, resourceBelongsToFrame, resourceFingerprint, resourceId, resourceRequestIdentity, shouldTakeover, suggestedResourceFilename, usesShortLivedMediaSignature, type DownloadClickIntent, type MediaResource } from '../lib/resources'
 import { RequestChainStore, replayablePostRequest, requestHeader, responseHeader, responseIdentity, type RequestChain, type DownloadLike } from '../lib/requestChain'
 import { browserCleanupAction, canContinueTakeover, canResumeBrowserDownload, desktopAcceptedHandoff, localFileTaskReadiness, handoffTerminalStatus, type BrowserHandoffPayload } from '../lib/takeover'
 import {
@@ -2495,7 +2495,8 @@ function observedResponse(details: any, chain?: RequestChain) {
   // would otherwise surface as an unhandled rejection in the service worker with
   // no caller able to log or recover from it.
   // 脚本/XHR/广告请求带附件头不是用户下载，只留给接管判断，不进媒体列表。
-  if (kind === 'file' && !['main_frame', 'sub_frame'].includes(String(details.type || ''))) {
+  if (kind === 'file' && !['main_frame', 'sub_frame'].includes(String(details.type || ''))
+    && !isPlayableMediaName(filename) && !isPlayableMediaName(details.url)) {
     return { disposition, resource }
   }
   void saveResource(resource, details.tabId).catch(error => console.warn('HLS Downloader resource persistence failed', error))
