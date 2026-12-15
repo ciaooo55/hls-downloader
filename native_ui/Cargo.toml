@@ -15,9 +15,7 @@ zip = { workspace = true, features = ["deflate-flate2-zlib-rs"] }
 percent-encoding = "2.3"
 base64 = "0.23"
 image = { version = "0.25.10", default-features = false, features = ["jpeg"] }
-# 1.18.1 clips software-rendered selection/caret rectangles without disabling
-# Parley font fallback, shaping, or password cursor geometry.
-slint = { version = "=1.18.1", default-features = false, features = ["std", "backend-winit", "renderer-software", "accessibility", "compat-1-2", "raw-window-handle-06", "unstable-winit-030"] }
+slint = { version = "=1.17.1", default-features = false, features = ["std", "backend-winit", "renderer-software", "accessibility", "compat-1-2", "raw-window-handle-06", "unstable-winit-030"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.59", features = [
@@ -45,7 +43,7 @@ name = "hls-downloader-presenter"
 path = "src/hot_main.rs"
 
 [build-dependencies]
-slint-build = "=1.18.1"
+slint-build = "=1.17.1"
 winresource = "0.1"
 
 [dev-dependencies]
