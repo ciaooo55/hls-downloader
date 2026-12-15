@@ -43,8 +43,8 @@ export component TaskInspector inherits Rectangle {
     background: Tokens.surface;
     border-width: 1px;
     border-color: Tokens.line;
-    drop-shadow-offset-y: 2px;
-    drop-shadow-blur: 8px;
+    drop-shadow-offset-y: 0px;
+    drop-shadow-blur: 0px;
     drop-shadow-color: Tokens.shadow;
     clip: true;
 
@@ -54,7 +54,7 @@ export component TaskInspector inherits Rectangle {
         // 抽屉顶部栏
         Rectangle {
             height: 44px;
-            background: Tokens.surface-2;
+            background: Tokens.surface;
             HorizontalLayout {
                 padding-left: 14px; padding-right: 8px; spacing: 8px;
                 WorkbenchIcon { name: "panel-right"; ink: Tokens.accent; width: 16px; height: 16px; y: (parent.height - self.height) / 2; }

@@ -236,11 +236,16 @@ impl Workbench {
                     self.job(WorkbenchJob::Batch(self.id(), commands));
                 }
             }
-            "theme" => {
-                let mode = crate::theme::ThemeMode::from_response(
-                    self.settings_response.borrow().as_ref(),
-                )
-                .next();
+            "theme" | "theme:light" | "theme:dark" => {
+                let mode = action
+                    .strip_prefix("theme:")
+                    .map(crate::theme::ThemeMode::from_values)
+                    .unwrap_or_else(|| {
+                        crate::theme::ThemeMode::from_response(
+                            self.settings_response.borrow().as_ref(),
+                        )
+                        .next()
+                    });
                 self.send(CoreCommand::SetSetting {
                     key: "theme_mode".into(),
                     value: mode.code().into(),

@@ -56,17 +56,15 @@ export component NavigationItem inherits Rectangle {
     HorizontalLayout {
         padding-left: root.compact ? 0px : 10px; padding-right: root.compact ? 0px : 10px; spacing: 8px;
         alignment: root.compact ? center : stretch;
-        WorkbenchIcon { name: root.icon; ink: root.active || root.icon == "running" ? Tokens.accent
-            : root.icon == "completed" ? Tokens.done : root.icon == "failed" ? Tokens.fail
-            : root.icon == "paused" ? Tokens.warn : Tokens.muted; width: 17px; height: 17px; y: (parent.height - self.height) / 2; }
+        WorkbenchIcon { name: root.icon; ink: root.active ? Tokens.on-accent : Tokens.muted; width: 17px; height: 17px; y: (parent.height - self.height) / 2; }
         if !root.compact: Text {
-            text: root.label; color: root.active ? Tokens.accent : Tokens.ink; font-size: Tokens.text-body; font-weight: root.active ? 600 : 400;
+            text: root.label; color: root.active ? Tokens.on-accent : Tokens.muted; font-size: Tokens.text-body; font-weight: root.active ? 600 : 400;
             overflow: elide; vertical-alignment: center; horizontal-stretch: 1;
         }
         if !root.compact && root.show-count && root.count > 0: Rectangle {
             width: max(22px, number.preferred-width + 12px); height: 19px;
             y: (parent.height - self.height) / 2; border-radius: 6px;
-            background: root.active ? Tokens.accent-fill : Tokens.control-hover;
+            background: transparent;
             number := Text {
                 text: root.count; color: root.active ? Tokens.on-accent : Tokens.muted;
                 font-size: Tokens.text-caption; font-weight: 600; horizontal-alignment: center; vertical-alignment: center;

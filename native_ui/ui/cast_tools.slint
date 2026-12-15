@@ -1,7 +1,6 @@
-import { LineEdit } from "std-widgets.slint";
 import { MediaSeek } from "media.slint";
-import { Tokens, AppButton, ChoiceButton, HotScrollView, HotComboBox, FadePanel } from "theme.slint";
-import { DialogFooter } from "dialog_components.slint";
+import { HotLineEdit as LineEdit, Tokens, AppButton, ChoiceButton, HotScrollView, HotComboBox, FadePanel } from "theme.slint";
+import { DialogHeader, DialogFooter } from "dialog_components.slint";
 
 export component CastWindow inherits Window {
     icon: @image-url("../../assets/app-icon.png");
@@ -43,10 +42,11 @@ export component CastWindow inherits Window {
     callback seek(float);
     VerticalLayout {
         spacing: 0px;
+        DialogHeader { title: root.title; }
         // 与页脚按钮同一条 24px 边线；滚动条落在滚动区自身的右侧内边距里，
         // 不再额外预留一条只在滚动时才需要的空白。
         VerticalLayout {
-        padding-top: 18px; spacing: 16px;
+        padding-top: 6px; spacing: 16px;
         HorizontalLayout {
             padding-left: 24px; padding-right: 24px;
             spacing: 8px; alignment: start;

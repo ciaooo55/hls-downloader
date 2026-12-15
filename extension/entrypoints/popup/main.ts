@@ -721,7 +721,7 @@ async function main() {
     manualCopyInput.addEventListener('focus', () => manualCopyInput.select())
     const drmBadge = el('div', 'drm-badge', 'DRM 加密保护 · 不支持直接下载')
     drmBadge.hidden = true
-    body.append(name, line, drmBadge, qualityChips, qualityTrigger, metaRow, manualCopyHelp, manualCopyInput)
+    body.append(name, line, drmBadge, metaRow, manualCopyHelp, manualCopyInput)
 
     const downloadBtn = el('button', 'hlsd-button primary') as HTMLButtonElement
     downloadBtn.type = 'button'
@@ -763,7 +763,7 @@ async function main() {
     const extra = el('div', 'resource-extra')
     extra.append(copyBtn, castBtn, pushBtn)
     more.append(summary, extra)
-    actionCol.append(downloadBtn, more)
+    actionCol.append(qualityChips, qualityTrigger, downloadBtn, more)
     article.append(body, actionCol)
 
     const state: PopupCardState = {
