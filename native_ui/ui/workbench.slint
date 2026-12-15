@@ -212,6 +212,9 @@ export component WorkbenchWindow inherits Window {
     in-out property <bool> shift-down: false;
     in-out property <bool> inspector-open: false;
     out property <bool> inspector-docked: root.inspector-open && root.viewport-width >= 900px;
+    private property <length> titlebar-height: root.viewport-height < 500px ? 56px : 80px;
+    private property <bool> show-tool-shortcuts: root.viewport-width >= 1100px && root.viewport-height >= 500px;
+    private property <length> command-height: root.titlebar-height + (root.show-tool-shortcuts ? 32px : 0px);
     out property <length> inspector-width: root.inspector-docked ? 316px : 0px;
     callback inspector-opened();
     in property <string> inspector-title;
@@ -409,14 +412,14 @@ export component WorkbenchWindow inherits Window {
                 }
                 Rectangle { width: 1px; background: Tokens.line; }
 
-                // ── 右侧工作区：单一 60px 统一命令顶栏 + 悬浮卡片任务表 + 右侧检视抽屉 ──
+                // 右侧工作区：标题操作、宽窗工具捷径、任务卡片与检视抽屉。
                 VerticalLayout {
                     spacing: 0px;
                     horizontal-stretch: 1;
 
                     // 标题与常用操作保持一条基线；工具入口单独一行，不再全部藏进「更多」。
                     Rectangle {
-                        height: root.viewport-height < 500px ? 56px : 80px;
+                        height: root.titlebar-height;
                         HorizontalLayout {
                             padding-left: root.content-inset;
                             padding-right: root.content-inset;
@@ -511,7 +514,7 @@ export component WorkbenchWindow inherits Window {
                         }
                     }
 
-                    if root.viewport-width >= 1100px && root.viewport-height >= 500px: HorizontalLayout {
+                    if root.show-tool-shortcuts: HorizontalLayout {
                         height: 32px; padding-left: root.content-inset; padding-right: root.content-inset; spacing: 2px; alignment: start;
                         for tool in [
                             { id: "new:batch", label: "批量添加", icon: "batch" },
@@ -950,9 +953,9 @@ export component WorkbenchWindow inherits Window {
         // 任务检视抽屉：≥ 900px 停靠在任务卡片右侧（占位见上），更窄时以右侧浮层展开，不挤压主表最小列宽。
         if root.inspector-open: TaskInspector {
             x: root.inspector-docked ? root.width - root.content-inset - self.width : max(0px, root.width - self.width - 12px);
-            y: root.inspector-docked ? 56px + root.content-inset : 68px;
+            y: root.command-height + (root.inspector-docked ? root.content-inset : 12px);
             width: root.inspector-docked ? root.inspector-width : min(316px, root.width - 24px);
-            height: root.inspector-docked ? root.height - 56px - root.content-inset * 2 : max(180px, root.height - 80px);
+            height: root.inspector-docked ? root.height - root.command-height - root.content-inset * 2 : max(180px, root.height - root.command-height - 24px);
             title-text: root.inspector-title;
             kind: root.inspector-kind;
             status: root.inspector-status;
