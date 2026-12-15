@@ -187,7 +187,7 @@ export component WorkbenchWindow inherits Window {
     in property <bool> can-clear-completed: false;
     out property <bool> compact-sidebar: viewport-width < 800px;
     out property <length> sidebar-width: compact-sidebar ? 64px : 200px;
-    out property <length> content-inset: viewport-width < 900px ? 12px : 16px;
+    out property <length> content-inset: root.show-tool-shortcuts ? 8px : viewport-width < 900px ? 12px : 16px;
     // 表格可用宽度（列宽由 Rust table_layout 按它计算，两边只此一份）：减去侧栏、1px 分隔线、两侧内边距、
     // 停靠的检视抽屉（含 12px 间距）和 18px 行内缩/滚动条余量。
     out property <length> table-viewport: viewport-width - sidebar-width - 1px - content-inset * 2 - (inspector-docked ? inspector-width + 12px : 0px) - 18px;
@@ -212,9 +212,9 @@ export component WorkbenchWindow inherits Window {
     in-out property <bool> shift-down: false;
     in-out property <bool> inspector-open: false;
     out property <bool> inspector-docked: root.inspector-open && root.viewport-width >= 900px;
-    private property <length> titlebar-height: 56px;
+    private property <length> titlebar-height: root.show-tool-shortcuts ? 40px : 56px;
     private property <bool> show-tool-shortcuts: root.viewport-width >= 1100px && root.viewport-height >= 500px;
-    out property <length> command-height: root.titlebar-height + (root.show-tool-shortcuts ? 32px : 0px);
+    out property <length> command-height: root.titlebar-height + (root.show-tool-shortcuts ? 24px : 0px);
     out property <length> inspector-width: root.inspector-docked ? 316px : 0px;
     callback inspector-opened();
     in property <string> inspector-title;
@@ -515,7 +515,7 @@ export component WorkbenchWindow inherits Window {
                     }
 
                     if root.show-tool-shortcuts: HorizontalLayout {
-                        height: 32px; padding-left: root.content-inset; padding-right: root.content-inset; spacing: 2px; alignment: start;
+                        height: 24px; padding-left: root.content-inset; padding-right: root.content-inset; spacing: 2px; alignment: start;
                         for tool in [
                             { id: "new:batch", label: "批量添加", icon: "batch" },
                             { id: "new:curl", label: "导入 cURL", icon: "import" },
@@ -526,7 +526,7 @@ export component WorkbenchWindow inherits Window {
                             { id: "tool:cast", label: "投屏 / TVBox", icon: "cast" },
                             { id: "system:browser", label: "插件", icon: "extension" },
                         ]: AppButton {
-                            label: tool.label; icon: tool.icon; subtle: true;
+                            label: tool.label; icon: tool.icon; subtle: true; height: 24px;
                             clicked => { root.action(tool.id); }
                         }
                     }
