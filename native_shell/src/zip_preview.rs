@@ -275,7 +275,8 @@ fn parse_directory(bytes: &[u8], count: u64) -> Result<Vec<ZipEntryPreview>, Str
         if header.flags & (1 << 13) != 0 {
             return Err("不支持加密 ZIP 目录".into());
         }
-        validate_entry_disk(header, &fields[name_len..extra_end])?;
+        let extras = &fields[name_len..extra_end];
+        validate_entry_disk(header, extras)?;
         let entry = entry.map_err(|_| CORRUPT)?;
         let raw_name = &fields[..name_len];
         if [
@@ -292,10 +293,8 @@ fn parse_directory(bytes: &[u8], count: u64) -> Result<Vec<ZipEntryPreview>, Str
             std::str::from_utf8(raw_name)
                 .map_err(|_| CORRUPT)?
                 .to_owned()
-        } else if entry.flags().as_u16() & (1 << 11) != 0 {
-            std::str::from_utf8(entry.name_raw())
-                .map_err(|_| CORRUPT)?
-                .to_owned()
+        } else if let Some(name) = unicode_path(raw_name, extras)? {
+            name.to_owned()
         } else {
             decode_cp437(raw_name)
         };
@@ -345,6 +344,25 @@ fn validate_entry_disk(header: ZipCentralEntryBlock, mut extras: &[u8]) -> Resul
         extras = rest;
     }
     Err(CORRUPT.into())
+}
+
+// zip discards the Unicode Path version before applying the extra field.
+fn unicode_path<'a>(raw_name: &[u8], mut extras: &'a [u8]) -> Result<Option<&'a str>, String> {
+    let mut name = None;
+    while !extras.is_empty() {
+        let tag = extras.read_u16_le().map_err(|_| CORRUPT)?;
+        let size = extras.read_u16_le().map_err(|_| CORRUPT)?;
+        let (data, rest) = extras.split_at_checked(usize::from(size)).ok_or(CORRUPT)?;
+        if tag == 0x7075
+            && data.len() >= 5
+            && data[0] == 1
+            && u32_at(data, 1)? == crc32fast::hash(raw_name)
+        {
+            name = Some(std::str::from_utf8(&data[5..]).map_err(|_| CORRUPT)?);
+        }
+        extras = rest;
+    }
+    Ok(name)
 }
 
 fn decode_cp437(name: &[u8]) -> String {
@@ -450,5 +468,26 @@ mod tests {
         assert!(entries
             .iter()
             .all(|entry| entry.path == "├⌐.txt" && entry.method == 99));
+    }
+
+    #[test]
+    fn directory_ignores_unknown_unicode_path_version() {
+        let raw = b"\x82.txt";
+        let unicode = "目录.txt".as_bytes();
+        let mut entry = vec![0; 46];
+        entry[..4].copy_from_slice(b"PK\x01\x02");
+        entry[28..30].copy_from_slice(&(raw.len() as u16).to_le_bytes());
+        entry[30..32].copy_from_slice(&(9 + unicode.len() as u16).to_le_bytes());
+        entry.extend_from_slice(raw);
+        entry.extend_from_slice(&0x7075u16.to_le_bytes());
+        entry.extend_from_slice(&(5 + unicode.len() as u16).to_le_bytes());
+        let version = entry.len();
+        entry.push(2);
+        entry.extend_from_slice(&crc32fast::hash(raw).to_le_bytes());
+        entry.extend_from_slice(unicode);
+        assert_eq!(parse_directory(&entry, 1).unwrap()[0].path, "é.txt");
+
+        entry[version] = 1;
+        assert_eq!(parse_directory(&entry, 1).unwrap()[0].path, "目录.txt");
     }
 }
