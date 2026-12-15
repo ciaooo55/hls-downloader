@@ -749,6 +749,7 @@ function playedByElement(resource: MediaResource): boolean {
 
 // 页面提示音（如 YouTube 搜索音效）只有几 KB，未被 <audio> 播放过就不当作媒体。
 function isTinyUnplayedAudio(resource: MediaResource): boolean {
+  if (resource.kind === 'hls' || resource.kind === 'dash') return false
   let path = resource.url
   try { path = decodeURIComponent(new URL(resource.url).pathname) } catch {}
   const audioLike = /^audio\//i.test(resource.mimeType || '') || /\.(?:mp3|m4a|aac|ogg|oga|opus|wav|flac)$/i.test(path)

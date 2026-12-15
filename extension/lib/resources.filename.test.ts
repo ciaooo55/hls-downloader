@@ -64,6 +64,7 @@ describe('页面提示音', () => {
     expect(isUsefulResource({ ...base, evidence: ['current_src', 'playback_confirmed'] })).toBe(true)
     expect(isUsefulResource({ ...base, size: 4 * 1024 * 1024, evidence: ['response_headers'] })).toBe(true)
     const bridged = { ...base, size: undefined, evidence: ['page_response'] }
+    expect(compactResources([{ ...base, url: 'https://cdn.example/a.m3u8', kind: 'hls', mimeType: 'audio/x-mpegurl', size: 900, evidence: ['response_headers'] }])).toHaveLength(1)
     expect(compactResources([{ ...base, evidence: ['response_headers'] }, bridged])).toEqual([])
     expect(compactResources([{ ...base, evidence: ['response_headers'] }, { ...bridged, evidence: ['current_src', 'playback_confirmed'] }])).toHaveLength(1)
   })
