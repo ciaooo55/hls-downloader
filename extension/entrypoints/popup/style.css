@@ -40,7 +40,7 @@ h1 { margin: 0; font-size: 15px; font-weight: 700; letter-spacing: -.015em; }
 .header-actions .hlsd-button.desktop-open[data-state=failed] { border-color: color-mix(in srgb, var(--red) 42%, var(--border)); color: var(--red-ink); }
 
 /* 内联连接状态助手卡（区分托盘休眠唤醒 / 未安装 / 引擎中断） */
-.connection-helper { display: flex; flex: none; align-items: flex-start; gap: 9px; margin: 6px 12px; padding: 8px 10px; border: 0; border-radius: 12px; background: var(--bg); color: var(--text); }
+.connection-helper { display: flex; flex: none; align-items: flex-start; gap: 9px; margin: 4px 12px; padding: 6px 10px; border: 0; border-radius: 12px; background: var(--bg); color: var(--text); }
 .connection-helper[data-tone=standby] { border-color: color-mix(in srgb, var(--amber) 38%, var(--border)); background: color-mix(in srgb, var(--amber) 8%, var(--surface)); }
 .connection-helper[data-tone=missing], .connection-helper[data-tone=offline] { background: color-mix(in srgb, var(--red) 5%, var(--bg)); }
 .connection-helper-dot { width: 8px; height: 8px; flex: none; margin-top: 5px; border-radius: 50%; background: var(--amber); }
