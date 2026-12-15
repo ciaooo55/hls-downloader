@@ -2496,7 +2496,7 @@ function observedResponse(details: any, chain?: RequestChain) {
   // no caller able to log or recover from it.
   // 脚本/XHR/广告请求带附件头不是用户下载，只留给接管判断，不进媒体列表。
   if (kind === 'file' && !['main_frame', 'sub_frame'].includes(String(details.type || ''))
-    && !isPlayableMediaName(filename) && !isPlayableMediaName(details.url)) {
+    && !isPlayableMediaName(filename) && !isPlayableMediaName(String(details.url).split(/[?#]/)[0])) {
     return { disposition, resource }
   }
   void saveResource(resource, details.tabId).catch(error => console.warn('HLS Downloader resource persistence failed', error))
