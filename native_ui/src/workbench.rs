@@ -937,7 +937,7 @@ impl Workbench {
                             editor.set_cookie("".into());
                             editor.set_headers("".into());
                             editor.set_busy(false);
-                            let _ = editor.hide();
+                            editor::hide_task_editor(editor);
                         }
                     }
                 }

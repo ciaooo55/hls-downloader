@@ -2,6 +2,22 @@
 
 use super::*;
 
+pub(super) fn hide_task_editor(editor: &TaskEditorWindow) {
+    #[cfg(windows)]
+    {
+        const DESTROY_ON_HIDE: &str = "SLINT_DESTROY_WINDOW_ON_HIDE";
+        if std::env::var_os(DESTROY_ON_HIDE).is_none() {
+            // 新建窗口会被重建；先卸载旧 HWND 的 AccessKit，再释放界面根组件。
+            std::env::set_var(DESTROY_ON_HIDE, "1");
+            let result = editor.hide();
+            std::env::remove_var(DESTROY_ON_HIDE);
+            let _ = result;
+            return;
+        }
+    }
+    let _ = editor.hide();
+}
+
 impl Workbench {
     pub(super) fn reject_pending_editor_handoff(&self) {
         if let Some(offer) = self.editor_handoff.borrow_mut().take() {
@@ -93,7 +109,7 @@ impl Workbench {
         }
         self.reject_pending_editor_handoff();
         if let Some(previous) = self.editor.borrow().as_ref() {
-            let _ = previous.hide();
+            hide_task_editor(previous);
         }
         let Ok(editor) = TaskEditorWindow::new() else {
             return;
@@ -175,8 +191,9 @@ impl Workbench {
                 if editor.get_mode().as_str() == "curl" {
                     editor.set_url("".into());
                 }
+                hide_task_editor(&editor);
             }
-            slint::CloseRequestResponse::HideWindow
+            slint::CloseRequestResponse::KeepWindowShown
         });
         let _ = editor.show();
         native_window::prepare_dialog(
@@ -244,7 +261,7 @@ impl Workbench {
         match action {
             "close" => {
                 self.reject_pending_editor_handoff();
-                let _ = editor.hide();
+                hide_task_editor(editor);
                 editor.set_cookie("".into());
                 editor.set_headers("".into());
                 if editor.get_mode().as_str() == "curl" {
