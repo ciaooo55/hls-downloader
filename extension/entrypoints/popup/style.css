@@ -118,6 +118,7 @@ h1 { margin: 0; font-size: 15px; font-weight: 700; letter-spacing: -.015em; }
 /* 资源卡片与内联一键清晰度胶囊 */
 .list { display: grid; gap: 8px; padding: 0 4px 10px 12px; }
 article { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; align-items: start; min-width: 0; padding: 8px 12px; border: 0; border-radius: 12px; background: var(--bg); transition: background-color .15s ease; }
+[data-hlsd-theme="dark"] article { background: var(--surface); }
 article:hover { background: var(--surface-hover); }
 article[data-state=queued] { border-color: color-mix(in srgb, var(--green) 35%, var(--border)); }
 article[data-state=checking], article[data-state=recoverable] { border-color: color-mix(in srgb, var(--amber) 42%, var(--border)); }
