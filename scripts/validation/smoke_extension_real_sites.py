@@ -17,12 +17,17 @@ import sys
 import tempfile
 import time
 import traceback
+import zipfile
+
+from selenium import webdriver
+from selenium.webdriver.firefox.options import Options as FirefoxOptions
+from selenium.webdriver.firefox.service import Service as FirefoxService
 
 from selenium.common.exceptions import TimeoutException
 from selenium.webdriver.common.by import By
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from smoke_extension_media import _find_edge, _hover_video, _overlay_state  # noqa: E402
+from smoke_extension_media import _find_edge, _find_firefox, _hover_video, _overlay_state  # noqa: E402
 from smoke_extension_takeover import EXTENSION_ID, _create_driver, _registered_host  # noqa: E402
 from smoke_v7_portable_app import Pipe, wait  # noqa: E402
 from validation_workspace import test_tmp  # noqa: E402
@@ -112,6 +117,37 @@ def media_elements(driver):
     return driver.execute_script("""
       const all=[];const v=r=>{r.querySelectorAll('video,audio').forEach(m=>all.push(m));r.querySelectorAll('*').forEach(e=>e.shadowRoot&&v(e.shadowRoot));};v(document);
       return all.map(m=>({tag:m.tagName,src:m.currentSrc,t:m.currentTime,d:m.duration,w:m.videoWidth||0,h:m.videoHeight||0,paused:m.paused}));""")
+
+
+FIREFOX_ID = 'hls-downloader-store@ciaooo55.com'
+FIREFOX_UUID = '6f1c2d3e-4a5b-4c6d-8e7f-90a1b2c3d4e5'
+
+
+def create_driver(args, root):
+    extension = args.extension.resolve()
+    if args.browser != 'firefox':
+        binary = args.browser_binary or _find_edge()
+        return _create_driver(args.browser, binary, extension, root / 'profile', root / 'browser-dl',
+                              args.driver, headed=args.headed)
+    options = FirefoxOptions()
+    options.binary_location = str(args.browser_binary or _find_firefox())
+    if not args.headed:
+        options.add_argument('-headless')
+    os.environ['MOZ_REMOTE_ALLOW_SYSTEM_ACCESS'] = '1'
+    options.set_preference('extensions.webextensions.uuids', json.dumps({FIREFOX_ID: FIREFOX_UUID}))
+    options.set_preference('media.autoplay.default', 0)
+    options.set_preference('media.autoplay.blocking_policy', 0)
+    options.set_preference('browser.shell.checkDefaultBrowser', False)
+    options.set_preference('browser.aboutwelcome.enabled', False)
+    driver = webdriver.Firefox(service=FirefoxService(executable_path=str(args.driver) if args.driver else None,
+                                                      service_args=['--profile-root', str(root)]), options=options)
+    addon = root / 'extension.xpi'
+    with zipfile.ZipFile(addon, 'w', zipfile.ZIP_DEFLATED) as archive:
+        for path in extension.rglob('*'):
+            if path.is_file():
+                archive.write(path, path.relative_to(extension).as_posix())
+    driver.install_addon(str(addon), temporary=True)
+    return driver
 
 
 def handoff_ids(core):
@@ -235,7 +271,7 @@ def collect_downloads(args, core, pending_downloads, result):
 def run(args):
     report_path = args.report.resolve()
     report_path.parent.mkdir(parents=True, exist_ok=True)
-    result = {"browser": "edge", "cases": []}
+    result = {"browser": args.browser, "cases": []}
     root = Path(tempfile.mkdtemp(prefix='real-sites-', dir=test_tmp()))
     resources = root / 'app/resources'
     resources.mkdir(parents=True)
@@ -273,15 +309,26 @@ def run(args):
     manifest = root / 'host.json'
     manifest.write_text(json.dumps({'name': 'com.ciaooo55.hls_downloader', 'description': 'real-sites',
         'path': str(resources / 'HLSDownloaderNativeHost.exe'), 'type': 'stdio',
-        'allowed_origins': [f'chrome-extension://{EXTENSION_ID}/']}), encoding='utf-8')
+        **({'allowed_extensions': [FIREFOX_ID]} if args.browser == 'firefox'
+           else {'allowed_origins': [f'chrome-extension://{EXTENSION_ID}/']})}), encoding='utf-8')
     pending_downloads = []
     driver = None
     try:
-        with _registered_host(manifest, 'edge'):
-            driver = _create_driver('edge', _find_edge(), args.extension.resolve(), root / 'profile', root / 'browser-dl',
-                                    args.driver, headed=args.headed)
+        with _registered_host(manifest, args.browser):
+            driver = create_driver(args, root)
             driver.set_page_load_timeout(40)
-            driver.get(f'chrome-extension://{EXTENSION_ID}/popup.html')
+            if args.browser == 'firefox':
+                # Marionette 不能直接导航到 moz-extension://，由页面脚本跳转。
+                before = set(driver.window_handles)
+                with driver.context(driver.CONTEXT_CHROME):
+                    driver.execute_script(
+                        'gBrowser.selectedTab = gBrowser.addTab(arguments[0], '
+                        '{triggeringPrincipal: Services.scriptSecurityManager.getSystemPrincipal()})',
+                        f'moz-extension://{FIREFOX_UUID}/popup.html')
+                time.sleep(2)
+                driver.switch_to.window((set(driver.window_handles) - before).pop())
+            else:
+                driver.get(f'chrome-extension://{EXTENSION_ID}/popup.html')
             control = driver.current_window_handle
             for name, kind, page, selectors in CASES:
                 if args.case and name not in args.case:
@@ -324,4 +371,6 @@ if __name__ == '__main__':
     parser.add_argument('--download', action='store_true')
     parser.add_argument('--download-timeout', type=float, default=300)
     parser.add_argument('--headed', action='store_true')
+    parser.add_argument('--browser', choices=('edge', 'chrome', 'firefox'), default='edge')
+    parser.add_argument('--browser-binary', type=Path)
     run(parser.parse_args())
