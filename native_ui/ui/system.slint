@@ -1,5 +1,5 @@
 import { Tokens, AppButton, ChoiceButton, WorkbenchIcon, HotScrollView, FadePanel } from "theme.slint";
-import { DialogFooter } from "dialog_components.slint";
+import { DialogHeader, DialogFooter } from "dialog_components.slint";
 
 export component SystemWindow inherits Window {
     icon: @image-url("../../assets/app-icon.png");
@@ -25,8 +25,9 @@ export component SystemWindow inherits Window {
     callback action(string);
     VerticalLayout {
         spacing: 0px;
+        DialogHeader { title: root.title; }
         VerticalLayout {
-        padding: 18px; padding-left: 24px; padding-right: 24px; spacing: 14px;
+        padding: 18px; padding-top: 6px; padding-left: 24px; padding-right: 24px; spacing: 14px;
         // 页签按内容宽度靠左排列，不再被拉伸成宽窄不一的四段。
         HorizontalLayout {
             spacing: 8px; alignment: start;

@@ -1,6 +1,13 @@
 import { Tokens } from "theme.slint";
 import { WorkbenchIcon } from "workbench_components.slint";
 
+export component DialogHeader inherits Rectangle {
+    in property <string> title;
+    height: 28px;
+    background: Tokens.dark ? Tokens.rail : #f9f9fc;
+    Text { x: 24px; width: parent.width - 48px; height: parent.height; text: root.title; color: Tokens.ink; font-size: Tokens.text-subtitle; font-weight: 600; vertical-alignment: center; }
+}
+
 export component DialogFooter inherits Rectangle {
     in property <string> status;
     // 状态语气：info（说明，蓝/中性）、success（完成，绿）、warning（需注意，琥珀）、error（失败，红）。
@@ -8,8 +15,8 @@ export component DialogFooter inherits Rectangle {
     private property <color> tone-ink: tone == "success" ? Tokens.done : tone == "error" ? Tokens.fail : tone == "info" ? Tokens.info : Tokens.warn;
     private property <color> tone-icon-ink: tone == "info" ? Tokens.info : root.tone-ink;
     private property <string> tone-icon: tone == "success" ? "completed" : tone == "info" ? "info" : tone == "warning" ? "notices" : "failed";
-    height: 64px;
-    background: Tokens.rail;
+    height: 48px;
+    background: Tokens.dark ? Tokens.rail : #f9f9fc;
     Rectangle { x: 0px; y: 0px; width: parent.width; height: 1px; background: Tokens.line; }
     HorizontalLayout {
         x: 24px; y: 1px; width: parent.width - 48px; height: parent.height - 1px; spacing: Tokens.control-gap;

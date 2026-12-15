@@ -1,6 +1,5 @@
-import { LineEdit } from "std-widgets.slint";
-import { Tokens, AppButton, HotCheckBox, FieldLabel, WorkbenchIcon, HotScrollView, HotComboBox } from "theme.slint";
-import { DialogFooter } from "dialog_components.slint";
+import { HotLineEdit as LineEdit, Tokens, AppButton, HotCheckBox, FieldLabel, WorkbenchIcon, HotScrollView, HotComboBox } from "theme.slint";
+import { DialogHeader, DialogFooter } from "dialog_components.slint";
 
 export component ServiceSettingsWindow inherits Window {
     icon: @image-url("../../assets/app-icon.png");
@@ -42,13 +41,14 @@ export component ServiceSettingsWindow inherits Window {
     }
     VerticalLayout {
         spacing: 0px;
+        DialogHeader { title: root.title; }
         HotScrollView {
             horizontal-scrollbar-policy: always-off;
             viewport-width: self.width;
             // 内容顶端对齐：窗口变高时不再把多余高度平均塞进标签与输入框之间。
             // 每个“标签 + 控件”成组（6px），组与组之间 14px，标签统一用 FieldLabel。
             VerticalLayout {
-                padding: 24px; spacing: 14px; alignment: start;
+                padding: 24px; padding-top: 12px; spacing: 14px; alignment: start;
                 if root.key-status != "": Rectangle {
                     background: Tokens.info-surface; border-radius: Tokens.card-radius;
                     // 与详情页诊断横幅同样带一圈同色系细边，浅色画布上不会“消失”。

@@ -1,6 +1,5 @@
-import { Tokens, AppButton, HotSwitch, HotLineEdit, HotScrollView, HotComboBox, FadePanel } from "theme.slint";
+import { Tokens, AppButton, HotSwitch, HotLineEdit, HotScrollView, HotComboBox, FadePanel, SegmentedControl } from "theme.slint";
 import { DialogFooter } from "dialog_components.slint";
-import { NavigationItem } from "workbench_components.slint";
 import { SiteRulesEditor, SiteRuleRow } from "site_rules.slint";
 export { SiteRuleRow } from "site_rules.slint";
 
@@ -10,7 +9,7 @@ export struct SettingField { key: string, label: string, hint: string, value: st
 export component SettingsWindow inherits Window {
     icon: @image-url("../../assets/app-icon.png");
     title: "设置"; default-font-family: Tokens.type-face; default-font-size: Tokens.text-body;
-    background: Tokens.dialog;
+    background: Tokens.canvas;
     preferred-width: 880px; preferred-height: 700px; min-width: 640px; min-height: 360px;
     in property <[string]> groups;
     in property <[SettingField]> fields;
@@ -29,29 +28,26 @@ export component SettingsWindow inherits Window {
     callback site-rule-action(int, string);
     VerticalLayout {
         spacing: 0px;
-        HorizontalLayout {
+        VerticalLayout {
             spacing: 0px;
             Rectangle {
-            width: 172px; background: Tokens.rail;
-            nav-scroll := HotScrollView {
-                width: parent.width; height: parent.height; horizontal-scrollbar-policy: always-off;
-                VerticalLayout {
-                    padding: 12px; padding-top: 20px; padding-right: root.groups.length * 40px + 20px > nav-scroll.visible-height ? 18px : 12px; spacing: 4px;
-                    Text { text: "设置"; color: Tokens.ink; font-size: Tokens.text-subtitle; font-weight: 600; height: 36px; vertical-alignment: center; }
-                    for group in root.groups: NavigationItem {
-                        label: group; active: root.selected-group == group; show-count: false; enabled: !root.busy;
-                        icon: group == "通用" ? "settings" : group == "下载" ? "running" : group == "计划" ? "queued" : group == "浏览器" ? "extension" : group == "媒体" ? "media" : "security";
-                        clicked => { root.selected-group = group; root.group-selected(group); }
+                height: 48px; background: Tokens.dark ? Tokens.rail : #f9f9fc;
+                HorizontalLayout {
+                    padding-left: 24px; padding-right: 24px; spacing: 24px;
+                    Text { text: "设置"; color: Tokens.ink; font-size: Tokens.text-subtitle; font-weight: 600; vertical-alignment: center; }
+                    SegmentedControl {
+                        labels: root.groups; enabled: !root.busy;
+                        current: root.selected-group == "通用" ? 0 : root.selected-group == "下载" ? 1 : root.selected-group == "计划" ? 2 : root.selected-group == "浏览器" ? 3 : root.selected-group == "媒体" ? 4 : 5;
+                        y: (parent.height - self.height) / 2;
+                        horizontal-stretch: 1; a11y-label: "设置分组";
+                        selected(index) => { root.selected-group = root.groups[index]; root.group-selected(root.groups[index]); }
                     }
                 }
             }
-            }
-            Rectangle { width: 1px; background: Tokens.line; }
             VerticalLayout {
-            padding: 20px; padding-left: 24px; padding-right: 24px; spacing: 14px;
+            padding: 12px; padding-left: 24px; padding-right: 24px; spacing: 8px;
             VerticalLayout {
                 spacing: 6px;
-                Text { text: root.selected-group; color: Tokens.ink; font-size: Tokens.text-title; font-weight: 600; }
                 Text { text: root.description; color: Tokens.muted; font-size: Tokens.text-caption; wrap: word-wrap; }
             }
             FadePanel {

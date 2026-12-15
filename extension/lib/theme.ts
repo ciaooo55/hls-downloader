@@ -59,8 +59,8 @@ export const THEME_BASE_CSS = `
 .hlsd-button:active:not(:disabled){transform:scale(.975)}.hlsd-button.primary:active:not(:disabled){background:var(--primary-pressed)}.hlsd-button.subtle:active:not(:disabled){background:var(--surface-3)}
 .hlsd-button:disabled{opacity:.45;cursor:default}
 .hlsd-button.busy:disabled{opacity:1;cursor:progress}
-.hlsd-button.primary{background:var(--primary);color:var(--on-primary);box-shadow:inset 0 1px 0 rgba(255,255,255,.22),0 1px 2px var(--shadow),0 4px 12px color-mix(in srgb,var(--primary) 26%,transparent)}
-.hlsd-button.primary:hover:not(:disabled){background:var(--primary-hover);box-shadow:inset 0 1px 0 rgba(255,255,255,.26),0 2px 6px var(--shadow),0 6px 16px color-mix(in srgb,var(--primary) 30%,transparent)}
+.hlsd-button.primary{background:var(--primary);color:var(--on-primary);box-shadow:none}
+.hlsd-button.primary:hover:not(:disabled){background:var(--primary-hover);box-shadow:none}
 .hlsd-button.subtle{background:transparent;color:var(--muted)}
 .hlsd-button.subtle:hover:not(:disabled){background:var(--surface-hover);color:var(--text)}
 .hlsd-button.active{background:color-mix(in srgb,var(--green) 16%,var(--surface-3));color:var(--green-ink);border-color:color-mix(in srgb,var(--green) 36%,transparent)}

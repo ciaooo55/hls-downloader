@@ -1,13 +1,13 @@
-import { LineEdit, TextEdit, SpinBox } from "std-widgets.slint";
-import { Tokens, AppButton, FieldLabel, HotCheckBox, HotScrollView, HotComboBox, Panel, WorkbenchIcon, FocusRing, PressSurface } from "theme.slint";
-import { DialogFooter } from "dialog_components.slint";
+import { TextEdit, SpinBox } from "std-widgets.slint";
+import { HotLineEdit as LineEdit, Tokens, AppButton, FieldLabel, HotCheckBox, HotScrollView, HotComboBox, Panel, WorkbenchIcon, FocusRing, PressSurface } from "theme.slint";
+import { DialogHeader, DialogFooter } from "dialog_components.slint";
 
 export component TaskEditorWindow inherits Window {
     icon: @image-url("../../assets/app-icon.png");
     title: root.mode == "batch" ? "批量添加" : root.mode == "curl" ? "导入 cURL" : "新建下载";
     default-font-family: Tokens.type-face;
     default-font-size: Tokens.text-body;
-    background: Tokens.dialog;
+    background: Tokens.canvas;
     preferred-width: 720px; preferred-height: root.mode == "new" ? 500px : 520px;
     min-width: 460px; min-height: 360px;
     in-out property <string> mode: "new";
@@ -56,11 +56,12 @@ export component TaskEditorWindow inherits Window {
     callback url-edited(string);
     VerticalLayout {
         spacing: 0px;
+        DialogHeader { title: root.title; }
         HotScrollView {
             horizontal-scrollbar-policy: always-off;
             viewport-width: self.width;
             VerticalLayout {
-                padding: 20px; padding-left: 24px; padding-right: 24px; spacing: 14px; alignment: start;
+                padding: 20px; padding-top: 8px; padding-left: 24px; padding-right: 24px; spacing: 14px; alignment: start;
                 // 核心高频项放进首屏主卡片，减少视觉干扰。
                 Panel {
                     VerticalLayout {
@@ -142,18 +143,20 @@ export component TaskEditorWindow inherits Window {
                             LineEdit { enabled: !root.busy; height: Tokens.control-height; text <=> root.download-dir; accessible-label: "保存位置"; Tooltip { text: @markdown("\{root.download-dir}"); } }
                             AppButton { label: "浏览…"; icon: "folder"; enabled: !root.busy; clicked => { root.action("folder"); } }
                         }
-                        if root.mode == "new": HorizontalLayout {
-                            spacing: Tokens.control-gap;
-                            FieldLabel { label: "文件名"; width: 80px; }
-                            LineEdit {
-                                enabled: !root.busy; height: Tokens.control-height; text <=> root.filename;
-                                accessible-label: "文件名"; placeholder-text: "留空自动确定";
-                                edited(_) => { root.suggested-filename = false; }
-                            }
-                        }
                         if root.mode != "batch": HorizontalLayout {
-                            spacing: Tokens.control-gap;
-                            FieldLabel { label: "类型"; width: 80px; }
+                            spacing: 12px;
+                            if root.mode == "new": VerticalLayout {
+                                spacing: 6px;
+                                FieldLabel { label: "文件名"; }
+                                LineEdit {
+                                    enabled: !root.busy; height: Tokens.control-height; text <=> root.filename;
+                                    accessible-label: "文件名"; placeholder-text: "留空自动确定";
+                                    edited(_) => { root.suggested-filename = false; }
+                                }
+                            }
+                            VerticalLayout {
+                            spacing: 6px;
+                            FieldLabel { label: "类型"; }
                             HotComboBox { enabled: !root.busy;
                                 height: Tokens.control-height;
                                 model: ["自动识别", "普通文件", "HLS", "DASH", "直播"];
@@ -161,6 +164,7 @@ export component TaskEditorWindow inherits Window {
                                 current-index: root.kind == "直播" ? 4 : root.kind == "DASH" ? 3 : root.kind == "HLS" ? 2 : root.kind == "普通文件" ? 1 : 0;
                                 changed bound => { self.current-index = root.kind == "直播" ? 4 : root.kind == "DASH" ? 3 : root.kind == "HLS" ? 2 : root.kind == "普通文件" ? 1 : 0; }
                                 selected(value) => { root.kind = value; root.manual-kind = true; }
+                            }
                             }
                         }
                         if root.mode != "batch" && root.variants.length > 0: HorizontalLayout { spacing: Tokens.control-gap; FieldLabel { label: "清晰度"; width: 80px; } HotComboBox { enabled: !root.busy; height: Tokens.control-height; model: root.variants; current-index <=> root.variant-index; } }

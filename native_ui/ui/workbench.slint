@@ -432,7 +432,7 @@ export component WorkbenchWindow inherits Window {
                                 Text {
                                     text: root.heading;
                                     color: Tokens.ink;
-                                    font-size: Tokens.text-title;
+                                    font-size: root.viewport-width >= 1100px ? 29px : Tokens.text-title;
                                     font-weight: 700;
                                     vertical-alignment: center;
                                     max-width: root.viewport-width < 1080px ? 96px : 160px;
@@ -546,9 +546,9 @@ export component WorkbenchWindow inherits Window {
                                 // 切换左侧筛选（标题变化）时列表淡入一次；reduce-motion 时不做（FadePanel 内部处理）。
                                 FadePanel {
                                     page: root.heading;
-                                    background: Tokens.dark ? transparent : Tokens.surface;
+                                    background: Tokens.surface;
                                     border-radius: Tokens.card-radius;
-                                    border-width: Tokens.dark ? 0px : 1px;
+                                    border-width: 0px;
                                     border-color: Tokens.hairline;
                                     horizontal-stretch: 1;
                                     vertical-stretch: 1;
@@ -561,7 +561,7 @@ export component WorkbenchWindow inherits Window {
                                                 // 表头栏；没有任务时整条收起（空状态上方不留多余的表头和禁用全选框）。
                                                 Rectangle {
                                                     height: root.tasks.length > 0 ? 36px : 0px;
-                                                    background: Tokens.dark ? Tokens.canvas : Tokens.surface;
+                                                    background: Tokens.surface;
                                                     visible: root.tasks.length > 0;
                                                     HorizontalLayout {
                                                         spacing: 0px;
@@ -652,8 +652,7 @@ export component WorkbenchWindow inherits Window {
                                                             private property <bool> drag-source: root.drag-source-index == index && root.drag-target-index >= 0;
                                                             if Tokens.dark: Rectangle {
                                                                 x: 8px; y: 4px; width: parent.width - 16px; height: root.row-height - 8px;
-                                                                background: Tokens.surface; border-radius: Tokens.card-radius;
-                                                                border-width: 1px; border-color: Tokens.line;
+                                                                background: Tokens.surface-2; border-radius: Tokens.row-radius;
                                                             }
                                                             if !Tokens.dark && index > 0 && !row.selected && !row-item.prev-selected: Rectangle {
                                                                 x: 12px; y: 0px; width: parent.width - 24px; height: 1px; background: Tokens.hairline;

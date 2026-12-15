@@ -34,14 +34,14 @@ export global Tokens {
     out property <color> rail: dark ? #1c1c1e : #f2f2f7;
     out property <color> canvas: dark ? #111113 : #f2f2f7;
     out property <color> surface: dark ? #242426 : #ffffff;
-    out property <color> dialog: dark ? #1c1c1e : #f9f9fc;
+    out property <color> dialog: surface;
     out property <color> surface-2: dark ? #1c1c1e : #f2f2f7;
     out property <color> surface-3: dark ? #303034 : #e5e5ea;
     // 无底色控件的悬停/按下（半透明叠加）。
     out property <color> control-hover: dark ? #ffffff14 : #0000000d;
     out property <color> control-pressed: dark ? #ffffff1f : #00000017;
     // 有底色按钮（macOS push button）。
-    out property <color> control-fill: dark ? #303034 : #ffffff;
+    out property <color> control-fill: dark ? #303034 : #f2f2f7;
     out property <color> control-fill-hover: dark ? #3a3a3e : #fbfbfd;
     out property <color> control-fill-pressed: dark ? #252528 : #ececf0;
     out property <color> control-stroke: dark ? #ffffff12 : #0000001f;
@@ -96,9 +96,9 @@ export global Tokens {
     out property <color> info-surface: info-bg;
 
     out property <color> media-ink: accent;
-    out property <color> archive-ink: accent;
-    out property <color> program-ink: accent;
-    out property <color> document-ink: accent;
+    out property <color> archive-ink: dark ? #d0b2ff : #8248b2;
+    out property <color> program-ink: dark ? #6be19a : #248555;
+    out property <color> document-ink: dark ? #ffca6b : #956800;
 
     out property <color> cinema-bg: #07090d;
     out property <color> cinema-bar: #121722;
@@ -292,10 +292,10 @@ export component AppButton inherits Rectangle {
             : root.checked ? (root.down ? Tokens.accent-soft.darker(0.15) : Tokens.accent-soft)
             : root.flat ? (root.down ? (root.inverse ? Tokens.on-accent-pressed : Tokens.control-pressed) : root.hover ? (root.inverse ? Tokens.on-accent-hover : Tokens.control-hover) : transparent)
             : (root.down ? Tokens.control-fill-pressed : root.hover ? Tokens.control-fill-hover : Tokens.control-fill);
-        border-width: root.flat || root.primary || root.checked ? 0px : 1px;
+        border-width: 0px;
         border-color: Tokens.control-stroke;
-        drop-shadow-offset-y: root.flat || root.checked || root.down ? 0px : 1px;
-        drop-shadow-blur: root.flat || root.checked || root.down ? 0px : 2px;
+        drop-shadow-offset-y: 0px;
+        drop-shadow-blur: 0px;
         drop-shadow-color: root.primary ? (root.danger ? Tokens.fail-fill : Tokens.accent-fill).with-alpha(0.35) : Tokens.shadow;
         animate background { duration: Tokens.motion-fast; easing: cubic-bezier(0.32, 0.72, 0, 1); }
     }
@@ -575,8 +575,34 @@ export component FieldLabel inherits Text {
     vertical-alignment: center;
 }
 
-export component HotLineEdit inherits LineEdit {
+// Keep Slint's native editing, password reveal, clipboard and accessibility;
+// only clip its square 1px frame into the design's rounded, filled field.
+export component HotLineEdit inherits Rectangle {
+    in-out property <string> text <=> input.text;
+    in property <bool> enabled <=> input.enabled;
+    in property <bool> read-only <=> input.read-only;
+    in property <string> placeholder-text <=> input.placeholder-text;
+    in property <InputType> input-type <=> input.input-type;
+    in property <TextHorizontalAlignment> horizontal-alignment <=> input.horizontal-alignment;
+    in property <length> font-size <=> input.font-size;
+    out property <bool> has-focus: input.has-focus;
+    callback edited <=> input.edited;
+    callback accepted <=> input.accepted;
+    forward-focus: input;
+    min-width: input.min-width;
+    min-height: input.min-height;
     height: Tokens.control-height;
+    horizontal-stretch: 1;
+    vertical-stretch: 0;
+    FocusRing { x: -3px; y: -3px; width: root.width + 6px; height: root.height + 6px; shown: input.has-focus; }
+    Rectangle {
+        width: root.width; height: root.height;
+        border-radius: Tokens.control-radius; clip: true;
+        input := LineEdit {
+            x: -1px; y: -1px; width: parent.width + 2px; height: parent.height + 2px;
+            accessible-label: root.accessible-label;
+        }
+    }
 }
 
 export component HotCheckBox inherits Rectangle {
@@ -756,7 +782,7 @@ export component FadePanel inherits Rectangle {
 export component Panel inherits Rectangle {
     border-radius: Tokens.card-radius;
     background: Tokens.surface;
-    border-width: 1px;
+    border-width: 0px;
     border-color: Tokens.hairline;
     @children
 }
