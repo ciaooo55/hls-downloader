@@ -468,12 +468,28 @@ def run(args):
                 check('exceptions HTTP 403 visible classified failure and same-task recovery', lambda: http_failure(403, '/expired'))
                 check('exceptions HTTP 404 visible classified failure and same-task recovery', lambda: http_failure(404, '/missing'))
 
+                def published_files():
+                    if not (root/'downloads').exists():
+                        return {}
+                    return {p.name: hashlib.sha256(p.read_bytes()).digest()
+                            for p in (root/'downloads').iterdir() if p.is_file()}
+
+                def assert_unpublished(failed, before):
+                    # A failed task can retain its private payload for a retry.
+                    output = Path(failed['output_path'])
+                    if output.is_file():
+                        cache = root/'downloads'/'.hls-tasks'/failed['task_id']/'payload.downloading'
+                        assert output.resolve() == cache.resolve(), failed
+                    assert not (root/'downloads'/failed['filename']).exists(), failed
+                    assert published_files() == before, failed
+
                 def login_media():
+                    before = published_files()
                     task = create(base+'/login.mp4', filename=uuid.uuid4().hex+'.mp4', mime_type='video/mp4')
                     action(task, 'start')
                     failed = terminal(task)
                     assert failed['status'] == 'failed' and 'HTML' in failed['error_message'], failed
-                    assert not Path(failed['output_path']).is_file(), failed
+                    assert_unpublished(failed, before)
                     action(failed, 'delete_files')
                     return {'error': failed['error_message'], 'media_file_not_published': True}
 
@@ -501,11 +517,12 @@ def run(args):
                 check('exceptions invalid save directory fails clearly and valid directory recovers', invalid_directory)
 
                 def broken_transfer():
+                    before = published_files()
                     task = create(base+'/broken')
                     action(task, 'start')
                     failed = terminal(task)
                     assert failed['status'] == 'failed' and failed.get('error_message') and failed.get('error_hint'), failed
-                    assert not Path(failed['output_path']).is_file(), failed
+                    assert_unpublished(failed, before)
                     broken_enabled.clear()
                     action(failed, 'retry')
                     recovered = terminal(task)

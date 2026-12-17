@@ -2497,12 +2497,24 @@ fn refreshed_url_resumes_paused_task_and_publishes_new_response() {
         })
         .unwrap();
 
-    coordinator
-        .dispatch(CoreCommand::TaskAction {
+    // The UI can submit a new address before the paused worker retires.
+    coordinator.active.lock().unwrap().insert("task-1".into());
+    let (tx, rx) = std::sync::mpsc::channel();
+    *coordinator.worker_wait_started.lock().unwrap() = Some(tx);
+    let runner = coordinator.clone();
+    let refresh = thread::spawn(move || {
+        runner.dispatch(CoreCommand::TaskAction {
             task_id: "task-1".into(),
             action: format!("refresh:http://{address}/signed.bin"),
         })
-        .unwrap();
+    });
+    rx.recv_timeout(Duration::from_secs(3)).unwrap();
+    assert_eq!(
+        coordinator.lock().unwrap().task_spec("task-1").unwrap().url,
+        original.url
+    );
+    coordinator.active.lock().unwrap().remove("task-1");
+    refresh.join().unwrap().unwrap();
 
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
     loop {

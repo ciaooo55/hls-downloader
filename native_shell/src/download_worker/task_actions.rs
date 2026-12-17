@@ -143,32 +143,7 @@ pub(super) fn refresh_task_request(
     if coordinator.lock()?.task_spec(task_id).is_none() {
         return Err(format!("unknown task {task_id}"));
     }
-    let mut events = Vec::new();
-    if coordinator.worker_is_active(task_id)? {
-        let (can_pause, is_terminal) = coordinator
-            .lock()?
-            .snapshot(task_id)
-            .map(|task| {
-                let can_pause = task.available_actions.iter().any(|item| item == "pause");
-                let is_terminal = matches!(
-                    task.status.as_str(),
-                    "completed" | "done" | "failed" | "canceled" | "cancelled"
-                );
-                (can_pause, is_terminal)
-            })
-            .unwrap_or((false, false));
-        if can_pause {
-            events.extend(coordinator.dispatch_inner(CoreCommand::TaskAction {
-                task_id: task_id.to_string(),
-                action: "pause".into(),
-            })?);
-            coordinator.wait_for_worker_stop(task_id)?;
-        } else if is_terminal {
-            coordinator.wait_for_worker_stop(task_id)?;
-        } else {
-            return Err("当前任务正在录制直播且不支持暂停，请先停止录制后再更新地址".into());
-        }
-    }
+    let mut events = coordinator.pause_active_worker_before_refresh(task_id)?;
     let current = coordinator
         .lock()?
         .task_spec(task_id)

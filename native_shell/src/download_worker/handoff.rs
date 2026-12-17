@@ -257,7 +257,7 @@ impl CoreCoordinator {
         spec
     }
 
-    fn pause_active_worker_before_refresh(
+    pub(super) fn pause_active_worker_before_refresh(
         &self,
         task_id: &str,
     ) -> Result<Vec<EventEnvelope>, String> {
@@ -265,16 +265,17 @@ impl CoreCoordinator {
         if !self.worker_is_active(task_id)? {
             return Ok(events);
         }
-        let (can_pause, is_terminal) = self
+        let (can_pause, stopping) = self
             .lock()?
             .snapshot(task_id)
             .map(|task| {
                 let can_pause = task.available_actions.iter().any(|item| item == "pause");
-                let is_terminal = matches!(
+                // 暂停状态会先通知界面，旧 worker 可能还在保存断点。
+                let stopping = matches!(
                     task.status.as_str(),
-                    "completed" | "done" | "failed" | "canceled" | "cancelled"
+                    "paused" | "completed" | "done" | "failed" | "canceled" | "cancelled"
                 );
-                (can_pause, is_terminal)
+                (can_pause, stopping)
             })
             .unwrap_or((false, false));
         if can_pause {
@@ -282,12 +283,10 @@ impl CoreCoordinator {
                 task_id: task_id.to_string(),
                 action: "pause".into(),
             })?);
-            self.wait_for_worker_stop(task_id)?;
-        } else if is_terminal {
-            self.wait_for_worker_stop(task_id)?;
-        } else {
+        } else if !stopping {
             return Err("当前任务正在录制直播且不支持暂停，请先停止录制后再刷新地址".into());
         }
+        self.wait_for_worker_stop(task_id)?;
         Ok(events)
     }
 
