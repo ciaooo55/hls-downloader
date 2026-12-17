@@ -52,6 +52,10 @@ jobs:
           $manifestPath = "$root/candidate/ARTIFACT-MANIFEST.json"
           $manifest = Get-Content $manifestPath -Raw -Encoding utf8 | ConvertFrom-Json
           if ($manifest.source_commit -ne $run.head_sha) { throw 'Candidate source identity mismatch.' }
+          $installer = (Resolve-Path -LiteralPath (Join-Path "$root/candidate" $manifest.artifacts.exe.path)).Path
+          if ((Get-FileHash -LiteralPath $installer -Algorithm SHA256).Hash.ToLowerInvariant() -ne $manifest.artifacts.exe.sha256) { throw 'Candidate EXE hash mismatch.' }
+          "HLS_TEST_UPDATE_EXE=$installer" >> $env:GITHUB_ENV
+          "HLS_TEST_UPDATE_VERSION=$($manifest.product_version)" >> $env:GITHUB_ENV
           $portable = Join-Path "$root/candidate" $manifest.artifacts.portable.path
           if ((Get-FileHash $portable -Algorithm SHA256).Hash.ToLowerInvariant() -ne $manifest.artifacts.portable.sha256) { throw 'Portable hash mismatch.' }
           Expand-Archive -LiteralPath $portable -DestinationPath '.tool-cache/test-tmp/candidate-native-image'

@@ -408,10 +408,9 @@ fn an_install_result_interrupted_mid_publish_is_still_reported() {
 
 #[cfg(windows)]
 #[test]
-fn real_exe_identity_is_verified_when_fixture_is_configured() {
-    let Some(path) = std::env::var_os("HLS_TEST_UPDATE_EXE").map(PathBuf::from) else {
-        return;
-    };
+#[ignore = "requires the candidate EXE and version from the package manifest"]
+fn real_exe_identity_matches_candidate_manifest() {
+    let path = PathBuf::from(std::env::var_os("HLS_TEST_UPDATE_EXE").unwrap());
     let version = std::env::var("HLS_TEST_UPDATE_VERSION").unwrap();
     let identity = read_exe_identity(&path).unwrap();
     validate_installer_identity_fields(&identity, &version).unwrap();
