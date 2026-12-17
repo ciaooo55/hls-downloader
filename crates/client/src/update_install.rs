@@ -528,7 +528,7 @@ fn read_exe_identity(path: &Path) -> Result<InstallerIdentity, String> {
         let end = data.as_ptr() as usize + size as usize;
         if ok == 0
             || start < data.as_ptr() as usize
-            || start % 2 != 0
+            || !start.is_multiple_of(2)
             || count == 0
             || count > end.saturating_sub(start) / 2
         {

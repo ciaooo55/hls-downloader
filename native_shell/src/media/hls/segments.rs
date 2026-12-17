@@ -55,7 +55,7 @@ pub(super) fn validate_vod_ts(
                 continue;
             }
             if !size.is_multiple_of(PACKET as u64)
-                || sample.chunks_exact(PACKET).any(|p| p[0] != 0x47)
+                || sample.as_chunks::<PACKET>().0.iter().any(|p| p[0] != 0x47)
             {
                 invalid.push(entry);
                 continue;
@@ -72,7 +72,9 @@ pub(super) fn validate_vod_ts(
                 if fraction < 0.25
                     && (whole
                         || sample
-                            .chunks_exact(WINDOW)
+                            .as_chunks::<WINDOW>()
+                            .0
+                            .iter()
                             .all(|window| ts_clock_range(window).is_some()))
                 {
                     short.push(entry);
