@@ -129,6 +129,11 @@ class NativeWorkbenchAccessibilityTests(unittest.TestCase):
                 _FakeButton("新建下载", self._rect(width - 400, 45, width - 300, 73)),
                 _FakeButton("更多", self._rect(width - 260, 45, width - 232, 73), on_invoke=toggle_menu),
             ]
+            if width >= 1100:
+                items.extend([
+                    _FakeButton("批量添加", self._rect(220, 74, 305, 98)),
+                    _FakeButton("导入 cURL", self._rect(310, 74, 405, 98)),
+                ])
             if state["open"]:
                 # The closed menu is hidden, so its entries leave the accessibility tree,
                 # as do entries below the fold of a menu that has not been scrolled.
@@ -149,6 +154,7 @@ class NativeWorkbenchAccessibilityTests(unittest.TestCase):
     def test_toolbar_layout_reaches_menu_actions_and_closes_menu(self):
         state = {"open": False}
         window = self._workbench(1400, self._menu(900), state)
+        self.assertFalse(a11y.more_menu_is_open(window))
         locations = a11y.toolbar_layout(window, self._rect(0, 0, 1400, 820))
         self.assertEqual(locations, {
             "新建下载": "toolbar",

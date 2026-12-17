@@ -75,9 +75,9 @@ MORE_MENU = '更多'
 TOOLBAR_ACTIONS = ('新建下载', MORE_MENU)
 # Reached through the "更多" menu; the R4 toolbar has no direct buttons for them.
 MENU_ACTIONS = ('导入任务…', '导出全部任务…', '设置… (Ctrl+,)')
-# Entries that are enabled whenever the menu is open and disabled while it is closed. They span the
-# menu from top to bottom, so at least one is exposed at any scroll position.
-_MENU_PROBES = ('批量添加', '导入 cURL', '导入任务…', '导出全部任务…', '导出所选任务…',
+# Only menu-specific labels indicate an open menu. Wide windows also expose
+# 批量添加 and 导入 cURL as permanent toolbar shortcuts.
+_MENU_PROBES = ('导入任务…', '导出全部任务…', '导出所选任务…',
                 '管理队列…', '投屏到电视', '设置… (Ctrl+,)')
 
 
