@@ -94,6 +94,44 @@ export function cookieHeaderForUrl(cookies: ReplayCookie[], url: string): string
     .map(cookie => `${cookie.name}=${cookie.value}`).join('; ')
 }
 
+function parseCookieHeaderMap(header: string): Map<string, string[]> {
+  const map = new Map<string, string[]>()
+  for (const part of String(header || '').split(';')) {
+    const trimmed = part.trim()
+    if (!trimmed) continue
+    const eq = trimmed.indexOf('=')
+    const name = eq >= 0 ? trimmed.slice(0, eq).trim() : ''
+    const value = eq >= 0 ? trimmed.slice(eq + 1).trim() : trimmed
+    const bucket = map.get(name)
+    if (bucket) bucket.push(value)
+    else map.set(name, [value])
+  }
+  return map
+}
+
+/**
+ * Compare two HTTP `Cookie` headers for multiset equivalence across distinct
+ * cookie names while preserving relative order for duplicate cookie names.
+ * Avoids false mismatches when `browser.cookies.getAll` orders unpartitioned
+ * vs CHIPS/same-path cookies differently from the browser's creation-time order.
+ */
+export function cookieHeadersEquivalent(left: string, right: string): boolean {
+  const a = String(left || '').trim()
+  const b = String(right || '').trim()
+  if (a === b) return true
+  const leftMap = parseCookieHeaderMap(a)
+  const rightMap = parseCookieHeaderMap(b)
+  if (leftMap.size !== rightMap.size) return false
+  for (const [name, leftValues] of leftMap) {
+    const rightValues = rightMap.get(name)
+    if (!rightValues || rightValues.length !== leftValues.length) return false
+    for (let i = 0; i < leftValues.length; i++) {
+      if (leftValues[i] !== rightValues[i]) return false
+    }
+  }
+  return true
+}
+
 export function cookiePermissionHost(value = ''): string {
   const raw = String(value || '').trim().toLowerCase()
   if (!raw) return ''

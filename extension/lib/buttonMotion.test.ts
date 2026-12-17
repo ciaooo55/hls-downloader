@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
+import { CONTENT_STYLE } from './contentStyle'
+import { THEME_BASE_CSS } from './theme'
 
 /*
  * Button motion guards
@@ -137,11 +139,15 @@ describe('popup button motion', () => {
 })
 
 describe('reduced motion', () => {
-  it('disables transitions and animations in both surfaces', () => {
-    // The content script only killed transitions, so an animation would keep
-    // running for a user who asked for less motion.
-    expect(content).toContain('@media(prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}')
-    expect(popupCss).toContain('@media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }')
+  it('stops button motion, the sending spinner and disclosure transitions', () => {
+    for (const css of [CONTENT_STYLE, popupCss + THEME_BASE_CSS]) {
+      const reduced = css.split(/@media\s*\(prefers-reduced-motion:\s*reduce\)/)[1]
+      for (const selector of ['*', '*::before', '*::after']) {
+        expect(declares(reduced, selector, /transition:\s*none\s*!important/)).toBe(true)
+        expect(declares(reduced, selector, /animation:\s*none\s*!important/)).toBe(true)
+      }
+      expect(declares(reduced, 'button', /transform:\s*none\s*!important/)).toBe(true)
+    }
   })
 })
 
@@ -158,8 +164,6 @@ describe('pressed and in-flight states (slice 1 · round 2)', () => {
     }
     expect(css).toMatch(/button\[data-state=sending\]::before\{[^}]*animation:hlsd-overlay-spin/)
     expect(css).toContain('@keyframes hlsd-overlay-spin')
-    // 减少动态效果时整套覆盖层动画都被关闭（含新加的转圈）。
-    expect(css).toMatch(/prefers-reduced-motion:reduce\)\{\*\{transition:none!important;animation:none!important/)
   })
 })
 

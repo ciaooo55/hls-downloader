@@ -226,8 +226,6 @@ export component WorkbenchWindow inherits Window {
     in property <string> inspector-mirrors;
     in property <string> inspector-checksum;
     in property <string> inspector-checksum-tone;
-    in property <string> inspector-av;
-    in property <string> inspector-av-tone;
     in property <string> inspector-diagnostic;
     in property <string> inspector-diagnostic-hint;
     in property <string> inspector-logs;
@@ -519,9 +517,6 @@ export component WorkbenchWindow inherits Window {
                         for tool in [
                             { id: "new:batch", label: "批量添加", icon: "batch" },
                             { id: "new:curl", label: "导入 cURL", icon: "import" },
-                            { id: "resource_tools", label: "页面抓取", icon: "harvest" },
-                            { id: "resource:crawl", label: "抓站项目", icon: "network" },
-                            { id: "resource:zip", label: "ZIP 预览", icon: "archive" },
                             { id: "queues", label: "队列管理", icon: "queue" },
                             { id: "tool:cast", label: "投屏 / TVBox", icon: "cast" },
                             { id: "system:browser", label: "插件", icon: "extension" },
@@ -965,8 +960,6 @@ export component WorkbenchWindow inherits Window {
             mirrors: root.inspector-mirrors;
             checksum: root.inspector-checksum;
             checksum-tone: root.inspector-checksum-tone;
-            av: root.inspector-av;
-            av-tone: root.inspector-av-tone;
             diagnostic: root.inspector-diagnostic;
             diagnostic-hint: root.inspector-diagnostic-hint;
             logs: root.inspector-logs;
@@ -1083,9 +1076,6 @@ export component WorkbenchWindow inherits Window {
                         for item in [
                             { id: "new:batch", label: "批量添加", icon: "batch" },
                             { id: "new:curl", label: "导入 cURL", icon: "import" },
-                            { id: "resource_tools", label: "页面抓取", icon: "harvest" },
-                            { id: "resource:crawl", label: "抓站项目…", icon: "network" },
-                            { id: "resource:zip", label: "ZIP 预览…", icon: "archive" },
                             { id: "import", label: "导入任务…", icon: "import" },
                             { id: "export", label: root.selected-count > 0 ? "导出所选任务…" : "导出全部任务…", icon: "export" },
                         ]: AppButton {

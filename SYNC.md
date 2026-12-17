@@ -6,7 +6,7 @@
 
 - **同步序号** `#10`，核对日期 `2026-12-11`（UTC+8）。
 - **核对基线** `origin/main@4e523c24`（已正式发布 [v11.0.2](https://github.com/ciaooo55/hls-downloader/releases/tag/v11.0.2)）。改动通过 PR 同步；不直接推送 `main`。
-- **当前源码状态**：已整合 R4 原生界面与 Core 改进，保留本地字幕、TVBox、抓站、ZIP 预览和浏览器媒体移交；完整移除 BT。实现、采用取舍和实际验证见 [R4 整合记录](docs/architecture/download-first-review/r4-integration-20261208.md)。下述 PR #160–#192 记录属于历史版本。
+- **当前源码状态**：已整合 R4 原生界面与 Core 改进，保留本地字幕、TVBox 和浏览器媒体移交；完整移除 BT。实现、采用取舍和实际验证见 [R4 整合记录](docs/architecture/download-first-review/r4-integration-20261208.md)。下述 PR #160–#192 记录属于历史版本。
 - **发布基线**：`v11.0.2` 已在 `main@4e523c24` 完成同源 `v7 CI`、`Rust Security`、`Maintenance Security`、候选包（含 11.0.1 → 11.0.2 候选 MSI 升级与故障回滚）、浏览器接管回归、独立安装器回归、原生桌面与 30 分钟长稳压测以及[正式发布工作流](https://github.com/ciaooo55/hls-downloader/actions/runs/49406669670)。已下载并核对正式 MSI 的 SHA-256，并用它作为后续 MSI 升级基线；发布后 Windows 正式包复核见[当前验证状态](docs/validation/v7-verification.md)。
 - 上轮要求认领的浏览器媒体回归门禁 `CR-P1-5` 已合入。云端也已提交对 #160、#161 的独立复核。详见 [PR #163](https://github.com/ciaooo55/hls-downloader/pull/163)、[PR #164](https://github.com/ciaooo55/hls-downloader/pull/164) 和[云端复核回执](docs/sync/CLOUD_REPORT.md)。
 
@@ -22,7 +22,7 @@
 - **设计契约**：[`DESIGN.md`](DESIGN.md)（原生 Cupertino 控件与共享主题、560×360 最小逻辑窗口及双行紧凑任务、热弹窗与按需工具窗口、交互与发布契约）。
 - **功能对等与范围**：[`config/release/feature-parity.json`](config/release/feature-parity.json)（Windows x64 免费单核原生架构；`product_account_required: false`、`activation_required: false`；明确排除录屏、多平台、驱动接管、企业认证）。
 - **单核模块边界**：
-  - `native_shell`（Rust Core）：唯一任务状态机、网络/媒体/FTP/SFTP/爬虫传输引擎、SQLite 持久化、本地播放与投屏服务所有者；
+  - `native_shell`（Rust Core）：唯一任务状态机、网络/媒体/FTP/SFTP 传输引擎、SQLite 持久化、本地播放与投屏服务所有者；
   - `crates/protocol` + `crates/client`：版本化 Named Pipe 协议与共享客户端（禁止反向依赖 `hls-native-shell` / `rusqlite` / `russh`）；
   - `native_clients`：Native Host、CLI 与独立更新安装器；
   - `native_ui`（Rust + Slint Presenter）：主工作台与低延迟确认/进度/完成热窗口；
@@ -67,8 +67,8 @@
 
 - **开放非冲突模块（源码深度审计 + 回归补测 + 实锤修复）**：
   1. **FTP / SFTP 引擎**：`native_shell/src/ftp_engine.rs`、`native_shell/src/sftp_engine.rs`、`native_shell/src/sftp_live.rs`、`native_shell/src/sftp_loopback.rs`；
-  2. **免费版爬虫 / 远程 ZIP 预览 / 导入解析器**：`native_shell/src/crawl.rs`、`native_shell/src/zip_preview.rs`、`native_shell/src/metalink.rs`、`native_shell/src/link_file.rs`、`native_shell/src/curl_import.rs`；
-  3. **镜像 / 校验 / 安全扫描模块**：`native_shell/src/mirrors.rs`、`native_shell/src/checksum.rs`、`native_shell/src/av_scan.rs`；
+  2. **导入解析器**：`native_shell/src/metalink.rs`、`native_shell/src/link_file.rs`、`native_shell/src/curl_import.rs`；
+  3. **镜像 / 校验模块**：`native_shell/src/mirrors.rs`、`native_shell/src/checksum.rs`；
   4. **协议契约单测（不破坏既有 wire schema）**：`crates/protocol/src/*`。
 - **动工前约定**：开分支前请先在 `docs/sync/CLOUD_REPORT.md` 第三节登记 `cloud/<topic>` 与计划锁定文件清单，严格避开 `LOCKED_LOCAL` 与 `NEXT_LOCAL_PLANNED`。
 

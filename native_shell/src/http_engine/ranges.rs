@@ -340,7 +340,6 @@ pub(super) fn range_worker(
         match result {
             Ok(None) => {
                 scheduler.complete(active.id);
-                scheduler.note_success();
             }
             Ok(Some(response)) => {
                 let mut slot = failed.lock().unwrap_or_else(|err| err.into_inner());
@@ -650,6 +649,7 @@ pub(super) fn fetch_range(
         }
         let mut buffer = vec![0u8; WRITE_BATCH];
         let mut read_error = None;
+        let mut ramp_counted = false;
         let mut last_control = Instant::now() - Duration::from_millis(50);
         loop {
             // 网络 read 的实际块往往远小于 WRITE_BATCH，不能每次 read 都重新打开控制文件。
@@ -762,6 +762,12 @@ pub(super) fn fetch_range(
                 }
             }
             downloaded.fetch_add(take as u64, Ordering::SeqCst);
+            // 大分段不必全部写完才增加并发。每个已校验的 206 响应只计一次，
+            // 后续短读、限流和磁盘背压仍走原有退让逻辑。
+            if !ramp_counted && !waited_for_budget && cursor - request_start >= 512 * 1024 {
+                scheduler.note_success();
+                ramp_counted = true;
+            }
             if durable_checkpoint_due(
                 cursor.saturating_sub(durable_cursor),
                 completed.since_last_commit(),
@@ -789,6 +795,9 @@ pub(super) fn fetch_range(
                     job, file, completed, start, cursor,
                 )?);
             }
+            if !ramp_counted {
+                scheduler.note_success();
+            }
             return Ok(None);
         }
         persist_range_progress(job, file, completed, start, cursor)?;
@@ -797,7 +806,7 @@ pub(super) fn fetch_range(
             failed_attempts = 0;
             if read_error.is_some() || cursor <= response_end {
                 scheduler.note_congestion();
-            } else {
+            } else if !ramp_counted {
                 scheduler.note_success();
             }
             if read_error.is_some() {

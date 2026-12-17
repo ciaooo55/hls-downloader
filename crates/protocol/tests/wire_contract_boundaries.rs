@@ -145,24 +145,6 @@ fn sample_requests() -> Vec<(CorePipeRequest, &'static str, &'static str)> {
             "PlayerEmbed",
         ),
         (
-            CorePipeRequest::Crawl {
-                request_id: 1,
-                request: CrawlRequest::Get {
-                    project_id: secret(),
-                },
-            },
-            "crawl",
-            "Crawl",
-        ),
-        (
-            CorePipeRequest::PreviewZip {
-                request_id: 1,
-                source: secret(),
-            },
-            "preview_zip",
-            "PreviewZip",
-        ),
-        (
             CorePipeRequest::Hello {
                 protocol: secret(),
                 version: V7_PROTOCOL_VERSION,
@@ -337,7 +319,7 @@ fn sample_requests() -> Vec<(CorePipeRequest, &'static str, &'static str)> {
 #[test]
 fn every_request_variant_keeps_its_wire_tag_and_roundtrips_through_a_frame() {
     let samples = sample_requests();
-    assert_eq!(samples.len(), 25);
+    assert_eq!(samples.len(), 23);
     for (request, tag, _) in samples {
         assert_eq!(to_json(&request)["type"], tag);
         let decoded: CorePipeRequest = decode_message(&encode_message(&request).unwrap()).unwrap();
@@ -489,25 +471,6 @@ fn response_request_ids_and_tags_follow_the_contract() {
             "event_batch",
         ),
         (
-            CorePipeResponse::Crawl {
-                request_id: 1,
-                projects: vec![],
-            },
-            "crawl",
-        ),
-        (
-            CorePipeResponse::ZipPreview {
-                request_id: 1,
-                preview: ZipPreview {
-                    entries: vec![],
-                    archive_bytes: u64::MAX,
-                    metadata_bytes_read: 0,
-                    zip64: true,
-                },
-            },
-            "zip_preview",
-        ),
-        (
             CorePipeResponse::Events {
                 request_id: 1,
                 events: vec![],
@@ -628,7 +591,6 @@ fn minimal_settings_response_fills_documented_defaults() {
         ("download_subtitles", json!(true)),
         ("skip_ad_segments", json!(true)),
         ("hls_remux_ts_to_mp4", json!(true)),
-        ("av_scan_fail_on_threat", json!(true)),
         ("speed_limit_enabled", json!(false)),
         ("default_cookie_configured", json!(false)),
         ("proxy_url", json!("")),
@@ -649,87 +611,6 @@ fn minimal_settings_response_fills_documented_defaults() {
             "{required}"
         );
     }
-}
-
-#[test]
-fn crawl_spec_rejects_unknown_fields_and_defaults_missing_ones() {
-    let spec: CrawlSpec = serde_json::from_value(json!({"entry_url": "https://a.test/"})).unwrap();
-    assert_eq!(
-        spec,
-        CrawlSpec {
-            entry_url: "https://a.test/".into(),
-            ..CrawlSpec::default()
-        }
-    );
-    assert_eq!(spec.queue_id, DEFAULT_QUEUE_ID);
-    assert!(spec.same_origin);
-    assert_eq!(
-        (spec.max_depth, spec.max_pages, spec.page_concurrency),
-        (2, 500, 2)
-    );
-
-    assert!(serde_json::from_value::<CrawlSpec>(json!({"follow_external": true})).is_err());
-    assert!(serde_json::from_value::<CrawlSpec>(json!({"max_depth": -1})).is_err());
-    assert!(serde_json::from_value::<CrawlSpec>(json!({"max_pages": 4_294_967_296u64})).is_err());
-
-    let nested = json!({
-        "type": "crawl",
-        "request_id": 1,
-        "request": {"action": "create", "spec": {"same_origin": false, "unknown": 1}}
-    });
-    assert!(serde_json::from_value::<CorePipeRequest>(nested).is_err());
-}
-
-#[test]
-fn crawl_requests_keep_action_tags() {
-    for (request, action) in [
-        (
-            CrawlRequest::Create {
-                spec: CrawlSpec::default(),
-            },
-            "create",
-        ),
-        (CrawlRequest::List, "list"),
-        (
-            CrawlRequest::Get {
-                project_id: "p".into(),
-            },
-            "get",
-        ),
-        (
-            CrawlRequest::Pause {
-                project_id: "p".into(),
-            },
-            "pause",
-        ),
-        (
-            CrawlRequest::Resume {
-                project_id: "p".into(),
-            },
-            "resume",
-        ),
-        (
-            CrawlRequest::Enqueue {
-                project_id: "p".into(),
-                urls: vec![],
-            },
-            "enqueue",
-        ),
-        (
-            CrawlRequest::Sync {
-                project_id: "p".into(),
-            },
-            "sync",
-        ),
-    ] {
-        let wire = to_json(&request);
-        assert_eq!(wire["action"], action);
-        assert_eq!(
-            serde_json::from_value::<CrawlRequest>(wire).unwrap(),
-            request
-        );
-    }
-    assert!(serde_json::from_value::<CrawlRequest>(json!({"action": "delete"})).is_err());
 }
 
 #[test]

@@ -18,6 +18,10 @@ $topLevel = @($files | ForEach-Object {
     }
 })
 
+$internal = Join-Path $root 'internal'
+if (Test-Path -LiteralPath $internal -PathType Container) {
+    $files += @(Get-ChildItem -LiteralPath $internal -File)
+}
 $portable = $files | Where-Object { $_.Name -match 'Portable.*\.zip$' } | Select-Object -First 1
 $portableEntries = @()
 $groups = @{}
@@ -94,7 +98,7 @@ $report = [ordered]@{
 $out = Join-Path $root 'PACKAGE-SIZE-REPORT.json'
 [IO.File]::WriteAllText($out, ($report | ConvertTo-Json -Depth 8), [Text.UTF8Encoding]::new($false))
 
-$oversized = @($files | Where-Object { $_.Extension -in @('.exe', '.msi', '.zip') -and $_.Length -gt $limitBytes })
+$oversized = @($files | Where-Object { $_.Extension -in @('.exe', '.zip') -and $_.Length -gt $limitBytes })
 Write-Host "Candidate package size report: $out"
 $topLevel | Format-Table -AutoSize | Out-Host
 if ($groupReport.Count -gt 0) {

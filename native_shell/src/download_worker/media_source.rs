@@ -38,8 +38,17 @@ pub(crate) fn playable_http_total(paths: &TaskPaths, spec: &TaskSpec) -> Option<
     }
     let checkpoint = crate::range_cache::load_in(&paths.task_dir())?;
     let total = checkpoint.total.filter(|total| *total > 0)?;
+    // 换链后工作目录不变，旧数据不能挂载为新资源。
+    let key = checkpoint.resource_key.as_deref()?;
     if checkpoint.version != Some(2)
         || checkpoint.ranges.is_empty()
+        || checkpoint.ranges.iter().any(|&(_, end)| end >= total)
+        || spec
+            .expected_size
+            .is_some_and(|size| size > 0 && size != total)
+        || !std::iter::once(&spec.url)
+            .chain(&spec.mirrors)
+            .any(|url| crate::http_engine::transfer_url_key(url) == key)
         || paths.output.metadata().ok()?.len() != total
     {
         return None;
@@ -66,10 +75,13 @@ pub(super) fn mount_task_url(
     let completed = core
         .snapshot(task_id)
         .is_some_and(|task| matches!(task.status.as_str(), "completed" | "done"));
-    let published = resolved_task_output(&core, task_id, &paths);
     let url = if completed {
-        if !published.is_file() {
-            return Err("下载成品不存在".into());
+        let published = resolved_task_output(&core, task_id, &paths);
+        if !output_available(
+            &published,
+            core.store().output_identity(task_id)?.as_deref(),
+        ) {
+            return Err("下载成品已移除或被替换".into());
         }
         server.mount(&token, published);
         server.url_for(&token)
@@ -81,12 +93,7 @@ pub(super) fn mount_task_url(
         server.mount_growing(&token, paths.task_dir(), paths.output.clone(), total);
         server.url_for(&token)
     } else {
-        return Err(if completed {
-            "下载成品不存在"
-        } else {
-            "可播放的分片、音轨或文件字节范围尚未就绪；请稍候或等待下载完成"
-        }
-        .into());
+        return Err("可播放的分片、音轨或文件字节范围尚未就绪；请稍候或等待下载完成".into());
     };
     Ok(url)
 }

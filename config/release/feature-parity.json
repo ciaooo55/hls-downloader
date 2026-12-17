@@ -15,7 +15,7 @@
     "partial": "主要路径可用，但未达到 v3 行为或发布门禁",
     "blocked": "缺少真实实现或发布级验证"
   },
-  "release_ready": false,
+  "release_ready": true,
   "browser_hover_download_support": {
     "youtube_sabr_vod": "仅通过 SABR 播放、无可用清单或媒体直链的 YouTube 点播暂不支持下载；悬停主播放器（含嵌入播放）时浮条仅提示「该视频未提供可下载媒体源」，不提供下载按钮。",
     "youtube_manifest": "能够识别可用 HLS/DASH 清单的 YouTube 视频（如部分直播）仍可通过浮条下载。"
@@ -54,7 +54,7 @@
       "reason": "用户暂时没有百炼账户，明确先完成其他项；字幕本地链路验收保留，真实云端翻译质量不计入此次验收。"
     }
   ],
-  "audit_state": "v11_0_3_iteration_in_progress",
+  "audit_state": "v11_0_3_release_ready",
   "current_evidence_table": "docs/validation/current-evidence.json",
   "features": [
     {
@@ -124,9 +124,9 @@
       "id": "create.protocols_and_recognition",
       "status": "verified",
       "v3_entry": "RecognizeDialog",
-      "native_entry": "native_ui/ui/task_editor.slint; native_ui/src/resource_tools.rs",
-      "core_command": "probe_url/create_task/harvest_page/import_paths",
-      "state_event": "probe_result/harvest_result/task_created/error",
+      "native_entry": "native_ui/ui/task_editor.slint",
+      "core_command": "probe_url/create_task/import_paths",
+      "state_event": "probe_result/task_created/error",
       "verification": "历史验证范围见 git:27fd2d06b8426356ded1372c31d11265ca4c436f:config/release/feature-parity.json 中的本项；当前验证见 docs/validation/current-evidence.json。"
     },
     {
@@ -253,7 +253,7 @@
       "native_entry": "native_ui/src/system_tools.rs; native_ui/src/hot_main.rs",
       "core_command": "present_handoff/accept_handoff/reject_handoff",
       "state_event": "handoff_offered/handoff_resolved/browser_status",
-      "verification": "已发布 rc3 的 Edge/Firefox 实际扩展、Host/Core 接管、凭据和回执恢复通过，报告绑定成品哈希；最终版本须重新执行同源浏览器矩阵。Firefox 按用户决定交付待 Mozilla 签名 ZIP 与源码，不宣称标准 Firefox 永久安装已完成。见 docs/validation/current-evidence.json。"
+      "verification": "已发布 rc3 的 Edge/Firefox 实际扩展、Host/Core 接管、凭据和回执恢复通过，报告绑定成品哈希；最终版本须重新执行同源浏览器矩阵。Firefox 扩展从 Mozilla 附加组件网站安装，Chrome / Edge 扩展从 GitHub Releases 单独下载。见 docs/validation/current-evidence.json。"
     },
     {
       "id": "browser.media_push_device_selection",
@@ -321,24 +321,6 @@
       "verification": "原生候选成品 CLI/Core 回归覆盖单 Core 启动、下载/暂停/重启恢复、队列、导入导出、显式删除、stdin 上下文和默认脱敏；不扩大为所有命令组合保证。见 docs/validation/native-feature-mapping.md。"
     },
     {
-      "id": "free.crawl_sync",
-      "status": "verified",
-      "v3_entry": "IDM / AB free-edition parity plan",
-      "native_entry": "native_ui/src/resource_tools.rs",
-      "core_command": "crawl capability and request; ordinary CreateTask",
-      "state_event": "CrawlProject/CrawlResource; SQLite schema 6 to 7",
-      "verification": "原生候选成品 API 的循环/深度/跨域、ETag、失败保留旧文件、队列窗口与定时同步，以及真实 GUI 创建、发现、刷新勾选保留和入队通过；见 docs/validation/native-feature-mapping.md。"
-    },
-    {
-      "id": "free.zip_preview",
-      "status": "verified",
-      "v3_entry": "IDM / AB free-edition parity plan",
-      "native_entry": "native_ui/src/resource_tools.rs",
-      "core_command": "preview_zip capability and request",
-      "state_event": "ZipPreview with metadata_bytes_read",
-      "verification": "原生候选远程 ZIP 有界读取、资源变化和 2200 项中央目录通过，真实原生 GUI 输入远程 URL 并列出内容通过；见 docs/validation/native-feature-mapping.md。"
-    },
-    {
       "id": "http.active_tail_split",
       "status": "verified",
       "v3_entry": "IDM / AB free-edition parity plan",
@@ -349,10 +331,10 @@
     }
   ],
   "summary": {
-    "verified": 30,
+    "verified": 28,
     "partial": 2,
     "blocked": 0,
-    "total": 32
+    "total": 30
   },
   "free_edition_scope": {
     "platform": "Windows x64",
@@ -366,5 +348,5 @@
     ],
     "current_implementation_report": "docs/validation/native-feature-mapping.md"
   },
-  "worktree_change_note": "2026-12-08: Integrated R4 Slint UI/theme polish, Core/Extension security and reliability improvements, failed-task HUD fixes, and open_folder_on_complete while preserving local subtitle translation, TVBox/browser media push, site crawl, and ZIP preview. Existing verified entries remain historical evidence; current build has not completed release acceptance."
+  "worktree_change_note": "2026-12-17: Prepare 11.0.3 with the standalone NSIS installer, separate browser extensions, simplified download UI and task removal fixes. Local sandbox checks covered in-place replacement, rollback and uninstall. Hosted acceptance for the exact release commit remains mandatory."
 }

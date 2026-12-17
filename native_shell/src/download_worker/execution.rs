@@ -47,20 +47,28 @@ pub(super) fn run_task_with_throttle(
     replay_json: String,
 ) -> Result<(), String> {
     // 运行期间注册进程内控制令牌：引擎热路径不再每 50 ms 打开控制文件。
-    let _control_registration = TaskPaths::for_task(task_id, &spec)
-        .ok()
-        .map(|paths| crate::task_control::register(&paths.control));
+    let paths = TaskPaths::for_task(task_id, &spec)?;
+    let _control_registration = crate::task_control::register(&paths.control);
     // 运行期间登记任务路径：进度事件所需的文件事实由 worker 在取 Core 锁前采集。
-    let _facts_registration = TaskPaths::for_task(task_id, &spec).ok().map(|paths| {
-        crate::progress_facts::register(
-            crate::progress_facts::core_key(&core),
-            task_id,
-            paths,
-            &spec,
-        )
-    });
+    let _facts_registration = crate::progress_facts::register(
+        crate::progress_facts::core_key(&core),
+        task_id,
+        paths.clone(),
+        &spec,
+    );
+    // 清单任务要等合流后才能确定容器和最终扩展名。
+    if matches!(
+        spec.resource_kind,
+        crate::ResourceKind::File | crate::ResourceKind::Ftp | crate::ResourceKind::Sftp
+    ) && !spec.filename.trim().is_empty()
+        && !crate::output_path::provisional_extension(&paths.final_output)
+        && !spec.preserve_existing_output
+        && output_policy(&core).0 == "skip"
+        && paths.final_output.is_file()
+    {
+        return skip_existing_output(&core, task_id);
+    }
     if spec.local_source_path.is_some() {
-        let paths = TaskPaths::for_task(task_id, &spec)?;
         paths.prepare()?;
         let payload = copy_local_source_payload(&core, task_id, &paths, &spec)?;
         return complete_payload(&core, task_id, &paths, &payload, &spec);
@@ -72,7 +80,6 @@ pub(super) fn run_task_with_throttle(
         .collect();
     match spec.resource_kind {
         crate::ResourceKind::Hls | crate::ResourceKind::Live => {
-            let paths = TaskPaths::for_task(task_id, &spec)?;
             paths.prepare()?;
             let (downloaded, total) = current_progress(&core, task_id);
             mark_progress(&core, task_id, downloaded, total, "parsing", "parsing")?;
@@ -142,7 +149,6 @@ pub(super) fn run_task_with_throttle(
             complete_payload(&core, task_id, &paths, &merged, &spec)
         }
         crate::ResourceKind::Dash => {
-            let paths = TaskPaths::for_task(task_id, &spec)?;
             paths.prepare()?;
             let (downloaded, total) = current_progress(&core, task_id);
             mark_progress(&core, task_id, downloaded, total, "transfer", "downloading")?;
@@ -159,13 +165,14 @@ pub(super) fn run_task_with_throttle(
             let bandwidth = spec.preferred_bandwidth;
             let height = spec.preferred_height;
             let variant_id = spec.preferred_variant_id.clone();
-            let (download_subtitles, default_concurrency) = {
+            let (download_subtitles, default_concurrency, live_max_minutes) = {
                 let guard = core
                     .lock()
                     .map_err(|_| "v7 Core mutex poisoned".to_string())?;
                 (
                     guard.store().setting_bool("download_subtitles", true)?,
                     guard.store().setting_u64("default_concurrency", 12)?,
+                    guard.store().setting_u64("live_record_max_minutes", 0)?,
                 )
             };
             let concurrency = if spec.concurrency > 0 {
@@ -189,6 +196,7 @@ pub(super) fn run_task_with_throttle(
                         download_subtitles,
                         &audio_name,
                         concurrency,
+                        live_max_minutes,
                     )
                 })
             })?;
@@ -197,7 +205,6 @@ pub(super) fn run_task_with_throttle(
             complete_payload(&core, task_id, &paths, &merged, &spec)
         }
         crate::ResourceKind::Ftp => {
-            let paths = TaskPaths::for_task(task_id, &spec)?;
             paths.prepare()?;
             let url = core
                 .lock()
@@ -225,7 +232,6 @@ pub(super) fn run_task_with_throttle(
             complete_payload(&core, task_id, &paths, &paths.output, &spec)
         }
         crate::ResourceKind::Sftp => {
-            let paths = TaskPaths::for_task(task_id, &spec)?;
             paths.prepare()?;
             let url = core
                 .lock()

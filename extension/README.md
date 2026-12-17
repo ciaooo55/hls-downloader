@@ -1,6 +1,6 @@
 # HLS Downloader 浏览器插件
 
-版本：10.1.0。适用于 Firefox，以及 Chrome、Edge 等 Chromium 浏览器。插件通过 Native Messaging 连接 Windows 上的 HLS Downloader 桌面程序。
+适用于 Firefox，以及 Chrome、Edge 等 Chromium 浏览器。插件通过 Native Messaging 连接 Windows 上的 HLS Downloader 桌面程序。
 
 插件提供网页媒体识别、HLS/DASH 清晰度和音轨选择、普通下载接管、独立桌面确认、桌面离线回退、右键下载、选中链接批量发送，以及在线字幕的采集和控制。站点 Cookie 需要用户单独授权；在线字幕默认关闭，需要用户自行配置 QwenCloud 或百炼服务，见 [字幕配置](../docs/guides/qwencloud-subtitles.md)。
 
@@ -34,6 +34,15 @@ fetch/XHR 的响应正文通过精确 URL 和可见响应字段关联到网络�
 
 浏览器投屏/TVBox 推送在桌面选择设备后，由 Core 代理媒体请求，保留网页的 Cookie、Authorization、防盗链请求头和代理设置。设备拿到随机局域网播放地址；HLS/DASH 子清单、音轨、密钥及分片也经过同一代理，媒体按块转发。LL-HLS 的阻塞重载和增量清单参数经校验后传给上游，并继续使用原始清单的精确请求凭据。此链路需要同步更新桌面端、Core 和 Native Host。非 GET 媒体应先下载后投屏；外部 XML 引用的 MPD、未解析的 HLS 变量和 DRM 解密暂不支持，验证范围见[参考机制与本地验证记录](../docs/validation/browser-reference-completion.md)。
 
+## 安装插件
+
+桌面安装包和便携包均不内置插件。请先安装桌面程序，再按浏览器选择安装方式。
+
+- **Firefox** 在 [Mozilla 附加组件网站](https://addons.mozilla.org/zh-CN/firefox/addon/hls_downloader/) 点击「添加到 Firefox」。
+- **Chrome / Edge** 从 [GitHub Releases](https://github.com/ciaooo55/hls-downloader/releases/latest) 下载文件名以 `Chromium.zip` 结尾的扩展，解压到固定目录。打开 `chrome://extensions` 或 `edge://extensions`，开启「开发者模式」，点击「加载已解压的扩展」，选择包含 `manifest.json` 的目录。
+
+安装完成后刷新目标网页。
+
 ## 开发与审核
 
 [审核构建说明](AMO-BUILD.md) 包含工具版本、锁定依赖构建命令、权限说明和服务依赖。[插件隐私说明](PRIVACY.md) 描述数据传输和用户控制。
@@ -47,7 +56,7 @@ pnpm exec web-ext lint --source-dir .output/firefox-mv3
 
 `package:store` 生成 Chromium 插件 ZIP、Firefox 未签名 ZIP 和 Firefox 审核源码 ZIP。打包不调用签名服务、不上传文件。Firefox 的 Gecko ID 和 Chromium 公钥保持既有商店身份。
 
-## 本地加载
+## 开发者本地加载
 
 先安装并启动 HLS Downloader 桌面程序。Firefox 在 `about:debugging#/runtime/this-firefox` 使用“临时载入附加组件”，选择 `.output/firefox-mv3/manifest.json`。Chrome 或 Edge 在扩展管理页启用开发者模式，加载 `.output/chrome-mv3` 目录。
 

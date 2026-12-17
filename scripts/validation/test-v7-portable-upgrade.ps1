@@ -5,7 +5,6 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
-Add-Type -AssemblyName System.IO.Compression.FileSystem
 
 if ([String]::IsNullOrWhiteSpace($Shell)) {
     $Shell = if ($PSVersionTable.PSEdition -eq 'Desktop') { 'powershell.exe' } else { 'pwsh.exe' }
@@ -31,21 +30,9 @@ $work = Join-Path ([System.IO.Path]::GetTempPath()) ("hls-portable-test-" + [Gui
 $binDir = Join-Path $work 'bin'
 New-Item -ItemType Directory -Path $binDir -Force | Out-Null
 
-function New-ZipWithManifest([string]$ZipPath, [string]$ManifestJson) {
-    $stage = Join-Path ([System.IO.Path]::GetDirectoryName($ZipPath)) ([Guid]::NewGuid().ToString('N'))
-    New-Item -ItemType Directory -Path $stage -Force | Out-Null
-    try {
-        Set-Content -LiteralPath (Join-Path $stage 'manifest.json') -Value $ManifestJson -Encoding UTF8
-        [System.IO.Compression.ZipFile]::CreateFromDirectory($stage, $ZipPath)
-    } finally {
-        Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction SilentlyContinue
-    }
-}
-
 function New-MockPortableImage([string]$Dir, [string]$Version) {
     $appRes = Join-Path $Dir 'app\resources'
-    $extDir = Join-Path $Dir 'extensions'
-    foreach ($d in @($appRes, $extDir, (Join-Path $Dir 'data'), (Join-Path $Dir 'downloads'))) {
+    foreach ($d in @($appRes, (Join-Path $Dir 'data'), (Join-Path $Dir 'downloads'))) {
         New-Item -ItemType Directory -Path $d -Force | Out-Null
     }
     Set-Content -LiteralPath (Join-Path $Dir 'HLSDownloader.exe') -Value $Version -Encoding UTF8
@@ -69,19 +56,6 @@ function New-MockPortableImage([string]$Dir, [string]$Version) {
         source_tree = 'b' * 40
     } | ConvertTo-Json -Depth 4
     Set-Content -LiteralPath (Join-Path $appRes 'BUILD-PROVENANCE.json') -Value $provenance -Encoding UTF8
-
-    $chromiumManifest = @{
-        manifest_version = 3
-        version = $Version
-        key = 'test-chromium-key'
-    } | ConvertTo-Json -Compress
-    $firefoxManifest = @{
-        manifest_version = 3
-        version = $Version
-        browser_specific_settings = @{ gecko = @{ id = 'hls@test' } }
-    } | ConvertTo-Json -Depth 4 -Compress
-    New-ZipWithManifest (Join-Path $extDir "HLSDownloader-$Version-Chromium.zip") $chromiumManifest
-    New-ZipWithManifest (Join-Path $extDir "HLSDownloader-$Version-Firefox.zip") $firefoxManifest
 }
 
 try {
@@ -108,7 +82,7 @@ try {
     if ((Get-Content -LiteralPath (Join-Path $target1 'VERSION') -Raw).Trim() -ne $targetVersion) { throw "Case 1 target version was not upgraded to $targetVersion" }
     $upgradedProv = Get-Content -LiteralPath (Join-Path $target1 'app\resources\BUILD-PROVENANCE.json') -Raw -Encoding UTF8 | ConvertFrom-Json
     if ([string]$upgradedProv.product_version -ne $targetVersion) { throw "Case 1 provenance version was not upgraded to $targetVersion" }
-    if (-not (Test-Path -LiteralPath (Join-Path $target1 "extensions\HLSDownloader-$targetVersion-Chromium.zip") -PathType Leaf)) { throw "Case 1 upgraded Chromium extension archive for $targetVersion is missing" }
+
     if ((Get-Content -LiteralPath (Join-Path $target1 'data\state.txt') -Raw).Trim() -ne 'user-data-1') { throw 'Case 1 user data lost after upgrade' }
     if ((Get-Content -LiteralPath (Join-Path $target1 'downloads\clip.mp4') -Raw).Trim() -ne 'video-1') { throw 'Case 1 downloads lost after upgrade' }
 

@@ -4,7 +4,7 @@
 
 | 成员 | 责任与依赖 |
 |---|---|
-| `crates/protocol` | v7 消息、任务与抓站类型、4 字节小端 JSON 编解码；仅依赖 serde |
+| `crates/protocol` | v7 消息、任务类型、4 字节小端 JSON 编解码；仅依赖 serde |
 | `crates/client` | 管道传输、连接、启动、实例锁、配置路径、DPAPI、窗口、文件剪贴板/OLE 和 MSI 安装辅助；依赖协议 |
 | `native_shell` | 唯一生产 SQLite、状态机、引擎、调度和后台媒体业务；依赖协议与客户端 |
 | `native_clients` | Host、CLI、Updater；生产依赖中没有 Core、SQLite 或传输引擎 |

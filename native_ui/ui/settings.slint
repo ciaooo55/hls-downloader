@@ -14,7 +14,7 @@ export component SettingsWindow inherits Window {
     in property <[string]> groups;
     in property <[SettingField]> fields;
     in-out property <string> selected-group: "通用";
-    private property <string> description: selected-group == "通用" ? "启动、通知与外观。" : selected-group == "下载" ? "保存位置、连接、速度与同名文件处理。" : selected-group == "计划" ? "按时段限速、定时开始或停止队列、全部完成后的动作。" : selected-group == "浏览器" ? "浏览器扩展与下载接管。" : selected-group == "媒体" ? "HLS / DASH 封装、字幕、直播录制与 FFmpeg。" : "代理、请求头、安全扫描与站点规则。";
+    private property <string> description: selected-group == "通用" ? "启动、通知与外观。" : selected-group == "下载" ? "保存位置、连接、速度与同名文件处理。" : selected-group == "计划" ? "按时段限速、定时开始或停止队列、全部完成后的动作。" : selected-group == "浏览器" ? "浏览器扩展与下载接管。" : selected-group == "媒体" ? "HLS / DASH 封装、字幕、直播录制与 FFmpeg。" : "代理、请求头与站点规则。";
     changed selected-group => { content.viewport-y = 0px; }
     in property <string> status;
     // 页脚状态语气：info / success / warning / error，由 Rust 随状态文字一起设置。

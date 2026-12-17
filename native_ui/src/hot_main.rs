@@ -21,7 +21,6 @@ mod native_window;
 mod offscreen;
 mod player_subtitles;
 mod queue_editor;
-mod resource_tools;
 mod service_settings;
 mod settings_editor;
 mod site_rules;
@@ -799,21 +798,23 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     });
 
     show_next_offer(&confirm.as_weak(), &offer_state);
-    if args.iter().any(|arg| arg == "--workbench") {
+    if is_workbench_launch {
         confirm.invoke_open_workbench(
             true,
             hls_client::workbench_launch_id().unwrap_or_default().into(),
         );
     } else if !initial_recent_quick_tasks.is_empty() {
-        let initial_snapshot = known_tasks
+        let completed = known_tasks
             .lock()
-            .map(|tasks| tasks.tasks().to_vec())
+            .map(|tasks| {
+                recent_quick_completed_tasks_for_cold_hud(
+                    tasks.tasks(),
+                    &initial_recent_quick_tasks,
+                )
+            })
             .unwrap_or_default();
         let fallback_dir = fallback_download_dir(&presenter_settings);
-        for completed_quick in recent_quick_completed_tasks_for_cold_hud(
-            &initial_snapshot,
-            &initial_recent_quick_tasks,
-        ) {
+        for completed_quick in completed {
             update_task_windows(
                 completed_quick,
                 *runtime_settings.borrow(),

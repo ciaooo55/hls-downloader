@@ -35,13 +35,6 @@ pub(crate) fn run_visual_fixture(kind: &str, dark: bool) -> Result<(), Box<dyn s
             crate::native_window::apply_dialog_theme(&window, dark);
             window.global::<Tokens>().set_reduce_motion(true);
             window.set_browser_status("浏览器扩展未连接".into());
-            let details = crate::system_tools::format_chromium_onboarding_details(
-                r"D:\Applications\HLS Downloader\extensions\chromium\unpacked\hls-downloader-browser-integration-11.0.1",
-                true,
-                true,
-                None,
-            );
-            window.set_content(details.into());
             window.show()?;
             write_ready_marker();
             slint::run_event_loop_until_quit()?;
@@ -279,7 +272,8 @@ pub(crate) fn run_visual_fixture(kind: &str, dark: bool) -> Result<(), Box<dyn s
             write_ready_marker();
             slint::run_event_loop_until_quit()?;
         }
-        "confirm" | "confirm-error" | "confirm-long" | "confirm-details" | "confirm-busy" => {
+        "confirm" | "confirm-plain" | "confirm-error" | "confirm-long" | "confirm-details"
+        | "confirm-busy" => {
             let window = ConfirmWindow::new()?;
             window.on_move_window({
                 let weak = window.as_weak();
@@ -319,6 +313,13 @@ pub(crate) fn run_visual_fixture(kind: &str, dark: bool) -> Result<(), Box<dyn s
             window.set_free_space_hint("磁盘可用 186.4 GB".into());
             window.set_free_space_low(false);
             sync_confirm_save_preview(&window);
+            if kind == "confirm-plain" {
+                window.set_duplicate_text("".into());
+                window.set_remaining("".into());
+                window.set_queue_names(slint::ModelRc::new(slint::VecModel::from(vec![
+                    "默认队列".into(),
+                ])));
+            }
             if kind == "confirm-error" {
                 let (text, actions) = target_check::TargetIssue::NoPermission.presentation();
                 set_confirm_issue(&window, &text, actions);
@@ -360,14 +361,9 @@ pub(crate) fn run_visual_fixture(kind: &str, dark: bool) -> Result<(), Box<dyn s
                 }
             });
             correct_native_click_position(window.window());
-            window.window().set_size(slint::LogicalSize::new(
-                520.0,
-                if window.get_details_expanded() {
-                    560.0
-                } else {
-                    468.0
-                },
-            ));
+            window
+                .window()
+                .set_size(slint::LogicalSize::new(520.0, window.get_dialog_height()));
             window.show()?;
             round_native_window(window.window());
             fit_confirm_window(&window);
@@ -447,7 +443,7 @@ pub(crate) fn run_visual_fixture(kind: &str, dark: bool) -> Result<(), Box<dyn s
             write_ready_marker();
             slint::run_event_loop_until_quit()?;
         }
-        "complete" => {
+        "complete" | "complete-plain" => {
             let window = CompleteWindow::new()?;
             window.on_move_window({
                 let weak = window.as_weak();
@@ -464,9 +460,12 @@ pub(crate) fn run_visual_fixture(kind: &str, dark: bool) -> Result<(), Box<dyn s
                 .set_reduce_motion(env::var_os("HLS_V7_RENDER_MOTION").is_none());
             window.set_filename("示例视频 · 1080p.mp4".into());
             window.set_details(r"128.0 MB · D:\下载\媒体".into());
-            window.set_power_hint("关机 将在 300 秒后执行".into());
-            window.set_power_action_label("关机".into());
-            window.set_power_seconds(300);
+            window.set_kind("media".into());
+            if kind == "complete" {
+                window.set_power_hint("关机 将在 300 秒后执行".into());
+                window.set_power_action_label("关机".into());
+                window.set_power_seconds(300);
+            }
             correct_native_click_position(window.window());
             window.on_command(|_| {
                 let _ = slint::quit_event_loop();

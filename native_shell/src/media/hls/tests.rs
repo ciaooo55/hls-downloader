@@ -5,7 +5,7 @@ impl LiveAudioRecorder {
         let parent_control = crate::net_policy::current_throttle_context()
             .map(|ctx| ctx.control)
             .unwrap_or_default();
-        Self::start_with_parent(uri, headers, proxy, task_dir, &parent_control)
+        Self::start_with_parent(uri, headers, proxy, task_dir, &parent_control, true, 8)
     }
 }
 
@@ -1058,6 +1058,8 @@ fn live_audio_master_cannot_start_another_audio_recorder() {
         "hls-downloader://direct-proxy",
         &root,
         &control,
+        true,
+        8,
     );
     let error = recorder.handle.take().unwrap().join().unwrap().unwrap_err();
     let nested_audio = root.join("audio/audio").exists();
@@ -1258,6 +1260,53 @@ fn sample_aes_is_rejected() {
     let text = "#EXTM3U\n#EXT-X-KEY:METHOD=SAMPLE-AES,URI=\"key.bin\"\n#EXTINF:1,\na.ts\n";
     let error = parse_playlist(text, "https://cdn.test/a.m3u8").unwrap_err();
     assert!(error.contains("SAMPLE-AES"));
+}
+
+#[test]
+fn vod_ts_rejects_bad_segments_and_preserves_unrelated_checkpoints() {
+    let dir = std::env::temp_dir().join(format!("hls-vod-ts-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let control = dir.join("control");
+    fs::write(&control, "run").unwrap();
+    let mut entries = [0, 1, 2].map(|seq| TimelineEntry {
+        identity: format!("id-{seq}"),
+        uri: format!("https://cdn.test/{seq}.ts"),
+        media_sequence: seq,
+        part_index: None,
+        path: dir.join(format!("{seq}.ts")),
+        duration: 1.0,
+        discontinuity: false,
+        init_map_path: None,
+    });
+    // 正常分片的首尾视频 PES 时间戳相隔 65536 个时钟周期。
+    let packet = |tick: u8| {
+        let mut bytes = [0xff; 188];
+        bytes[..18].copy_from_slice(&[
+            0x47, 0x40, 0, 0x10, 0, 0, 1, 0xe0, 0, 0, 0x80, 0x80, 5, 0x21, 0, tick, 0, 1,
+        ]);
+        bytes
+    };
+    let mut first = [packet(1); 300].concat();
+    first.extend(packet(5));
+    fs::write(&entries[0].path, &first).unwrap();
+    let mut large = [packet(13); 300].concat();
+    large.extend(packet(17));
+    fs::write(&entries[2].path, large).unwrap();
+    for bad in [vec![0; 376], [packet(7); 2].concat(), first.clone()] {
+        fs::write(&entries[1].path, &bad).unwrap();
+        let mut vod = VodCheckpoint::load(&dir);
+        for (slot, entry) in entries.iter().enumerate() {
+            vod.remember(slot, &entry.identity, file_len(&entry.path));
+        }
+        assert!(validate_vod_ts(&entries, &mut vod, &dir, &control).is_err());
+        let saved = VodCheckpoint::load(&dir);
+        assert_eq!(saved.has_slot(0), bad != first);
+        assert!(!saved.has_slot(1));
+        assert!(saved.has_slot(2));
+    }
+    entries[1].discontinuity = true;
+    validate_vod_ts(&entries, &mut VodCheckpoint::load(&dir), &dir, &control).unwrap();
+    fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
@@ -3023,6 +3072,8 @@ fn live_audio_recorder_finish_aborts_blocking_ll_hls_reload_and_honors_parent_co
         "hls-downloader://direct-proxy",
         &root,
         &parent_control,
+        true,
+        8,
     );
     blocked_rx
         .recv_timeout(Duration::from_secs(5))
@@ -3056,6 +3107,7 @@ fn live_audio_recorder_finish_aborts_blocking_ll_hls_reload_and_honors_parent_co
         let finishing = Arc::new(AtomicBool::new(false));
         let worker_finishing = Arc::clone(&finishing);
         let worker_a_ctrl = a_ctrl.clone();
+        let trigger_ctrl = p_ctrl.clone();
         let worker_exited = Arc::new(AtomicBool::new(false));
         let worker_exited_flag = Arc::clone(&worker_exited);
         let mut slow_recorder = LiveAudioRecorder {
@@ -3065,8 +3117,13 @@ fn live_audio_recorder_finish_aborts_blocking_ll_hls_reload_and_honors_parent_co
             handle: Some(std::thread::spawn(move || {
                 let deadline = Instant::now() + Duration::from_secs(5);
                 while Instant::now() < deadline {
-                    // Normal finish sets `(finishing=true, audio.control="cancel")`; simulate slow remux
-                    // until `propagate_parent_abort` clears `finishing=false` and writes `parent_word`.
+                    // 观察到正常结束信号后才触发父任务中止，不依赖两个线程的启动顺序。
+                    if worker_finishing.load(Ordering::SeqCst)
+                        && read_control(&worker_a_ctrl) == "cancel"
+                        && read_control(&trigger_ctrl) == "run"
+                    {
+                        fs::write(&trigger_ctrl, parent_word).unwrap();
+                    }
                     if !worker_finishing.load(Ordering::SeqCst)
                         && read_control(&worker_a_ctrl) == parent_word
                     {
@@ -3080,24 +3137,12 @@ fn live_audio_recorder_finish_aborts_blocking_ll_hls_reload_and_honors_parent_co
                 Err("timed out waiting for propagated parent abort".into())
             })),
         };
-        let trigger_ctrl = p_ctrl.clone();
-        let signaler = std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(60));
-            fs::write(&trigger_ctrl, parent_word).unwrap();
-        });
-        let wait_started = Instant::now();
         let err = slow_recorder.finish().unwrap_err();
-        let wait_elapsed = wait_started.elapsed();
-        signaler.join().unwrap();
         assert_eq!(err, expected_err);
         assert!(!finishing.load(Ordering::SeqCst));
         assert!(
             worker_exited.load(Ordering::SeqCst),
             "finish() must join audio worker before returning on parent {parent_word}"
-        );
-        assert!(
-            wait_elapsed >= Duration::from_millis(280) && wait_elapsed < Duration::from_secs(2),
-            "finish() parent {parent_word} timing out of expected join window: {wait_elapsed:?}"
         );
     }
     let _ = fs::remove_dir_all(root);
@@ -4436,4 +4481,152 @@ fn program_date_time_is_carried_forward_by_segment_durations() {
         dates,
         [None, Some(start), Some(start + 4.0), Some(start + 6.5)]
     );
+}
+
+#[test]
+fn live_sub_session_load_saved_restores_persisted_tracks_without_master_playlist() {
+    let root = std::env::temp_dir().join(format!(
+        "hls-live-subs-load-saved-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let sub_cache = root.join("live-subtitles").join("zh");
+    fs::create_dir_all(&sub_cache).unwrap();
+    fs::write(
+        sub_cache.join("00000000.vtt"),
+        "WEBVTT\n\n00:00:01.000 --> 00:00:03.000\n已录制字幕\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("live_subtitles.json"),
+        serde_json::json!({
+            "tracks": [{
+                "key": "zh",
+                "language": "zh",
+                "name": "中文",
+                "uri": "https://cdn.test/sub.m3u8",
+                "count": 1,
+                "seen": ["s0"],
+                "segments": [{ "init_map_file": null, "discontinuity": false }]
+            }]
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let session = LiveSubSession::load_saved(&root);
+    assert_eq!(session.tracks.len(), 1);
+    let published = session.publish(&root, None);
+    assert_eq!(published.len(), 1);
+    let text = fs::read_to_string(&published[0]).unwrap();
+    assert!(text.contains("已录制字幕"), "{text}");
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+fn finish_before_playlist_on_resumed_live_hls_preserves_saved_subtitles_and_audio_playlist() {
+    let root = std::env::temp_dir().join(format!(
+        "hls-live-finish-before-playlist-saved-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let seg_dir = root.join("segments");
+    let audio_seg_dir = root.join("audio").join("segments");
+    let sub_cache = root.join("live-subtitles").join("en");
+    fs::create_dir_all(&seg_dir).unwrap();
+    fs::create_dir_all(&audio_seg_dir).unwrap();
+    fs::create_dir_all(&sub_cache).unwrap();
+    let vseg = seg_dir.join("00000000.ts");
+    let aseg = audio_seg_dir.join("00000000.ts");
+    fs::write(&vseg, b"VIDEO-SAVED-0").unwrap();
+    fs::write(&aseg, b"AUDIO-SAVED-0").unwrap();
+    fs::write(
+        root.join("live_state.json"),
+        serde_json::json!({
+            "version": 2,
+            "sequence_offset": 0,
+            "pending_epoch_discontinuity": false,
+            "first_program_date": 100.0,
+            "segments": [{
+                "identity": "v0",
+                "uri": "https://cdn.test/v0.ts",
+                "media_sequence": 0,
+                "path": "00000000.ts",
+                "duration": 2.0,
+                "discontinuity": false
+            }]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    fs::write(
+        root.join("audio").join("live_state.json"),
+        serde_json::json!({
+            "version": 2,
+            "sequence_offset": 0,
+            "pending_epoch_discontinuity": false,
+            "first_program_date": 100.0,
+            "segments": [{
+                "identity": "a0",
+                "uri": "https://cdn.test/a0.ts",
+                "media_sequence": 0,
+                "path": "00000000.ts",
+                "duration": 2.0,
+                "discontinuity": false
+            }]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    fs::write(
+        sub_cache.join("00000000.vtt"),
+        "WEBVTT\n\n00:00:00.500 --> 00:00:01.500\nSaved Caption\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("live_subtitles.json"),
+        serde_json::json!({
+            "tracks": [{
+                "key": "en",
+                "language": "en",
+                "name": "English",
+                "uri": "https://cdn.test/en.m3u8",
+                "count": 1,
+                "seen": ["sub0"],
+                "segments": [{ "init_map_file": null, "discontinuity": false }]
+            }]
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    // Control already requests "finish" before master playlist even loads (server returns 503).
+    let control = root.join("control");
+    fs::write(&control, "finish").unwrap();
+    let origin = super::super::harness::serve_dynamic(Arc::new(|_, _| None));
+    let _ = download_hls_with(
+        &format!("{}/master.m3u8", origin.base),
+        &HashMap::new(),
+        "",
+        &root,
+        &control,
+        HlsDownloadOptions {
+            live: true,
+            download_subtitles: true,
+            remux_ts_to_mp4: false,
+            ..HlsDownloadOptions::default()
+        },
+    );
+    // Even if FFmpeg isn't available to mux the fake TS bytes, the saved audio timeline must
+    // have been loaded and materialized into audio/local.m3u8 (not silently skipped).
+    let audio_local = fs::read_to_string(root.join("audio").join("local.m3u8"))
+        .expect("saved live audio playlist must be materialized before merge");
+    assert!(audio_local.contains("00000000.ts"), "{audio_local}");
+    let _ = fs::remove_dir_all(root);
 }

@@ -65,18 +65,13 @@ def main():
         result['components'] = {name:hashlib.sha256((args.scripts/name).read_bytes()).hexdigest()
                                 for name in ('upgrade-v7-portable.ps1', 'HLSDownloaderPreflight.exe')}
         result['core_sha256'] = hashlib.sha256((args.image/'app/resources/HLSDownloaderEngine.exe').read_bytes()).hexdigest()
-        # The upgrade validates real provenance and extension identities, but
-        # copying an unused JRE adds no coverage for the shutdown boundary.
         for root in (source, target):
             (root/'app/resources').mkdir(parents=True)
-            (root/'runtime').mkdir()
             (root/'scripts').mkdir()
-            (root/'extensions').mkdir()
             shutil.copyfile(args.image/'HLSDownloader.exe', root/'HLSDownloader.exe')
-            for name in ('HLSDownloaderEngine.exe', 'vcruntime140.dll', 'BUILD-PROVENANCE.json', 'FEATURE-PARITY.json'):
+            for name in ('HLSDownloaderEngine.exe', 'HLSDownloaderPresenter.exe', 'vcruntime140.dll',
+                         'BUILD-PROVENANCE.json', 'FEATURE-PARITY.json'):
                 shutil.copyfile(args.image/'app/resources'/name, root/'app/resources'/name)
-            for archive in (args.image/'app/resources/extensions').glob('*.zip'):
-                shutil.copyfile(archive, root/'extensions'/archive.name)
             for name in ('upgrade-v7-portable.ps1', 'V7HashFunctions.ps1', 'HLSDownloaderPreflight.exe'):
                 shutil.copyfile(args.scripts/name, root/'scripts'/name)
         (target/'old-image.marker').write_bytes(b'old image')

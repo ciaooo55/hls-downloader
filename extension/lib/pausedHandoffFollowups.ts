@@ -30,6 +30,8 @@ export interface PausedHandoffFollowUp {
   sourceFilename?: string
   /** Finalized positive DownloadItem.totalBytes/fileSize captured only after state === 'complete'. */
   sourceTotalBytes?: number
+  /** Bounded retry count for post-acceptance browser file cleanup. */
+  cleanupAttempts?: number
 }
 
 export interface FollowUpDownloadCandidate {
@@ -130,6 +132,11 @@ function normalizePausedHandoffFollowUp(value: unknown, now: number): PausedHand
     && item.sourceTotalBytes > 0
     ? item.sourceTotalBytes
     : undefined
+  const cleanupAttempts = typeof item.cleanupAttempts === 'number'
+    && Number.isSafeInteger(item.cleanupAttempts)
+    && item.cleanupAttempts > 0
+    ? item.cleanupAttempts
+    : undefined
   return {
     downloadId,
     handoffId,
@@ -147,6 +154,7 @@ function normalizePausedHandoffFollowUp(value: unknown, now: number): PausedHand
     ...(sourceUrlDigest ? { sourceUrlDigest } : {}),
     ...(sourceFilename ? { sourceFilename } : {}),
     ...(sourceTotalBytes !== undefined ? { sourceTotalBytes } : {}),
+    ...(cleanupAttempts !== undefined ? { cleanupAttempts } : {}),
   }
 }
 

@@ -13,7 +13,6 @@ mod worker;
 use worker::*;
 
 use crate::queue_editor::QueueEditor;
-use crate::resource_tools::ResourceTools;
 use crate::{
     file_dialogs, native_window, settings_editor::SettingsEditor, task_list::TaskList,
     DetailsWindow, NavigationRow, TaskEditorWindow, TaskMenuRow, TaskRow, Tokens, WorkbenchWindow,
@@ -48,6 +47,43 @@ struct SubmittingHandoff {
     abandoned: bool,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum DetailsPendingRequest {
+    RefreshUrl {
+        task_id: String,
+        submitted_cookie: String,
+    },
+    SpeedLimit {
+        task_id: String,
+    },
+    SaveProfile {
+        task_id: String,
+    },
+    GetLogs {
+        task_id: String,
+    },
+    Action {
+        task_id: String,
+    },
+}
+
+impl DetailsPendingRequest {
+    pub(super) fn task_id(&self) -> &str {
+        match self {
+            Self::RefreshUrl { task_id, .. }
+            | Self::SpeedLimit { task_id }
+            | Self::SaveProfile { task_id }
+            | Self::GetLogs { task_id }
+            | Self::Action { task_id } => task_id,
+        }
+    }
+}
+
+pub(super) struct SubmittedBatch {
+    pub(super) raw_url: String,
+    pub(super) urls: Vec<String>,
+}
+
 pub struct Workbench {
     pub window: WorkbenchWindow,
     state: Rc<RefCell<TaskList>>,
@@ -57,7 +93,6 @@ pub struct Workbench {
     positions: RefCell<HashMap<String, usize>>,
     commands: RefCell<mpsc::SyncSender<WorkbenchJob>>,
     editor_commands: RefCell<mpsc::SyncSender<WorkbenchJob>>,
-    resource_commands: mpsc::SyncSender<WorkbenchJob>,
     system_commands: mpsc::SyncSender<WorkbenchJob>,
     next_id: Cell<u64>,
     editor: Rc<RefCell<Option<TaskEditorWindow>>>,
@@ -66,10 +101,11 @@ pub struct Workbench {
     editor_queues: RefCell<Vec<hls_client::QueueProfile>>,
     editor_handoff: RefCell<Option<hls_client::ResourceOffer>>,
     editor_submitting_handoffs: RefCell<HashMap<u64, SubmittingHandoff>>,
+    editor_batch_submit: RefCell<HashMap<u64, SubmittedBatch>>,
     details: RefCell<Option<(String, DetailsWindow)>>,
     details_full_log: Cell<bool>,
-    /// Request id of the pending "refresh log" from the details window.
-    details_log_request: Cell<Option<u64>>,
+    /// Pending async requests originated by the details window.
+    details_requests: RefCell<HashMap<u64, DetailsPendingRequest>>,
     settings: RefCell<Option<SettingsEditor>>,
     settings_response: RefCell<Option<CorePipeResponse>>,
     settings_open_id: Cell<Option<u64>>,
@@ -78,12 +114,12 @@ pub struct Workbench {
     queues: RefCell<Option<QueueEditor>>,
     queues_open_id: Cell<Option<u64>>,
     queue_save: RefCell<Option<QueueSave>>,
-    tools: RefCell<Option<Rc<ResourceTools>>>,
     media: RefCell<Option<Rc<crate::media_controller::MediaController>>>,
     system: RefCell<Option<Rc<crate::system_tools::SystemTools>>>,
     service_settings: RefCell<Option<Rc<crate::service_settings::ServiceSettings>>>,
     cast: RefCell<Option<Rc<crate::cast_tools::CastTools>>>,
     exports: RefCell<HashMap<u64, PathBuf>>,
+    browser_refresh: RefCell<Option<(u64, String, String)>>,
     outstanding: RefCell<HashSet<u64>>,
     dropped_paths: RefCell<Vec<String>>,
     closing: Cell<bool>,
@@ -177,9 +213,6 @@ impl Workbench {
         }
         if let Some(queues) = self.queues.borrow().as_ref() {
             native_window::inherit_appearance(&queues.window, &self.window);
-        }
-        if let Some(tools) = self.tools.borrow().as_ref() {
-            native_window::inherit_appearance(&tools.window, &self.window);
         }
         if let Some(service) = self.service_settings.borrow().as_ref() {
             native_window::inherit_appearance(&service.window, &self.window);
@@ -279,9 +312,7 @@ impl Workbench {
         let menu = Rc::new(VecModel::default());
         window.set_task_menu(ModelRc::from(menu.clone()));
         let commands = Self::spawn_command_worker(&window, 32);
-        // Task setup and resource tools can each wait for network metadata.
         let editor_commands = Self::spawn_command_worker(&window, 8);
-        let resource_commands = Self::spawn_command_worker(&window, 8);
         let system_commands = Self::spawn_command_worker(&window, 8);
         let controller = Rc::new(Self {
             window,
@@ -292,7 +323,6 @@ impl Workbench {
             positions: RefCell::new(HashMap::new()),
             commands: RefCell::new(commands),
             editor_commands: RefCell::new(editor_commands),
-            resource_commands,
             system_commands,
             next_id: Cell::new(1),
             editor: Rc::new(RefCell::new(None)),
@@ -301,19 +331,20 @@ impl Workbench {
             editor_queues: RefCell::new(crate::queue_editor::ordered_profiles(&[])),
             editor_handoff: RefCell::new(None),
             editor_submitting_handoffs: RefCell::new(HashMap::new()),
+            editor_batch_submit: RefCell::new(HashMap::new()),
             details: RefCell::new(None),
             details_full_log: Cell::new(false),
-            details_log_request: Cell::new(None),
+            details_requests: RefCell::new(HashMap::new()),
             settings: RefCell::new(None),
             settings_response: RefCell::new(None),
             settings_open_id: Cell::new(None),
             settings_save_id: Cell::new(None),
             speed_limit_toggle: RefCell::new(None),
             exports: RefCell::new(HashMap::new()),
+            browser_refresh: RefCell::new(None),
             queues: RefCell::new(None),
             queues_open_id: Cell::new(None),
             queue_save: RefCell::new(None),
-            tools: RefCell::new(None),
             media: RefCell::new(None),
             system: RefCell::new(None),
             service_settings: RefCell::new(None),
@@ -459,9 +490,6 @@ impl Workbench {
                         this.render_status();
                     }
                     this.render_details();
-                    if let Some(tools) = this.tools.borrow().as_ref() {
-                        tools.poll();
-                    }
                 }
             },
         );
@@ -804,11 +832,6 @@ impl Workbench {
                 .as_ref()
                 .is_some_and(|w| w.window.window().is_visible())
             && !self
-                .tools
-                .borrow()
-                .as_ref()
-                .is_some_and(|w| w.keeps_ui_alive())
-            && !self
                 .service_settings
                 .borrow()
                 .as_ref()
@@ -846,9 +869,6 @@ impl Workbench {
         if let Some(cast) = self.cast.borrow().as_ref() {
             cast.resynchronize();
         }
-        if let Some(tools) = self.tools.borrow().as_ref() {
-            tools.resynchronize();
-        }
     }
 
     fn merge_snapshot(&self, tasks: Vec<TaskSnapshot>, sequence: u64) {
@@ -865,9 +885,6 @@ impl Workbench {
         }
         if let Some(cast) = self.cast.borrow().as_ref() {
             cast.event(event);
-        }
-        if let Some(tools) = self.tools.borrow().as_ref() {
-            tools.event(event);
         }
         let view_revision = self.state.borrow().view_revision;
         let changed = self.state.borrow_mut().apply(event);
@@ -891,12 +908,6 @@ impl Workbench {
         match &event.event {
             CoreEvent::Error { message, .. } => {
                 self.show_notice("error", message.clone());
-                if let Some((_, details)) = self.details.borrow().as_ref() {
-                    if details.window().is_visible() {
-                        details.set_footer_tone("error".into());
-                        details.set_footer_status(message.clone().into());
-                    }
-                }
             }
             CoreEvent::PowerActionCleared { message } => {
                 self.window.set_power_action_pending(false);
@@ -905,12 +916,6 @@ impl Workbench {
             CoreEvent::Toast { level, message } => {
                 let tone = level.as_str();
                 self.show_notice(tone, message.clone());
-                if let Some((_, details)) = self.details.borrow().as_ref() {
-                    if details.window().is_visible() {
-                        details.set_footer_tone(tone.into());
-                        details.set_footer_status(message.clone().into());
-                    }
-                }
             }
             CoreEvent::BrowserStatus { connected, .. } => self.set_browser_connected(*connected),
             CoreEvent::PowerActionPending { .. } => {
@@ -1258,29 +1263,6 @@ fn editor_kind(label: &str) -> Option<ResourceKind> {
         .and_then(|(_, kind)| *kind)
 }
 
-fn selected_output_paths<'a>(
-    tasks: impl Iterator<Item = &'a TaskSnapshot>,
-) -> Result<Vec<PathBuf>, String> {
-    let mut paths = Vec::new();
-    for task in tasks.filter(|task| task_action_allowed(task, "copy_file")) {
-        let path = PathBuf::from(&task.output_path);
-        if !path.is_absolute() {
-            return Err(format!(
-                "{} 的文件路径尚未就绪，请刷新任务",
-                crate::task_display_name(task)
-            ));
-        }
-        if !paths.contains(&path) {
-            paths.push(path);
-        }
-    }
-    if paths.is_empty() {
-        Err("请选择已下载的文件".into())
-    } else {
-        Ok(paths)
-    }
-}
-
 fn task_start_action(task: &TaskSnapshot) -> Option<&'static str> {
     // Batch start excludes finished tasks; an explicit retry stays available.
     if crate::presenter::status_eq(&task.status, hls_client::TaskStatus::Completed) {
@@ -1423,6 +1405,39 @@ fn selected_task_for<'a>(state: &'a TaskList, action: &str) -> Option<&'a TaskSn
                 .filter_map(|id| state.tasks.get(id))
                 .find(|task| task_action_allowed(task, action))
         })
+}
+
+fn task_action_ids(state: &TaskList, action: &str) -> Vec<String> {
+    if !matches!(
+        action,
+        "queue_up" | "queue_down" | "queue_top" | "queue_bottom"
+    ) {
+        return state
+            .selected_tasks()
+            .into_iter()
+            .filter(|task| task_action_allowed(task, action))
+            .map(|task| task.task_id.clone())
+            .collect();
+    }
+    // 引擎逐项移动，须按实际队列顺序执行。已贴边的一组选中项不能互换。
+    let mut tasks = state.all_tasks();
+    if matches!(action, "queue_top" | "queue_down") {
+        tasks.reverse();
+    }
+    let mut movable = HashSet::new();
+    let mut ids = Vec::new();
+    for task in tasks {
+        if !state.selected.contains(&task.task_id)
+            || !state.is_visible(&task.task_id)
+            || !task_action_allowed(task, action)
+        {
+            movable.insert(&task.queue_id);
+        } else if matches!(action, "queue_top" | "queue_bottom") || movable.contains(&task.queue_id)
+        {
+            ids.push(task.task_id.clone());
+        }
+    }
+    ids
 }
 
 fn task_action_allowed(task: &TaskSnapshot, action: &str) -> bool {

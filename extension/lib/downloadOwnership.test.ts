@@ -158,6 +158,57 @@ describe('browser download ownership through registered event listeners', () => 
   const manifestMetadata = { inspected: true, manifestType: 'media', isLive: false,
     duration: 10, variants: [], renditionUrls: [], audioTracks: [], playbackUrls: [], playbackUrlHashes: [] }
 
+  it.each([
+    ['el1gjz1nbqlnkw0.mp4', '演示录像_ 7_36 AM.mp4'],
+    ['67l0wnz4bn1193.mp4', '演示录像_ 7_36 AM.mp4'],
+    ['Conference2026Session01.mp4', 'Conference2026Session01.mp4'],
+  ])('names iframe playback from the owning page only for opaque media names: %s', async (filename, expected) => {
+    const pageUrl = 'https://site.test/video/123'
+    const tab = { id: 7, url: pageUrl, title: '演示录像: 7:36 AM' }
+    mocks.browser.tabs.get.mockResolvedValue(tab)
+    const sender = { url: 'https://player.test/embed', tab, frameId: 3 }
+    const resource = {
+      url: `https://cdn.test/v2/${filename}?s=test&e=2000000000`, kind: 'file', filename, title: filename,
+      evidence: ['current_src', 'playback_confirmed'], pageUrl: sender.url, seenAt: Date.now(),
+    }
+    await new Promise(resolve => listener(mocks.browser.runtime.onMessage)({ type: 'resource', resource }, sender, resolve))
+    expect(session[pageResourceKey(7, pageUrl)]).toMatchObject([{ title: expected === filename ? filename : tab.title }])
+    const sending = new Promise<any>(resolve => listener(mocks.browser.runtime.onMessage)(
+      { type: 'download-now', resource }, sender, resolve,
+    ))
+    await vi.advanceTimersByTimeAsync(1000)
+    expect((await sending).ok).toBe(true)
+    const offered = mocks.native.mock.calls.find(([message]) => message.op === 'offer')![0]
+    expect(offered.resource).toMatchObject({ filename: expected, source_page_url: pageUrl })
+  })
+
+  it.each([
+    { total: '*', size: 0 },
+    { total: '1048576', size: 1048576 },
+  ])('uses the full audio size for a range probe with total $total through handoff', async ({ total, size }) => {
+    const url = 'https://cdn.test/book.mp3'
+    listener(mocks.browser.webRequest.onHeadersReceived)({
+      requestId: 'audio-probe', url, method: 'GET', tabId: 7, frameId: 3,
+      type: 'media', documentUrl: 'https://player.test/embed', timeStamp: Date.now(), statusCode: 206,
+      responseHeaders: [
+        { name: 'Content-Type', value: 'audio/mpeg' },
+        { name: 'Content-Range', value: `bytes 0-1023/${total}` },
+        { name: 'Content-Length', value: '1024' },
+      ],
+    })
+    await resourceMessage({ url, kind: 'media', evidence: ['current_src'] })
+    await flush()
+    const stored = (session[pageResourceKey(7, 'https://site.test/')] as any[]).find(resource => resource.url === url)
+    expect(stored).toMatchObject({ size, statusCode: 206 })
+    const sending = new Promise<any>(resolve => listener(mocks.browser.runtime.onMessage)(
+      { type: 'download-now', resource: stored }, { url: 'https://player.test/embed', tab: { id: 7 }, frameId: 3 }, resolve,
+    ))
+    await vi.advanceTimersByTimeAsync(1000)
+    expect((await sending).ok).toBe(true)
+    const offered = mocks.native.mock.calls.find(([message]) => message.op === 'offer')![0]
+    expect(offered.resource).toMatchObject({ url, size })
+  })
+
   it.each(['download-now', 'push-to-tv', 'cast-to-device'])('uses the body-associated request identity for %s', async type => {
     local.authorizedCookieHosts = ['cdn.test']
     const url = 'https://cdn.test/get?id=42'
@@ -1351,6 +1402,26 @@ describe('browser download ownership through registered event listeners', () => 
     expect(mocks.native.mock.calls.some(([message]) => ['offer', 'offer_local_file'].includes(message.op))).toBe(false)
     expect(mocks.browser.downloads.erase).not.toHaveBeenCalled()
     expect(mocks.browser.downloads.resume).not.toHaveBeenCalled()
+  })
+
+  it.each(['paused', 'canceled'])('keeps browser ownership when the post-pause lookup fails (%s)', async state => {
+    item.url = item.finalUrl = 'https://site.test/list.m3u8'
+    item.state = 'in_progress'
+    mocks.browser.downloads.pause.mockImplementation(async () => {
+      item = state === 'paused'
+        ? { ...item, paused: true }
+        : { ...item, state: 'interrupted', error: 'USER_CANCELED', canResume: false }
+      mocks.browser.downloads.search.mockRejectedValueOnce(new Error('download lookup unavailable'))
+    })
+    response(true)
+    const takeover = listener(mocks.browser.downloads.onCreated)({ ...item })
+    await vi.advanceTimersByTimeAsync(500)
+    await takeover
+    expect(mocks.browser.downloads.pause).toHaveBeenCalledWith(42)
+    expect(mocks.native.mock.calls.some(([message]) => ['offer', 'offer_local_file'].includes(message.op))).toBe(false)
+    if (state === 'paused') expect(mocks.browser.downloads.resume).toHaveBeenCalledWith(42)
+    else expect(mocks.browser.downloads.resume).not.toHaveBeenCalled()
+    expect(mocks.browser.downloads.erase).not.toHaveBeenCalled()
   })
 
   it.each(['NETWORK_FAILED', 'USER_CANCELED'])('restores a resumable %s transfer when desktop admission fails', async error => {
@@ -2653,6 +2724,26 @@ describe('browser download ownership through registered event listeners', () => 
     expect(localOffers[0][0].explicit_user_action).toBe(true)
   })
 
+  it.each([['media', 'file'], ['hls', 'live']] as const)('remembers the original %s category when the desktop suppresses %s', async (kind, engineKind) => {
+    mocks.native.mockImplementation(async message => {
+      if (message.op === 'ping') return { ok: true }
+      if (message.op === 'offer') return { ok: true, handoff: { id: 'skip', status: 'pending' } }
+      if (message.op === 'handoff_status') return {
+        ok: true, handoff: { id: 'skip', status: 'rejected', suppression: { host: 'site.test', kind: engineKind } },
+      }
+      return { ok: false }
+    })
+    const resource = {
+      id: 'video', url: kind === 'hls' ? 'https://cdn.test/live.m3u8' : 'https://cdn.test/movie.mp4',
+      kind, isLive: kind === 'hls', pageUrl: 'https://site.test/', seenAt: Date.now(),
+    }
+    await new Promise(resolve => listener(mocks.browser.runtime.onMessage)(
+      { type: 'download-now', resource }, { url: resource.pageUrl, tab: { id: 7 }, frameId: 0 }, resolve,
+    ))
+    await vi.advanceTimersByTimeAsync(1_500)
+    expect(local.autoHandoffSuppressions).toEqual([{ host: 'site.test', kind }])
+  })
+
   it('evicts superseded canceled/failed trackedHandoffs on non-forceResend retry and returns newest active state first in download-states (G8-1)', async () => {
     let offerSeq = 0
     const handoffStatuses = new Map<string, string>()
@@ -3440,5 +3531,139 @@ describe('browser download ownership through registered event listeners', () => 
     expect((await sendingExcluded).ok).toBe(true)
     const offerAfter = mocks.native.mock.calls.find(([message]) => message.op === 'offer')![0]
     expect(offerAfter.resource.request_headers).toEqual({})
+  })
+
+  it('strips Cookie/Authorization from renderer lists, isolates cross-origin variant/audio headers, handles deleted cleanup files, and refreshes accepted download states', async () => {
+    const { cookieHeadersEquivalent } = await import('./browserCookies')
+    const { selectMediaVariant } = await import('./resources')
+
+    // 1. Cookie multiset parity handles CHIPS / reordered cookies while rejecting value changes.
+    expect(cookieHeadersEquivalent('a=1; b=2', 'b=2; a=1')).toBe(true)
+    expect(cookieHeadersEquivalent('a=1; a=2; b=3', 'b=3; a=1; a=2')).toBe(true)
+    expect(cookieHeadersEquivalent('a=1; a=2', 'a=2; a=1')).toBe(false)
+    expect(cookieHeadersEquivalent('a=1; b=2', 'a=1; b=3')).toBe(false)
+
+    // 2. Cross-origin selectMediaVariant drops master requestHeaders; same-origin preserves them.
+    const master = {
+      id: 'm1',
+      url: 'https://auth-video.test/master.m3u8',
+      kind: 'hls' as const,
+      seenAt: Date.now(),
+      requestHeaders: { authorization: 'Bearer master-secret' },
+    }
+    const crossVariant = selectMediaVariant(master, {
+      url: 'https://public-cdn.other/720p.m3u8',
+      quality: '720p',
+      bandwidth: 2_000_000,
+      height: 720,
+    })
+    expect(crossVariant.requestHeaders).toBeUndefined()
+    const sameVariant = selectMediaVariant(master, {
+      url: 'https://auth-video.test/720p.m3u8',
+      quality: '720p',
+      bandwidth: 2_000_000,
+      height: 720,
+    })
+    expect(sameVariant.requestHeaders).toEqual({ authorization: 'Bearer master-secret' })
+
+    // 3. Renderer `list` and `captured-resource` never receive Cookie or Authorization headers.
+    const url = 'https://video-auth.test/clip.mp4'
+    const req = {
+      requestId: 'sec-1',
+      url,
+      method: 'GET',
+      tabId: 7,
+      frameId: 1,
+      type: 'media',
+      documentUrl: 'https://iframe-host.test/embed',
+      timeStamp: Date.now(),
+    }
+    listener(mocks.browser.webRequest.onSendHeaders)({
+      ...req,
+      requestHeaders: [
+        { name: 'Cookie', value: 'sid=httponly-secret' },
+        { name: 'Authorization', value: 'Bearer secret-token' },
+      ],
+    })
+    listener(mocks.browser.webRequest.onHeadersReceived)({
+      ...req,
+      statusCode: 200,
+      responseHeaders: [{ name: 'Content-Type', value: 'video/mp4' }],
+    })
+    await flush()
+    const capturedCalls = mocks.browser.tabs.sendMessage.mock.calls.filter(
+      ([, msg]) => msg?.type === 'captured-resource',
+    )
+    expect(capturedCalls.length).toBeGreaterThan(0)
+    expect(capturedCalls[capturedCalls.length - 1][1].resource.requestHeaders).toBeUndefined()
+
+    const listed = await new Promise<any[]>(resolve => listener(mocks.browser.runtime.onMessage)(
+      { type: 'list', tabId: 7, scope: 'tab', pageUrl: 'https://top-page.test/' },
+      { url: 'https://top-page.test/', tab: { id: 7 }, frameId: 0 },
+      resolve,
+    ))
+    expect(listed.length).toBeGreaterThan(0)
+    for (const entry of listed) {
+      expect(entry.requestHeaders).toBeUndefined()
+    }
+
+    // 4. Split-audio on a different origin does not receive video origin's Authorization header.
+    local.authorizedCookieHosts = ['top-page.test']
+    mocks.native.mockClear()
+    const splitRes = await new Promise<any>(resolve => listener(mocks.browser.runtime.onMessage)(
+      {
+        type: 'download-now',
+        resource: {
+          id: 'split-1',
+          url,
+          audioUrl: 'https://audio-cdn.thirdparty.test/track.m4a',
+          kind: 'media',
+          pageUrl: 'https://top-page.test/',
+          seenAt: Date.now(),
+        },
+      },
+      { url: 'https://top-page.test/', tab: { id: 7 }, frameId: 0 },
+      resolve,
+    ))
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(splitRes.ok).toBe(true)
+    const splitOffer = mocks.native.mock.calls.find(([m]) => m.op === 'offer')![0]
+    expect(splitOffer.resource.request_contexts['https://audio-cdn.thirdparty.test']?.request_headers?.authorization).toBeUndefined()
+
+    // 5. completeBrowserTakeover succeeds when file was already deleted (exists: false) without calling removeFile.
+    const { completeBrowserTakeover } = await import('../entrypoints/background')
+    mocks.browser.downloads.removeFile.mockClear()
+    mocks.browser.downloads.erase.mockClear()
+    mocks.browser.downloads.search.mockResolvedValueOnce([{
+      ...item,
+      id: 99,
+      state: 'complete',
+      exists: false,
+    }])
+    await completeBrowserTakeover({ ...item, id: 99, state: 'complete', exists: false }, 'handoff-deleted-cleanup')
+    expect(mocks.browser.downloads.removeFile).not.toHaveBeenCalled()
+    expect(mocks.browser.downloads.erase).toHaveBeenCalledWith({ id: 99 })
+
+    // 6. download-states refreshes accepted tracked handoffs from Core so refresh_armed / completion unlocks popup.
+    const handoffId = splitOffer.resource ? (splitRes.handoff?.id || '') : ''
+    if (handoffId) {
+      await vi.advanceTimersByTimeAsync(1_200)
+      mocks.native.mockImplementationOnce(async msg => {
+        if (msg.op === 'handoff_status') {
+          return {
+            ok: true,
+            handoff: { id: handoffId, status: 'accepted', task_status: 'failed', task_error_code: 'refresh_armed' },
+          }
+        }
+        return { ok: true }
+      })
+      const states = await new Promise<any[]>(resolve => listener(mocks.browser.runtime.onMessage)(
+        { type: 'download-states', tabId: 7 },
+        { url: 'chrome-extension://ext/popup.html' },
+        resolve,
+      ))
+      const matched = states.find(entry => entry.id === handoffId)
+      expect(matched?.taskErrorCode).toBe('refresh_armed')
+    }
   })
 })

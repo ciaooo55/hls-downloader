@@ -76,13 +76,12 @@ pub(super) fn fetch_curl_follow(
 }
 
 pub(super) fn fetch_follow(job: &Job, range: Option<&str>) -> Result<FetchResult, EngineError> {
-    fetch_follow_restricted(job, range, None, None)
+    fetch_follow_restricted(job, range, None)
 }
 
 pub(super) fn fetch_follow_restricted(
     job: &Job,
     range: Option<&str>,
-    origin: Option<&str>,
     request_url: Option<&str>,
 ) -> Result<FetchResult, EngineError> {
     let mut url = request_url.unwrap_or(&job.url).to_string();
@@ -98,9 +97,8 @@ pub(super) fn fetch_follow_restricted(
         hop.url = url.clone();
         hop.proxy = resolve_job_proxy(job, &url);
         validate_download_destination(&hop, &url)?;
-        if [origin.unwrap_or_default(), job.origin_boundary.as_str()]
-            .into_iter()
-            .any(|boundary| !boundary.is_empty() && http_origin(&url).as_deref() != Some(boundary))
+        if !job.origin_boundary.is_empty()
+            && http_origin(&url).as_deref() != Some(job.origin_boundary.as_str())
         {
             return Err(EngineError::Failed("redirect left project origin".into()));
         }

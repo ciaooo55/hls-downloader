@@ -2,9 +2,12 @@
 
 use crate::http_engine::extract_http_status;
 use crate::net_policy::queue_profile_allowed;
-use crate::output_path::{constrain_untrusted_download_dir, logical_canonical, reject_path_escape};
+use crate::output_path::{
+    constrain_untrusted_download_dir, file_identity, is_link_metadata, logical_canonical,
+    reject_path_escape,
+};
 use crate::{
-    apply_replay_json_for, run_job_report, with_replay_json, AvScanStatus, CoreCommand, CoreEvent,
+    apply_replay_json_for, run_job_report, with_replay_json, CoreCommand, CoreEvent,
     CredentialVault, EventEnvelope, MediaPushRequest, MirrorStatus, PersistentCore, QueueProfile,
     TaskSpec,
 };
@@ -33,6 +36,8 @@ use scheduling::*;
 mod networking;
 pub(crate) use networking::task_throttle_context;
 use networking::*;
+mod uninstall;
+pub use uninstall::cleanup_uninstall_cache;
 mod publication;
 use publication::*;
 mod execution;
@@ -249,10 +254,6 @@ fn validate_helper_executable(path: &str, names: &[&str]) -> Result<(), String> 
     Ok(())
 }
 
-fn reject_scan_shell(command: &str) -> Result<(), String> {
-    crate::av_scan::validate_custom_command(command)
-}
-
 pub fn build_job(
     task_id: &str,
     spec: &TaskSpec,
@@ -277,11 +278,7 @@ pub fn build_job(
         sequential: method.eq_ignore_ascii_case("POST"),
         resume_from: 0,
         proxy: spec.proxy.clone(),
-        resource_key: if spec.resource_key.trim().is_empty() {
-            crate::http_engine::canonical_url_key(&spec.url)
-        } else {
-            spec.resource_key.clone()
-        },
+        resource_key: crate::http_engine::transfer_url_key(&spec.url),
         etag: spec.etag.clone(),
         last_modified: spec.last_modified.clone(),
         control: paths.control.clone(),
@@ -399,6 +396,8 @@ pub struct CoreCoordinator {
     settings_version: Arc<AtomicU64>,
     armed_refresh: Arc<Mutex<Option<ArmedTaskRefresh>>>,
     #[cfg(test)]
+    test_download_dir: Arc<tempfile::TempDir>,
+    #[cfg(test)]
     worker_wait_started: Arc<Mutex<Option<mpsc::Sender<()>>>>,
 }
 
@@ -449,6 +448,8 @@ impl CoreCoordinator {
             settings_cache: Arc::new(RwLock::new(None)),
             settings_version,
             armed_refresh: Arc::new(Mutex::new(None)),
+            #[cfg(test)]
+            test_download_dir: Arc::new(tempfile::tempdir().unwrap()),
             #[cfg(test)]
             worker_wait_started: Arc::new(Mutex::new(None)),
         }
@@ -782,22 +783,22 @@ impl CoreCoordinator {
         Ok(self.lock()?.transfer_summary())
     }
 
-    pub fn tasks(&self) -> Result<Vec<crate::TaskSnapshot>, String> {
-        self.refresh_output_flags()?;
-        let (mut tasks, specs) = {
+    pub(crate) fn snapshot_state(&self) -> Result<(Vec<crate::TaskSnapshot>, u64, bool), String> {
+        let (mut tasks, sequence, connected) = {
             let core = self.lock()?;
-            let tasks = core.tasks();
-            let specs: HashMap<_, _> = tasks
-                .iter()
-                .filter_map(|task| {
-                    core.task_spec(&task.task_id)
-                        .cloned()
-                        .map(|spec| (task.task_id.clone(), spec))
-                })
-                .collect();
-            (tasks, specs)
+            (
+                core.tasks(),
+                core.latest_sequence(),
+                core.browser_connected(),
+            )
         };
-        enrich_task_snapshots(&mut tasks, &specs);
+        self.enrich_task_snapshots(&mut tasks, false)?;
+        Ok((tasks, sequence, connected))
+    }
+
+    pub fn tasks(&self) -> Result<Vec<crate::TaskSnapshot>, String> {
+        let mut tasks = self.raw_tasks()?;
+        self.enrich_task_snapshots(&mut tasks, true)?;
         Ok(tasks)
     }
 
@@ -806,23 +807,8 @@ impl CoreCoordinator {
         after: Option<&str>,
         limit: usize,
     ) -> Result<hls_protocol::TaskPage, String> {
-        let (mut page, specs) = {
-            let core = self.lock()?;
-            let page = core.task_page(after, limit)?;
-            let specs: HashMap<_, _> = page
-                .tasks
-                .iter()
-                .filter_map(|task| {
-                    core.task_spec(&task.task_id)
-                        .cloned()
-                        .map(|spec| (task.task_id.clone(), spec))
-                })
-                .collect();
-            (page, specs)
-        };
-        // Resolve published files and preview checkpoints outside the Core lock,
-        // for this page only. The new IPC path must preserve snapshot semantics.
-        enrich_task_snapshots(&mut page.tasks, &specs);
+        let mut page = self.lock()?.task_page(after, limit)?;
+        self.enrich_task_snapshots(&mut page.tasks, false)?;
         let mut bytes = 0;
         for (index, task) in page.tasks.iter().enumerate() {
             bytes += serde_json::to_vec(task)
@@ -839,38 +825,6 @@ impl CoreCoordinator {
             }
         }
         Ok(page)
-    }
-
-    fn refresh_output_flags(&self) -> Result<(), String> {
-        let completed: Vec<_> = {
-            let core = self.lock()?;
-            core.tasks()
-                .into_iter()
-                .filter(|task| matches!(task.status.as_str(), "completed" | "done"))
-                .filter_map(|task| {
-                    core.task_spec(&task.task_id)
-                        .cloned()
-                        .map(|spec| (task, spec))
-                })
-                .collect()
-        };
-        for (task, spec) in completed {
-            let Ok(paths) = TaskPaths::for_task(&task.task_id, &spec) else {
-                continue;
-            };
-            // Published-path reads and filesystem metadata may block, e.g. on
-            // a disconnected volume. Never perform them under the Core lock.
-            let missing = !resolved_snapshot_output(Some(&task), &paths).is_file();
-            let mut core = self.lock()?;
-            let unchanged = core.snapshot(&task.task_id).is_some_and(|current| {
-                matches!(current.status.as_str(), "completed" | "done")
-                    && current.output_path == task.output_path
-            }) && core.task_spec(&task.task_id) == Some(&spec);
-            if unchanged {
-                core.mark_output_missing(&task.task_id, missing)?;
-            }
-        }
-        Ok(())
     }
 
     fn save_site_profile(&self, task_id: &str) -> Result<Vec<EventEnvelope>, String> {
@@ -1168,14 +1122,6 @@ impl CoreCoordinator {
                 task_count,
             });
         }
-        if let CoreCommand::HarvestPage {
-            url,
-            referer,
-            probe_urls,
-        } = command
-        {
-            return harvest_page(self, &url, &referer, &probe_urls);
-        }
         if let CoreCommand::RefreshTaskRequest {
             task_id,
             url,
@@ -1187,6 +1133,18 @@ impl CoreCoordinator {
         }
         if let CoreCommand::ArmTaskRefresh { task_id } = command {
             return self.arm_task_refresh(&task_id);
+        }
+        if let CoreCommand::GetTask { task_id } = command {
+            let mut events = self.dispatch_inner(CoreCommand::GetTask {
+                task_id: task_id.clone(),
+            })?;
+            let armed = self.is_armed_refresh_for_task(&task_id);
+            for envelope in &mut events {
+                if let CoreEvent::TaskUpdated { snapshot } = &mut envelope.event {
+                    snapshot.refresh_armed = armed;
+                }
+            }
+            return Ok(events);
         }
         if let CoreCommand::OfferResource { offer } = command {
             if let Some(events) = self.try_consume_armed_refresh_offer(&offer)? {
@@ -1254,6 +1212,9 @@ impl CoreCoordinator {
         {
             return self.resolve_media_push(&request_id, &status, &message, &location);
         }
+        if let CoreCommand::CopyTaskFiles { task_ids } = command {
+            return copy_completed_files(self, &task_ids);
+        }
         if let CoreCommand::AssignQueue { task_ids, queue_id } = command {
             let queue_id = queue_id.trim().to_string();
             if task_ids.is_empty() || task_ids.len() > 10_000 {
@@ -1306,7 +1267,7 @@ impl CoreCoordinator {
                 return open_completed(self, task_id, false).map(|_| Vec::new());
             }
             if action == "copy_file" {
-                return copy_completed_file(self, task_id);
+                return copy_completed_files(self, std::slice::from_ref(task_id));
             }
             if action == "drag_file" {
                 return drag_completed_file(self, task_id);
@@ -1346,6 +1307,11 @@ impl CoreCoordinator {
             }
             if action == "delete_files" || action == "delete" {
                 _deleting_guard = Some(self.enter_deleting_task(task_id)?);
+                // 排队的第二次删除可能在前一次完成后才到达。此时不能再按旧路径清理文件。
+                let core = self.lock()?;
+                if core.snapshot(task_id).is_none() && core.task_spec(task_id).is_none() {
+                    return Ok(Vec::new());
+                }
             }
             if action == "delete_files" {
                 self.clear_armed_refresh_for_task(task_id);
@@ -1415,7 +1381,7 @@ impl CoreCoordinator {
             CoreCommand::DownloadUpdate | CoreCommand::InstallUpdate { .. }
         ) && hls_client::portable_v7_root().is_some()
         {
-            return Err("便携版不能通过 MSI 更新，请从发布页下载便携包".into());
+            return Err("便携版不能直接升级为安装版。请先备份 data 和 downloads，再从发布页下载 EXE 安装包。".into());
         }
         if let CoreCommand::DownloadUpdate = command {
             return download_update(self);
@@ -1482,6 +1448,15 @@ impl CoreCoordinator {
         if let (Some(task_id), Some(action)) = (task_id.as_deref(), start_action.as_deref()) {
             let mut core = self.lock()?;
             let queue_profiles = load_queue_profiles(core.store())?;
+            // 旧版本完成的任务没有文件身份。重试时保留“曾发布但归属未知”的信息。
+            if action == "retry"
+                && core
+                    .snapshot(task_id)
+                    .is_some_and(|task| matches!(task.status.as_str(), "completed" | "done"))
+                && core.store().output_identity(task_id)?.is_none()
+            {
+                core.store().save_output_identity(task_id, "")?;
+            }
             let deferred = core
                 .snapshot(task_id)
                 .filter(|task| task.available_actions.iter().any(|item| item == action))
@@ -1524,9 +1499,7 @@ impl CoreCoordinator {
                     }
                     if let Some(spec) = core.task_spec(task_id).cloned() {
                         let paths = TaskPaths::for_task(task_id, &spec)?;
-                        paths.prepare()?;
-                        clear_internal_teardown_control(&paths.control);
-                        paths.set_control("run")?;
+                        paths.prepare_start()?;
                     }
                 }
                 if let CoreCommand::TaskAction { action, .. } = &command {
@@ -1540,10 +1513,17 @@ impl CoreCoordinator {
                         let spec = core.task_spec(task_id).ok_or("录制任务不存在")?;
                         TaskPaths::for_task(task_id, spec)?.set_control("finish")?;
                     }
-                    // active 包含正在退出的 worker；仅无 worker 的排队任务可跳过文件控制。
+                    // active 包含正在退出的 worker；仅无 worker 的排队任务或已终态收尾中的任务跳过文件控制。
+                    let is_terminal = core.snapshot(task_id).is_some_and(|task| {
+                        matches!(
+                            task.status.to_ascii_lowercase().as_str(),
+                            "completed" | "done" | "canceled" | "cancelled"
+                        )
+                    });
                     let unpausable_live_file = action == "pause"
                         && core.snapshot(task_id).is_some_and(is_unpausable_live_file);
                     if matches!(action.as_str(), "pause" | "cancel")
+                        && !is_terminal
                         && !unpausable_live_file
                         && self.worker_is_active(task_id)?
                     {
@@ -1556,6 +1536,9 @@ impl CoreCoordinator {
                                 "cancel"
                             })?;
                         }
+                    }
+                    if matches!(action.as_str(), "cancel" | "finish") {
+                        self.clear_armed_refresh_for_task(task_id);
                     }
                     if matches!(action.as_str(), "delete" | "delete_file" | "delete_files") {
                         crate::net_policy::clear_scoped_limit(&format!("task:{task_id}"));

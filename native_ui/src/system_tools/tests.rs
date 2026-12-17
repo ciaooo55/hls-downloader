@@ -3,64 +3,23 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 struct RecordedOps {
     opened_targets: RefCell<Vec<String>>,
-    revealed_files: RefCell<Vec<PathBuf>>,
-    clipboard: RefCell<Vec<String>>,
-    chromium_pages_opened: Cell<u32>,
-    firefox_pages_opened: Cell<u32>,
 }
 
 impl RecordedOps {
     fn new() -> Rc<Self> {
         Rc::new(Self {
             opened_targets: RefCell::new(Vec::new()),
-            revealed_files: RefCell::new(Vec::new()),
-            clipboard: RefCell::new(Vec::new()),
-            chromium_pages_opened: Cell::new(0),
-            firefox_pages_opened: Cell::new(0),
         })
     }
 
-    fn hooks(
-        self: &Rc<Self>,
-        install_root: Option<PathBuf>,
-        local_app_data: Option<PathBuf>,
-        current_dir: Option<PathBuf>,
-    ) -> SystemHooks {
+    fn hooks(self: &Rc<Self>) -> SystemHooks {
         let opened = Rc::clone(self);
-        let revealed = Rc::clone(self);
-        let clip = Rc::clone(self);
-        let chromium = Rc::clone(self);
-        let firefox = Rc::clone(self);
         SystemHooks {
-            install_root: Box::new(move || install_root.clone()),
-            local_app_data: Box::new(move || local_app_data.clone()),
-            current_dir: Box::new(move || current_dir.clone()),
+            install_root: Box::new(|| None),
+            current_dir: Box::new(|| None),
             open_target: Box::new(move |target| {
                 opened.opened_targets.borrow_mut().push(target.to_owned());
                 Ok(())
-            }),
-            reveal_file: Box::new(move |path| {
-                revealed
-                    .revealed_files
-                    .borrow_mut()
-                    .push(path.to_path_buf());
-                Ok(())
-            }),
-            copy_clipboard: Box::new(move |text| {
-                clip.clipboard.borrow_mut().push(text.to_owned());
-                Ok(())
-            }),
-            open_chromium_extensions: Box::new(move || {
-                chromium
-                    .chromium_pages_opened
-                    .set(chromium.chromium_pages_opened.get() + 1);
-                Some("edge://extensions")
-            }),
-            open_firefox_debugging: Box::new(move || {
-                firefox
-                    .firefox_pages_opened
-                    .set(firefox.firefox_pages_opened.get() + 1);
-                true
             }),
         }
     }
@@ -90,102 +49,6 @@ impl Drop for TempTestDir {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
     }
-}
-
-fn crc32_ieee(data: &[u8]) -> u32 {
-    let mut crc = 0xFFFF_FFFFu32;
-    for &byte in data {
-        crc ^= u32::from(byte);
-        for _ in 0..8 {
-            let mask = (crc & 1).wrapping_neg();
-            crc = (crc >> 1) ^ (0xEDB8_8320 & mask);
-        }
-    }
-    !crc
-}
-
-/// Builds a valid uncompressed (Store) ZIP archive with independent local and central names
-/// so tests can verify both legitimate `tar.exe` unpacking and dual-header attack rejection.
-fn build_test_zip(entries: &[(&str, &str, &[u8])]) -> Vec<u8> {
-    let mut archive = Vec::new();
-    let mut central = Vec::new();
-    for &(local_name, central_name, content) in entries {
-        let local_offset = archive.len() as u32;
-        let crc = crc32_ieee(content);
-        let size = content.len() as u32;
-        let local_bytes = local_name.as_bytes();
-        archive.extend_from_slice(&[0x50, 0x4b, 0x03, 0x04]);
-        archive.extend_from_slice(&20u16.to_le_bytes()); // version needed
-        archive.extend_from_slice(&0u16.to_le_bytes()); // flags
-        archive.extend_from_slice(&0u16.to_le_bytes()); // method: Store
-        archive.extend_from_slice(&0u16.to_le_bytes()); // mtime
-        archive.extend_from_slice(&0u16.to_le_bytes()); // mdate
-        archive.extend_from_slice(&crc.to_le_bytes());
-        archive.extend_from_slice(&size.to_le_bytes());
-        archive.extend_from_slice(&size.to_le_bytes());
-        archive.extend_from_slice(&(local_bytes.len() as u16).to_le_bytes());
-        archive.extend_from_slice(&0u16.to_le_bytes()); // extra len
-        archive.extend_from_slice(local_bytes);
-        archive.extend_from_slice(content);
-
-        let central_bytes = central_name.as_bytes();
-        central.extend_from_slice(&[0x50, 0x4b, 0x01, 0x02]);
-        central.extend_from_slice(&20u16.to_le_bytes()); // version made by (DOS)
-        central.extend_from_slice(&20u16.to_le_bytes()); // version needed
-        central.extend_from_slice(&0u16.to_le_bytes()); // flags
-        central.extend_from_slice(&0u16.to_le_bytes()); // method: Store
-        central.extend_from_slice(&0u16.to_le_bytes()); // mtime
-        central.extend_from_slice(&0u16.to_le_bytes()); // mdate
-        central.extend_from_slice(&crc.to_le_bytes());
-        central.extend_from_slice(&size.to_le_bytes());
-        central.extend_from_slice(&size.to_le_bytes());
-        central.extend_from_slice(&(central_bytes.len() as u16).to_le_bytes());
-        central.extend_from_slice(&0u16.to_le_bytes()); // extra len
-        central.extend_from_slice(&0u16.to_le_bytes()); // comment len
-        central.extend_from_slice(&0u16.to_le_bytes()); // disk start
-        central.extend_from_slice(&0u16.to_le_bytes()); // internal attrs
-        central.extend_from_slice(&0u32.to_le_bytes()); // external attrs
-        central.extend_from_slice(&local_offset.to_le_bytes());
-        central.extend_from_slice(central_bytes);
-    }
-    let cd_offset = archive.len() as u32;
-    let cd_size = central.len() as u32;
-    archive.extend_from_slice(&central);
-    archive.extend_from_slice(&[0x50, 0x4b, 0x05, 0x06]);
-    archive.extend_from_slice(&0u16.to_le_bytes());
-    archive.extend_from_slice(&0u16.to_le_bytes());
-    archive.extend_from_slice(&(entries.len() as u16).to_le_bytes());
-    archive.extend_from_slice(&(entries.len() as u16).to_le_bytes());
-    archive.extend_from_slice(&cd_size.to_le_bytes());
-    archive.extend_from_slice(&cd_offset.to_le_bytes());
-    archive.extend_from_slice(&0u16.to_le_bytes());
-    archive
-}
-
-fn chromium_manifest_json(version: &str) -> Vec<u8> {
-    serde_json::json!({
-        "manifest_version": 3,
-        "name": "HLS Downloader",
-        "version": version,
-        "key": "test-chromium-public-key",
-        "action": { "default_popup": "popup.html" }
-    })
-    .to_string()
-    .into_bytes()
-}
-
-fn firefox_manifest_json(version: &str) -> Vec<u8> {
-    serde_json::json!({
-        "manifest_version": 3,
-        "name": "HLS Downloader",
-        "version": version,
-        "action": { "default_popup": "popup.html" },
-        "browser_specific_settings": {
-            "gecko": { "id": "hls-downloader-store@ciaooo55.com" }
-        }
-    })
-    .to_string()
-    .into_bytes()
 }
 
 fn tools() -> Rc<SystemTools> {
@@ -390,203 +253,25 @@ fn install_update_uses_themed_decision_window() {
 }
 
 #[test]
-fn packaged_chromium_zip_auto_unpacks_to_localappdata_and_guides_user() {
+fn browser_actions_open_public_pages_without_local_extension_files() {
     crate::offscreen::OffscreenPlatform::init_test();
-    let sandbox = TempTestDir::new("chromium-unpack");
-    // Simulate MSI/Portable layout where presenter lives in `<root>/app/resources`
-    // and extension archive ships at `<root>/app/resources/extensions/HLSDownloader-<ver>-Chromium.zip`.
-    let presenter_dir = sandbox
-        .path()
-        .join("HLSDownloader")
-        .join("app")
-        .join("resources");
-    let ext_dir = presenter_dir.join("extensions");
-    let local_app_data = sandbox.path().join("LocalAppData");
-    let empty_cwd = sandbox.path().join("empty-cwd");
-    std::fs::create_dir_all(&ext_dir).unwrap();
-    std::fs::create_dir_all(&local_app_data).unwrap();
-    std::fs::create_dir_all(&empty_cwd).unwrap();
-
-    let version = env!("CARGO_PKG_VERSION");
-    let manifest = chromium_manifest_json(version);
-    let zip_bytes = build_test_zip(&[
-        ("manifest.json", "manifest.json", &manifest),
-        (
-            "popup.html",
-            "popup.html",
-            b"<!doctype html><title>HLS</title>",
-        ),
-        ("chunks/bg.js", "chunks/bg.js", b"console.log('ready');"),
-    ]);
-    let zip_path = ext_dir.join(format!("HLSDownloader-{version}-Chromium.zip"));
-    std::fs::write(&zip_path, zip_bytes).unwrap();
-
     let recorded = RecordedOps::new();
-    let next = Cell::new(0);
     let tools = SystemTools::new_with_hooks(
         WorkbenchWindow::new().unwrap(),
         Rc::new(|_| true),
-        Rc::new(move || {
-            next.set(next.get() + 1);
-            next.get()
-        }),
-        recorded.hooks(
-            Some(presenter_dir),
-            Some(local_app_data.clone()),
-            Some(empty_cwd),
-        ),
+        Rc::new(|| 1),
+        recorded.hooks(),
     )
     .unwrap();
-
-    tools.show("browser");
     tools.action("chromium");
-
-    let expected_unpacked = local_app_data
-        .join("HLS Downloader")
-        .join("extension-unpacked")
-        .join(version)
-        .join("Chromium");
-    assert!(expected_unpacked.join("manifest.json").is_file());
-    assert!(expected_unpacked.join("popup.html").is_file());
-    assert!(expected_unpacked.join("chunks").join("bg.js").is_file());
-
-    let expected_str = expected_unpacked.to_string_lossy().into_owned();
+    tools.action("firefox");
     assert_eq!(
         recorded.opened_targets.borrow().as_slice(),
-        [expected_str.as_str()]
+        [
+            "https://github.com/ciaooo55/hls-downloader/releases/latest",
+            "https://addons.mozilla.org/zh-CN/firefox/addon/hls_downloader/",
+        ]
     );
-    assert_eq!(
-        recorded.clipboard.borrow().as_slice(),
-        [expected_str.as_str()]
-    );
-    assert_eq!(recorded.chromium_pages_opened.get(), 1);
-    assert_eq!(tools.notice_tone.borrow().as_str(), "success");
-    assert!(
-        tools.notice.borrow().contains(CHROMIUM_UNPACKED_GUIDE),
-        "unexpected notice: {}",
-        tools.notice.borrow()
-    );
-    assert!(tools.handoffs.borrow().contains(&expected_str));
-    assert!(tools.handoffs.borrow().contains("开发者模式"));
-
-    // Clicking a second time reuses the verified unpacked folder cleanly.
-    tools.action("chromium");
-    assert_eq!(recorded.chromium_pages_opened.get(), 2);
-    assert_eq!(tools.notice_tone.borrow().as_str(), "success");
-    tools.close();
-}
-
-#[test]
-fn extension_zip_validator_rejects_traversal_backslashes_mismatch_and_bad_manifest() {
-    let valid_manifest = chromium_manifest_json(env!("CARGO_PKG_VERSION"));
-
-    // 1. Parent traversal (`..`) rejected before extraction.
-    let traversal = build_test_zip(&[
-        ("manifest.json", "manifest.json", &valid_manifest),
-        ("../evil.dll", "../evil.dll", b"bad"),
-    ]);
-    assert!(validate_extension_zip_entries(&traversal).is_err());
-
-    // 2. Backslash entry path rejected.
-    let backslash = build_test_zip(&[
-        ("manifest.json", "manifest.json", &valid_manifest),
-        ("chunks\\bg.js", "chunks\\bg.js", b"bad"),
-    ]);
-    assert!(validate_extension_zip_entries(&backslash).is_err());
-
-    // 3. Drive letter / reserved device name rejected.
-    let reserved = build_test_zip(&[
-        ("manifest.json", "manifest.json", &valid_manifest),
-        ("NUL.txt", "NUL.txt", b"bad"),
-    ]);
-    assert!(validate_extension_zip_entries(&reserved).is_err());
-
-    // 4. Dual-header spoofing (Central Directory says safe, Local Header says `../evil.dll`) rejected.
-    let spoofed = build_test_zip(&[
-        ("manifest.json", "manifest.json", &valid_manifest),
-        ("../evil.dll", "safe.js", b"bad"),
-    ]);
-    assert!(validate_extension_zip_entries(&spoofed).is_err());
-
-    // 5. Missing root `manifest.json` rejected.
-    let no_manifest = build_test_zip(&[("popup.html", "popup.html", b"hi")]);
-    assert!(validate_extension_zip_entries(&no_manifest).is_err());
-
-    // 6. Wrong manifest version fails post-unpack validation and cleans up staging.
-    let sandbox = TempTestDir::new("bad-version");
-    let ext_dir = sandbox.path().join("extensions");
-    let local_app_data = sandbox.path().join("LocalAppData");
-    std::fs::create_dir_all(&ext_dir).unwrap();
-    let wrong_manifest = chromium_manifest_json("0.0.1");
-    let wrong_zip = build_test_zip(&[
-        ("manifest.json", "manifest.json", &wrong_manifest),
-        ("popup.html", "popup.html", b"hi"),
-    ]);
-    std::fs::write(ext_dir.join("Chromium.zip"), wrong_zip).unwrap();
-    let err = resolve_chromium_extension(
-        Some(sandbox.path()),
-        Some(&local_app_data),
-        None,
-        env!("CARGO_PKG_VERSION"),
-    )
-    .unwrap_err();
-    assert!(err.contains("manifest.json"));
-}
-
-#[test]
-fn firefox_action_reveals_bundled_zip_and_opens_debugging_without_amo_url() {
-    crate::offscreen::OffscreenPlatform::init_test();
-    let sandbox = TempTestDir::new("firefox-zip");
-    // Simulate Portable top-level `<portable>/extensions/HLSDownloader-<ver>-Firefox.zip`
-    // reached from presenter in `<portable>/app/resources`.
-    let portable_root = sandbox.path().join("HLSDownloader");
-    let presenter_dir = portable_root.join("app").join("resources");
-    let ext_dir = portable_root.join("extensions");
-    let empty_cwd = sandbox.path().join("empty-cwd");
-    std::fs::create_dir_all(&presenter_dir).unwrap();
-    std::fs::create_dir_all(&ext_dir).unwrap();
-    std::fs::create_dir_all(&empty_cwd).unwrap();
-
-    let version = env!("CARGO_PKG_VERSION");
-    let ff_manifest = firefox_manifest_json(version);
-    let zip_bytes = build_test_zip(&[
-        ("manifest.json", "manifest.json", &ff_manifest),
-        ("popup.html", "popup.html", b"<!doctype html>"),
-    ]);
-    let ff_zip = ext_dir.join(format!("HLSDownloader-{version}-Firefox.zip"));
-    std::fs::write(&ff_zip, zip_bytes).unwrap();
-
-    let recorded = RecordedOps::new();
-    let next = Cell::new(0);
-    let tools = SystemTools::new_with_hooks(
-        WorkbenchWindow::new().unwrap(),
-        Rc::new(|_| true),
-        Rc::new(move || {
-            next.set(next.get() + 1);
-            next.get()
-        }),
-        recorded.hooks(Some(presenter_dir), None, Some(empty_cwd)),
-    )
-    .unwrap();
-
-    tools.action("firefox");
-
-    assert!(
-        recorded
-            .opened_targets
-            .borrow()
-            .iter()
-            .all(|url| !url.contains("addons.mozilla.org")),
-        "must never open unshipped AMO store URL"
-    );
-    assert_eq!(
-        recorded.revealed_files.borrow().as_slice(),
-        std::slice::from_ref(&ff_zip)
-    );
-    assert_eq!(recorded.firefox_pages_opened.get(), 1);
-    assert_eq!(tools.notice_tone.borrow().as_str(), "success");
-    assert!(tools.notice.borrow().contains(FIREFOX_DEBUGGING_URL));
-    assert!(tools.handoffs.borrow().contains("Mozilla 签名"));
 }
 
 #[test]
@@ -606,7 +291,7 @@ fn unsigned_build_disables_in_app_download_and_opens_github_release_page() {
             next.set(next.get() + 1);
             next.get()
         }),
-        recorded.hooks(None, None, None),
+        recorded.hooks(),
     )
     .unwrap();
     tools.signing_configured.set(false);
@@ -619,7 +304,7 @@ fn unsigned_build_disables_in_app_download_and_opens_github_release_page() {
             latest: "10.2.0".into(),
             notes: "Bug fixes".into(),
             release_url: release_url.into(),
-            installer_name: "HLSDownloader-10.2.0-Windows-x64.msi".into(),
+            installer_name: "HLSDownloader-10.2.0-Windows-x64.exe".into(),
             installer_size: 154_453_055,
             sha256_verified: true,
         },
@@ -632,6 +317,7 @@ fn unsigned_build_disables_in_app_download_and_opens_github_release_page() {
     assert!(!window.get_can_download());
     assert!(window.get_can_open_release());
     assert!(tools.update.borrow().contains("未嵌入代码签名证书"));
+    assert!(tools.update.borrow().contains("Windows x64 EXE"));
     assert!(tools.update.borrow().contains(release_url));
 
     // Attempting `download_update` on an unsigned build must never dispatch `DownloadUpdate`.
@@ -670,6 +356,8 @@ fn release_url_validation_accepts_only_https_github_urls() {
         "https://github.com:8443/ciaooo55/hls-downloader/releases",
         "https://github.com/ciaooo55/../evil/releases",
         "https://github.com/ciaooo55/%2e%2e/evil",
+        "https://github.com/other-owner/other-repo/releases/latest",
+        "https://github.com/ciaooo55/hls-downloader-evil/releases/latest",
         "https://evil.example/HLSDownloader.exe",
         "file:///C:/Windows/System32/calc.exe",
     ] {
@@ -704,7 +392,7 @@ fn signed_build_preserves_download_install_flow_and_recovers_on_winverifytrust_e
             next.set(next.get() + 1);
             next.get()
         }),
-        recorded.hooks(None, None, None),
+        recorded.hooks(),
     )
     .unwrap();
     tools.signing_configured.set(true);
@@ -717,7 +405,7 @@ fn signed_build_preserves_download_install_flow_and_recovers_on_winverifytrust_e
             latest: "10.2.0".into(),
             notes: "Signed release".into(),
             release_url: release_url.into(),
-            installer_name: "HLSDownloader-10.2.0-Windows-x64.msi".into(),
+            installer_name: "HLSDownloader-10.2.0-Windows-x64.exe".into(),
             installer_size: 120_000_000,
             sha256_verified: true,
         },
@@ -758,7 +446,7 @@ fn signed_build_preserves_download_install_flow_and_recovers_on_winverifytrust_e
         sequence: 31,
         event: CoreEvent::UpdateReady {
             latest: "10.2.0".into(),
-            installer_path: r"C:\Temp\HLSDownloader-10.2.0-Windows-x64.msi".into(),
+            installer_path: r"C:\Temp\HLSDownloader-10.2.0-Windows-x64.exe".into(),
             sha256: "a".repeat(64),
             product_name: "HLS Downloader".into(),
             product_version: "10.2.0".into(),
@@ -787,14 +475,9 @@ fn legal_docs_renders_terms_and_privacy_inline_without_tripping_file_dialogs_ope
     let next = Cell::new(0);
     let hooks = SystemHooks {
         install_root: Box::new(move || Some(presenter_dir.clone())),
-        local_app_data: Box::new(|| None),
         current_dir: Box::new(|| None),
         // Wire the REAL production `file_dialogs::open` guard (which rejects plain files)!
         open_target: Box::new(file_dialogs::open),
-        reveal_file: Box::new(|_| Ok(())),
-        copy_clipboard: Box::new(|_| Ok(())),
-        open_chromium_extensions: Box::new(|| None),
-        open_firefox_debugging: Box::new(|| false),
     };
     let tools = SystemTools::new_with_hooks(
         WorkbenchWindow::new().unwrap(),
@@ -834,414 +517,6 @@ fn legal_docs_renders_terms_and_privacy_inline_without_tripping_file_dialogs_ope
 }
 
 #[test]
-fn chromium_browser_candidate_order_exhausts_preferred_browser_across_all_roots_first_and_stamp_commits_last(
-) {
-    let sandbox = TempTestDir::new("browser-order-and-stamp");
-    let pf64 = sandbox.path().join("ProgramFiles");
-    let pfx86 = sandbox.path().join("ProgramFilesX86");
-    let local = sandbox.path().join("LocalAppData");
-
-    // Simulate 64-bit Windows where x86 Edge exists in Program Files (x86)
-    // while Chrome is installed in 64-bit Program Files or LocalAppData!
-    let x86_edge = pfx86.join("Microsoft/Edge/Application/msedge.exe");
-    let local_chrome = local.join("Google/Chrome/Application/chrome.exe");
-    std::fs::create_dir_all(x86_edge.parent().unwrap()).unwrap();
-    std::fs::create_dir_all(local_chrome.parent().unwrap()).unwrap();
-    std::fs::write(&x86_edge, b"edge").unwrap();
-    std::fs::write(&local_chrome, b"chrome").unwrap();
-
-    let roots = vec![pf64, pfx86, local];
-    let chrome_preferred = ordered_chromium_extension_candidates(&roots, true);
-    let first_existing_when_chrome_preferred = chrome_preferred
-        .iter()
-        .find(|(path, _)| path.is_file())
-        .unwrap();
-    assert_eq!(
-        first_existing_when_chrome_preferred.1,
-        "chrome://extensions"
-    );
-
-    let edge_preferred = ordered_chromium_extension_candidates(&roots, false);
-    let first_existing_when_edge_preferred = edge_preferred
-        .iter()
-        .find(|(path, _)| path.is_file())
-        .unwrap();
-    assert_eq!(first_existing_when_edge_preferred.1, "edge://extensions");
-
-    // Verify `.archive-stamp` is written only after publication.
-    let version = env!("CARGO_PKG_VERSION");
-    let manifest = chromium_manifest_json(version);
-    let zip_bytes = build_test_zip(&[
-        ("manifest.json", "manifest.json", &manifest),
-        ("popup.html", "popup.html", b"<!doctype html>"),
-    ]);
-    let zip_path = sandbox.path().join("Chromium.zip");
-    std::fs::write(&zip_path, &zip_bytes).unwrap();
-    let dest_dir = sandbox.path().join("unpacked").join("Chromium");
-    unpack_chromium_extension_archive(&zip_path, &dest_dir, version).unwrap();
-    assert!(dest_dir.join(".archive-stamp").is_file());
-
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::OpenOptionsExt;
-        // Hold an exclusive handle so neither removal nor overlay can replace popup.html.
-        std::fs::write(dest_dir.join(".archive-stamp"), "stale-stamp").unwrap();
-        let _exclusive_lock = std::fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .share_mode(0)
-            .open(dest_dir.join("popup.html"))
-            .unwrap();
-        let err = unpack_chromium_extension_archive(&zip_path, &dest_dir, version);
-        assert!(err.is_err());
-        assert!(
-            !dest_dir.join(".archive-stamp").exists(),
-            ".archive-stamp must not remain after a failed fallback publish"
-        );
-    }
-}
-
-struct CustomZipEntry<'a> {
-    local_name: &'a str,
-    central_name: &'a str,
-    content: &'a [u8],
-    version_made_by: u16,
-    local_flags: u16,
-    central_flags: u16,
-    external_attrs: u32,
-    disk_start: u16,
-}
-
-impl<'a> CustomZipEntry<'a> {
-    fn plain(name: &'a str, content: &'a [u8]) -> Self {
-        Self {
-            local_name: name,
-            central_name: name,
-            content,
-            version_made_by: 20,
-            local_flags: 0,
-            central_flags: 0,
-            external_attrs: 0,
-            disk_start: 0,
-        }
-    }
-}
-
-fn build_custom_test_zip(
-    entries: &[CustomZipEntry<'_>],
-    eocd_entries_on_disk_override: Option<u16>,
-) -> Vec<u8> {
-    let mut archive = Vec::new();
-    let mut central = Vec::new();
-    for entry in entries {
-        let local_offset = archive.len() as u32;
-        let crc = crc32_ieee(entry.content);
-        let size = entry.content.len() as u32;
-        let local_bytes = entry.local_name.as_bytes();
-        archive.extend_from_slice(&[0x50, 0x4b, 0x03, 0x04]);
-        archive.extend_from_slice(&20u16.to_le_bytes());
-        archive.extend_from_slice(&entry.local_flags.to_le_bytes());
-        archive.extend_from_slice(&0u16.to_le_bytes());
-        archive.extend_from_slice(&0u16.to_le_bytes());
-        archive.extend_from_slice(&0u16.to_le_bytes());
-        archive.extend_from_slice(&crc.to_le_bytes());
-        archive.extend_from_slice(&size.to_le_bytes());
-        archive.extend_from_slice(&size.to_le_bytes());
-        archive.extend_from_slice(&(local_bytes.len() as u16).to_le_bytes());
-        archive.extend_from_slice(&0u16.to_le_bytes());
-        archive.extend_from_slice(local_bytes);
-        archive.extend_from_slice(entry.content);
-
-        let central_bytes = entry.central_name.as_bytes();
-        central.extend_from_slice(&[0x50, 0x4b, 0x01, 0x02]);
-        central.extend_from_slice(&entry.version_made_by.to_le_bytes());
-        central.extend_from_slice(&20u16.to_le_bytes());
-        central.extend_from_slice(&entry.central_flags.to_le_bytes());
-        central.extend_from_slice(&0u16.to_le_bytes());
-        central.extend_from_slice(&0u16.to_le_bytes());
-        central.extend_from_slice(&0u16.to_le_bytes());
-        central.extend_from_slice(&crc.to_le_bytes());
-        central.extend_from_slice(&size.to_le_bytes());
-        central.extend_from_slice(&size.to_le_bytes());
-        central.extend_from_slice(&(central_bytes.len() as u16).to_le_bytes());
-        central.extend_from_slice(&0u16.to_le_bytes());
-        central.extend_from_slice(&0u16.to_le_bytes());
-        central.extend_from_slice(&entry.disk_start.to_le_bytes());
-        central.extend_from_slice(&0u16.to_le_bytes());
-        central.extend_from_slice(&entry.external_attrs.to_le_bytes());
-        central.extend_from_slice(&local_offset.to_le_bytes());
-        central.extend_from_slice(central_bytes);
-    }
-    let cd_offset = archive.len() as u32;
-    let cd_size = central.len() as u32;
-    let count = entries.len() as u16;
-    let entries_on_disk = eocd_entries_on_disk_override.unwrap_or(count);
-    archive.extend_from_slice(&central);
-    archive.extend_from_slice(&[0x50, 0x4b, 0x05, 0x06]);
-    archive.extend_from_slice(&0u16.to_le_bytes());
-    archive.extend_from_slice(&0u16.to_le_bytes());
-    archive.extend_from_slice(&entries_on_disk.to_le_bytes());
-    archive.extend_from_slice(&count.to_le_bytes());
-    archive.extend_from_slice(&cd_size.to_le_bytes());
-    archive.extend_from_slice(&cd_offset.to_le_bytes());
-    archive.extend_from_slice(&0u16.to_le_bytes());
-    archive
-}
-
-fn create_test_dir_link(link: &Path, target: &Path) -> bool {
-    #[cfg(windows)]
-    {
-        let mut cmd = std::process::Command::new("cmd");
-        cmd.args(["/C", "mklink", "/J"]).arg(link).arg(target);
-        configure_hidden_command(&mut cmd);
-        cmd.output().is_ok_and(|out| out.status.success())
-    }
-    #[cfg(not(windows))]
-    {
-        std::os::unix::fs::symlink(target, link).is_ok()
-    }
-}
-
-fn remove_test_dir_link(link: &Path) {
-    #[cfg(windows)]
-    {
-        let _ = std::fs::remove_dir(link);
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = std::fs::remove_file(link);
-    }
-}
-
-#[test]
-fn extension_zip_validator_rejects_darwin_symlinks_vfat_reparse_eocd_mismatch_and_lfh_encryption() {
-    let valid_manifest = chromium_manifest_json(env!("CARGO_PKG_VERSION"));
-
-    // 1. macOS/Darwin (`creator_os = 19`) POSIX symlink rejected.
-    let mut darwin_link = CustomZipEntry::plain("link.js", b"../target");
-    darwin_link.version_made_by = (19 << 8) | 20;
-    darwin_link.external_attrs = 0o120_777u32 << 16;
-    let zip = build_custom_test_zip(
-        &[
-            CustomZipEntry::plain("manifest.json", &valid_manifest),
-            darwin_link,
-        ],
-        None,
-    );
-    let err = validate_extension_zip_entries(&zip).unwrap_err();
-    assert!(err.contains("符号链接"), "err={err}");
-
-    // 2. Non-UNIX creator_os (`0`) carrying POSIX S_IFLNK mode bits also rejected unconditionally.
-    let mut dos_posix_link = CustomZipEntry::plain("link2.js", b"../target");
-    dos_posix_link.version_made_by = 20;
-    dos_posix_link.external_attrs = 0o120_777u32 << 16;
-    let zip = build_custom_test_zip(
-        &[
-            CustomZipEntry::plain("manifest.json", &valid_manifest),
-            dos_posix_link,
-        ],
-        None,
-    );
-    assert!(validate_extension_zip_entries(&zip).is_err());
-
-    // 3. VFAT (`creator_os = 14`) reparse point bit (`0x0400`) rejected.
-    let mut vfat_reparse = CustomZipEntry::plain("reparse.js", b"x");
-    vfat_reparse.version_made_by = (14 << 8) | 20;
-    vfat_reparse.external_attrs = 0x0400;
-    let zip = build_custom_test_zip(
-        &[
-            CustomZipEntry::plain("manifest.json", &valid_manifest),
-            vfat_reparse,
-        ],
-        None,
-    );
-    let err = validate_extension_zip_entries(&zip).unwrap_err();
-    assert!(err.contains("重解析点"), "err={err}");
-
-    // 4. EOCD `entries_on_disk != total_entries` rejected.
-    let eocd_mismatch = build_custom_test_zip(
-        &[
-            CustomZipEntry::plain("manifest.json", &valid_manifest),
-            CustomZipEntry::plain("popup.html", b"<!doctype html>"),
-        ],
-        Some(1),
-    );
-    assert!(validate_extension_zip_entries(&eocd_mismatch).is_err());
-
-    // 5. LFH encrypted bit (`flags & 0x0001 != 0`) while CD flags == 0 rejected.
-    let mut lfh_encrypted = CustomZipEntry::plain("popup.html", b"secret");
-    lfh_encrypted.local_flags = 0x0001;
-    lfh_encrypted.central_flags = 0;
-    let zip = build_custom_test_zip(
-        &[
-            CustomZipEntry::plain("manifest.json", &valid_manifest),
-            lfh_encrypted,
-        ],
-        None,
-    );
-    let err = validate_extension_zip_entries(&zip).unwrap_err();
-    assert!(err.contains("加密"), "err={err}");
-
-    // 6. Legitimate Darwin regular file and VFAT regular file are accepted.
-    let mut darwin_regular = CustomZipEntry::plain("popup.html", b"<!doctype html>");
-    darwin_regular.version_made_by = (19 << 8) | 20;
-    darwin_regular.external_attrs = 0o100_644u32 << 16;
-    let mut vfat_regular = CustomZipEntry::plain("chunks/bg.js", b"console.log(1);");
-    vfat_regular.version_made_by = (14 << 8) | 20;
-    vfat_regular.external_attrs = 0x0020; // FILE_ATTRIBUTE_ARCHIVE
-    let ok_zip = build_custom_test_zip(
-        &[
-            CustomZipEntry::plain("manifest.json", &valid_manifest),
-            darwin_regular,
-            vfat_regular,
-        ],
-        None,
-    );
-    assert!(validate_extension_zip_entries(&ok_zip).is_ok());
-}
-
-#[test]
-fn extension_zip_deflate_and_crc_failure_leave_only_verified_install() {
-    use std::io::{Cursor, Write};
-    use zip::write::SimpleFileOptions;
-
-    let sandbox = TempTestDir::new("zip-deflate");
-    let version = env!("CARGO_PKG_VERSION");
-    let manifest = chromium_manifest_json(version);
-    let popup = b"<!doctype html><h1>ok</h1>";
-    let script = b"console.log('clean');";
-    let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
-    for (name, content) in [
-        ("manifest.json", manifest.as_slice()),
-        ("popup.html", popup.as_slice()),
-        ("chunks/bg.js", script.as_slice()),
-    ] {
-        zip.start_file(
-            name,
-            SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated),
-        )
-        .unwrap();
-        zip.write_all(content).unwrap();
-    }
-    let mut bytes = zip.finish().unwrap().into_inner();
-    let zip_path = sandbox.path().join("Chromium.zip");
-    let dest_dir = sandbox.path().join("Chromium");
-    std::fs::write(&zip_path, &bytes).unwrap();
-    unpack_chromium_extension_archive(&zip_path, &dest_dir, version).unwrap();
-    assert_eq!(
-        std::fs::read(dest_dir.join("manifest.json")).unwrap(),
-        manifest
-    );
-    assert_eq!(std::fs::read(dest_dir.join("popup.html")).unwrap(), popup);
-    assert_eq!(
-        std::fs::read(dest_dir.join("chunks/bg.js")).unwrap(),
-        script
-    );
-    let stamp = std::fs::read(dest_dir.join(".archive-stamp")).unwrap();
-
-    let start = {
-        let mut archive = validate_extension_zip_entries(&bytes).unwrap();
-        let entry = archive.by_index(2).unwrap();
-        entry.data_start().unwrap() as usize
-    };
-    bytes[start] ^= 0xff;
-    std::fs::write(&zip_path, &bytes).unwrap();
-    assert!(unpack_chromium_extension_archive(&zip_path, &dest_dir, version).is_err());
-    assert_eq!(
-        std::fs::read(dest_dir.join(".archive-stamp")).unwrap(),
-        stamp
-    );
-    assert_eq!(
-        std::fs::read(dest_dir.join("chunks/bg.js")).unwrap(),
-        script
-    );
-    assert_eq!(std::fs::read_dir(sandbox.path()).unwrap().count(), 2);
-}
-
-#[test]
-fn publish_extracted_directory_prunes_stale_files_and_rejects_link_dest() {
-    let sandbox = TempTestDir::new("publish-fallback-prune");
-    let version = env!("CARGO_PKG_VERSION");
-    let manifest = chromium_manifest_json(version);
-    let zip_bytes = build_test_zip(&[
-        ("manifest.json", "manifest.json", &manifest),
-        ("popup.html", "popup.html", b"<!doctype html>new"),
-        ("chunks/bg.js", "chunks/bg.js", b"console.log('v2');"),
-    ]);
-    let zip_path = sandbox.path().join("Chromium.zip");
-    std::fs::write(&zip_path, &zip_bytes).unwrap();
-
-    let dest_dir = sandbox.path().join("unpacked").join("Chromium");
-    std::fs::create_dir_all(dest_dir.join("chunks")).unwrap();
-    std::fs::create_dir_all(dest_dir.join("legacy_dir")).unwrap();
-    std::fs::write(dest_dir.join("manifest.json"), b"old-manifest").unwrap();
-    std::fs::write(dest_dir.join("obsolete.js"), b"stale-root").unwrap();
-    std::fs::write(dest_dir.join("chunks/old-chunk.js"), b"stale-chunk").unwrap();
-    std::fs::write(dest_dir.join("legacy_dir/old.txt"), b"stale-dir").unwrap();
-
-    // On Windows, open `dest_dir` with backup semantics and WITHOUT `FILE_SHARE_DELETE`
-    // (same lock Explorer holds when viewing the folder), forcing `publish_extracted_directory`
-    // into the fallback overlay-copy path while allowing files inside to be updated & pruned.
-    #[cfg(windows)]
-    let _dir_handle = {
-        use std::os::windows::fs::OpenOptionsExt;
-        const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
-        const FILE_SHARE_READ: u32 = 0x0000_0001;
-        const FILE_SHARE_WRITE: u32 = 0x0000_0002;
-        std::fs::OpenOptions::new()
-            .read(true)
-            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
-            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
-            .open(&dest_dir)
-            .unwrap()
-    };
-
-    unpack_chromium_extension_archive(&zip_path, &dest_dir, version).unwrap();
-
-    assert!(
-        !dest_dir.join("obsolete.js").exists(),
-        "stale root file must be pruned"
-    );
-    assert!(
-        !dest_dir.join("chunks/old-chunk.js").exists(),
-        "stale nested file must be pruned"
-    );
-    assert!(
-        !dest_dir.join("legacy_dir").exists(),
-        "stale directory must be pruned"
-    );
-    assert_eq!(
-        std::fs::read(dest_dir.join("popup.html")).unwrap(),
-        b"<!doctype html>new"
-    );
-    assert_eq!(
-        std::fs::read(dest_dir.join("chunks/bg.js")).unwrap(),
-        b"console.log('v2');"
-    );
-    assert!(verify_extracted_tree(&dest_dir).is_ok());
-
-    assert!(dest_dir.join(".archive-stamp").is_file());
-    #[cfg(windows)]
-    drop(_dir_handle);
-
-    // Symlink / NTFS junction `dest_dir` MUST be rejected before touching target contents.
-    let victim = sandbox.path().join("victim-publish");
-    std::fs::create_dir_all(&victim).unwrap();
-    std::fs::write(victim.join("important.txt"), b"keep-me").unwrap();
-    let link_dest = sandbox.path().join("dest-link");
-    if create_test_dir_link(&link_dest, &victim) {
-        let err = unpack_chromium_extension_archive(&zip_path, &link_dest, version).unwrap_err();
-        assert!(err.contains("不是安全的普通目录"), "err={err}");
-        assert!(
-            victim.join("important.txt").is_file(),
-            "target behind junction/symlink must never be modified or deleted"
-        );
-        assert!(!victim.join("manifest.json").exists());
-        remove_test_dir_link(&link_dest);
-    }
-}
-
-#[test]
 fn update_available_falls_back_to_default_github_releases_when_release_url_is_missing() {
     crate::offscreen::OffscreenPlatform::init_test();
     let recorded = RecordedOps::new();
@@ -1253,7 +528,7 @@ fn update_available_falls_back_to_default_github_releases_when_release_url_is_mi
             next.set(next.get() + 1);
             next.get()
         }),
-        recorded.hooks(None, None, None),
+        recorded.hooks(),
     )
     .unwrap();
 
@@ -1266,7 +541,7 @@ fn update_available_falls_back_to_default_github_releases_when_release_url_is_mi
             latest: "10.2.0".into(),
             notes: "Unsigned release notes".into(),
             release_url: String::new(),
-            installer_name: "HLSDownloader-10.2.0-Windows-x64.msi".into(),
+            installer_name: "HLSDownloader-10.2.0-Windows-x64.exe".into(),
             installer_size: 120_000_000,
             sha256_verified: true,
         },
@@ -1283,7 +558,7 @@ fn update_available_falls_back_to_default_github_releases_when_release_url_is_mi
         [DEFAULT_GITHUB_RELEASES_URL]
     );
 
-    // 2. Signed build + missing/unverified MSI asset + invalid non-GitHub `release_url`:
+    // 2. Signed build + missing/unverified EXE asset + invalid non-GitHub `release_url`:
     //    also falls back to `DEFAULT_GITHUB_RELEASES_URL` so button matches guidance text.
     recorded.opened_targets.borrow_mut().clear();
     tools.signing_configured.set(true);

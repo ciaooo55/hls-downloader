@@ -93,7 +93,6 @@ impl CoreServer {
             Arc::clone(&stop),
         );
         spawn_queue_scheduler(coordinator.clone(), Arc::clone(&stop));
-        crate::crawl::spawn(coordinator.clone(), Arc::clone(&stop));
         Ok(Self {
             coordinator,
             notify,
@@ -503,50 +502,6 @@ fn dispatch(
                 },
             }
         }
-        CorePipeRequest::Crawl {
-            request_id,
-            request,
-        } => match crate::crawl::dispatch(coordinator, request) {
-            Ok(projects) => CorePipeResponse::Crawl {
-                request_id,
-                projects,
-            },
-            Err(message) => CorePipeResponse::Error {
-                request_id: Some(request_id),
-                code: "crawl_failed".into(),
-                message,
-            },
-        },
-        CorePipeRequest::PreviewZip { request_id, source } => {
-            let result = if crate::http_engine::http_fetch_url_allowed(&source) {
-                coordinator
-                    .metadata_spec_with_explicit_proxy(&source)
-                    .and_then(|(spec, explicit_proxy)| {
-                        crate::download_worker::hydrate_replay_headers(&coordinator.core(), spec)
-                            .map(|(spec, replay)| (spec, replay, explicit_proxy))
-                    })
-                    .and_then(|(spec, replay, explicit_proxy)| {
-                        coordinator.with_explicit_network_policy(&explicit_proxy, || {
-                            crate::with_replay_json(&replay, || {
-                                crate::zip_preview::preview(&source, Some(spec))
-                            })
-                        })
-                    })
-            } else {
-                crate::zip_preview::preview(&source, None)
-            };
-            match result {
-                Ok(preview) => CorePipeResponse::ZipPreview {
-                    request_id,
-                    preview,
-                },
-                Err(message) => CorePipeResponse::Error {
-                    request_id: Some(request_id),
-                    code: "zip_preview_failed".into(),
-                    message,
-                },
-            }
-        }
         CorePipeRequest::PlayerThumbnail {
             request_id,
             task_id,
@@ -678,12 +633,12 @@ fn dispatch(
                 message,
             },
         },
-        CorePipeRequest::Snapshot { request_id } => match coordinator.lock() {
-            Ok(core) => CorePipeResponse::Snapshot {
+        CorePipeRequest::Snapshot { request_id } => match coordinator.snapshot_state() {
+            Ok((tasks, latest_sequence, browser_connected)) => CorePipeResponse::Snapshot {
                 request_id,
-                tasks: core.tasks(),
-                latest_sequence: core.latest_sequence(),
-                browser_connected: core.browser_connected(),
+                tasks,
+                latest_sequence,
+                browser_connected,
             },
             Err(error) => CorePipeResponse::Error {
                 request_id: Some(request_id),
@@ -700,8 +655,6 @@ fn dispatch(
                 "event_batch_resync",
                 "player_embed_generation",
                 "player_control_generation",
-                "preview_zip",
-                "crawl_projects",
                 "create_task_paused",
                 "create_task",
                 "import_curl",
@@ -730,6 +683,7 @@ fn dispatch(
                 "request_media_push",
                 "resolve_media_push",
                 "open_completed",
+                "copy_task_files",
                 "confirm_power_action",
                 "cancel_power_action",
                 "clear_completed",
@@ -737,7 +691,6 @@ fn dispatch(
                 "import_paths",
                 "export_tasks",
                 "place_queue",
-                "harvest_page",
                 "get_task",
                 "get_task_log",
                 "refresh_task_request",
@@ -978,8 +931,6 @@ fn settings_response(coordinator: &CoreCoordinator, request_id: u64) -> CorePipe
             queue_max: settings.queue_max,
             queue_profiles: settings.queue_profiles,
             site_rules: settings.site_rules,
-            av_scan_enabled: settings.av_scan_enabled,
-            av_scan_command: settings.av_scan_command,
             download_dir: settings.download_dir,
             temp_dir: settings.temp_dir,
             default_concurrency: settings.default_concurrency,
@@ -1017,8 +968,6 @@ fn settings_response(coordinator: &CoreCoordinator, request_id: u64) -> CorePipe
             proxy_bypass: settings.proxy_bypass,
             legal_terms_version: settings.legal_terms_version,
             reduce_motion: settings.reduce_motion,
-            harvest_minimum_bytes: settings.harvest_minimum_bytes,
-            av_scan_fail_on_threat: settings.av_scan_fail_on_threat,
             preferred_cast_device_id: settings.preferred_cast_device_id,
             task_sort: settings.task_sort,
             default_cookie_configured: coordinator.default_cookie_configured().unwrap_or(false),

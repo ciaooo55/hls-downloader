@@ -4,13 +4,11 @@ param(
     [string]$CertificateThumbprint = $env:HLS_V7_SIGN_CERT_THUMBPRINT,
     [ValidateSet('CurrentUser', 'LocalMachine')][string]$CertificateStore = $(if ($env:HLS_V7_SIGN_CERT_STORE) { $env:HLS_V7_SIGN_CERT_STORE } else { 'CurrentUser' }),
     [string]$TimestampUrl = $(if ($env:HLS_V7_TIMESTAMP_URL) { $env:HLS_V7_TIMESTAMP_URL } else { 'http://timestamp.digicert.com' }),
-    [string]$WixRoot = $(if ($env:HLS_V7_WIX_ROOT) { $env:HLS_V7_WIX_ROOT } else { '' }),
     [string]$SignToolPath = $env:HLS_V7_SIGNTOOL
 )
 
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot '..\V7HashFunctions.ps1')
-. (Join-Path $PSScriptRoot '..\build\V7MsiIdentity.ps1')
 Import-Module (Join-Path $PSScriptRoot 'V7ReleaseScope.psm1') -Force
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 $repo = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
@@ -23,18 +21,6 @@ $currentCommit = (& git -C $repo rev-parse HEAD).Trim()
 $currentTree = (& git -C $repo rev-parse 'HEAD^{tree}').Trim()
 if ([int]$manifest.schema -ne 1 -or [string]$manifest.package_tier -ne 'formal' -or [string]$manifest.source_commit -ne $currentCommit -or [string]$manifest.source_tree -ne $currentTree) {
     throw 'Formal package manifest is not bound to the current source commit/tree.'
-}
-$cacheRoot = if ($env:HLS_V7_BUILD_CACHE) { [IO.Path]::GetFullPath($env:HLS_V7_BUILD_CACHE) } else { Join-Path $repo '.tool-cache\build-cache' }
-$resolvedWixRoot = if (-not [String]::IsNullOrWhiteSpace($WixRoot)) {
-    [IO.Path]::GetFullPath($WixRoot)
-} else {
-    Join-Path $cacheRoot 'wix-3.14.1'
-}
-foreach ($wixTool in @('candle.exe', 'light.exe', 'insignia.exe')) {
-    $toolPath = Join-Path $resolvedWixRoot $wixTool
-    if (-not (Test-Path -LiteralPath $toolPath -PathType Leaf)) {
-        throw "Signed formal installer rebuild requires WiX tool $wixTool at $toolPath (set -WixRoot or HLS_V7_WIX_ROOT)."
-    }
 }
 $root = Split-Path $manifestFullPath -Parent
 function Invoke-Signer([string[]]$Targets, [switch]$VerifyOnly) {
@@ -62,10 +48,10 @@ $updates = [ordered]@{}
 $applied = @()
 $keepBackups = $false
 try {
-    foreach ($name in @('exe', 'msi', 'portable')) {
+    foreach ($name in @('exe', 'portable')) {
         $entry = $manifest.artifacts.$name
         $source = Resolve-V7PackageFile $root $entry.path $entry.sha256
-        $extension = @{ exe = '.exe'; msi = '.msi'; portable = '.zip' }[$name]
+        $extension = @{ exe = '.exe'; portable = '.zip' }[$name]
         if ([IO.Path]::GetExtension($source) -ne $extension) { throw "Wrong artifact type: $source" }
         $copy = Join-Path $stage ($name + $extension)
         [IO.File]::Copy($source, $copy)
@@ -80,18 +66,16 @@ try {
         Resolve-V7PackageFile $portableRoot $name $manifest.components.$name
     })
     $exe = Join-Path $stage 'exe.exe'
-    $msi = Join-Path $stage 'msi.msi'
     $recordPaths = @{}
     $recordPaths[$exe] = $manifest.artifacts.exe.path
-    $recordPaths[$msi] = $manifest.artifacts.msi.path
     foreach ($name in Get-V7PortableExecutables) {
         $recordPaths[[IO.Path]::GetFullPath((Join-Path $portableRoot $name))] = "HLSDownloader/$name"
     }
     # 1. Sign every first-party EXE first (including scripts/HLSDownloaderPreflight.exe)
-    #    so MSI, Burn bundle, and Portable all embed the exact same signed binaries.
+    #    so the installer and the internal image share the same signed components.
     $signedPortableRows = @(Invoke-Signer $firstParty)
 
-    # 2. Assemble the signed MSI app-image from the signed Portable tree (excluding portable-only files).
+    # 2. Assemble the signed app-image from the signed Portable tree (excluding portable-only files).
     $signedAppImage = Join-Path $stage 'signed-app-image\HLSDownloader'
     [void][IO.Directory]::CreateDirectory($signedAppImage)
     $portableOnlyTopLevel = @('portable', 'README-PORTABLE.txt', 'scripts', 'extensions')
@@ -100,20 +84,13 @@ try {
         Copy-Item -LiteralPath $item.FullName -Destination (Join-Path $signedAppImage $item.Name) -Recurse -Force
     }
 
-    # 3. Rebuild the MSI and Burn bundle from the signed EXEs and signed preflight helper:
-    #    build-native-v7-installer.ps1 signs the MSI before Burn embeds it, signs the Burn engine
-    #    via WiX insignia, and signs the outer Burn executable.
+    # Rebuild and sign the NSIS installer using only the signed components.
     [IO.File]::Delete($exe)
-    [IO.File]::Delete($msi)
-    $signedProductCode = New-V7MsiProductCode -SourceCommit $currentCommit -PackageTier 'formal-signed' -ProductVersion ([string]$manifest.product_version)
     $signedPreflight = Join-Path $portableRoot 'scripts\HLSDownloaderPreflight.exe'
     $installerArgs = @{
         AppImage = $signedAppImage
-        WixRoot = $resolvedWixRoot
-        OutMsi = $msi
         OutExe = $exe
         ProductVersion = [string]$manifest.product_version
-        ProductCode = $signedProductCode
         PreflightPath = $signedPreflight
         CertificateThumbprint = $CertificateThumbprint
         CertificateStore = $CertificateStore
@@ -125,7 +102,7 @@ try {
     & (Join-Path $PSScriptRoot '..\build\build-native-v7-installer.ps1') @installerArgs
     if ($LASTEXITCODE -ne 0) { throw "Signed installer rebuild failed with exit code $LASTEXITCODE." }
 
-    $verifiedInstallerRows = @(Invoke-Signer @($exe, $msi) -VerifyOnly)
+    $verifiedInstallerRows = @(Invoke-Signer @($exe) -VerifyOnly)
     foreach ($row in @($verifiedInstallerRows + $signedPortableRows)) {
         $row.path = $recordPaths[$row.path]
         [void]$signatureRows.Add($row)
@@ -136,7 +113,6 @@ try {
     [IO.File]::Delete($portable)
     [IO.Compression.ZipFile]::CreateFromDirectory($unpacked, $portable)
     $manifest.artifacts.exe.sha256 = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash.ToLowerInvariant()
-    $manifest.artifacts.msi.sha256 = (Get-FileHash -LiteralPath $msi -Algorithm SHA256).Hash.ToLowerInvariant()
     $manifest.artifacts.portable.sha256 = (Get-FileHash -LiteralPath $portable -Algorithm SHA256).Hash.ToLowerInvariant()
     $utf8NoBom = [Text.UTF8Encoding]::new($false)
     $updates.Add($manifestFullPath, (Join-Path $stage 'manifest.json'))
@@ -153,7 +129,6 @@ try {
         signed_at_utc = [DateTime]::UtcNow.ToString('o')
         artifacts = [ordered]@{
             exe = [ordered]@{ path = [string]$manifest.artifacts.exe.path; sha256 = [string]$manifest.artifacts.exe.sha256 }
-            msi = [ordered]@{ path = [string]$manifest.artifacts.msi.path; sha256 = [string]$manifest.artifacts.msi.sha256 }
             portable = [ordered]@{ path = [string]$manifest.artifacts.portable.path; sha256 = [string]$manifest.artifacts.portable.sha256 }
         }
         verified_signatures = @($signatureRows)

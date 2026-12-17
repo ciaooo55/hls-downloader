@@ -28,67 +28,126 @@ impl Workbench {
                 let Some((id, window)) = details.as_ref() else {
                     return;
                 };
+                let submit = |command, status: &str| {
+                    let request_id = this.id();
+                    if this.request(CorePipeRequest::Command {
+                        request_id,
+                        command,
+                    }) {
+                        window.set_footer_tone("info".into());
+                        window.set_footer_status(status.into());
+                        Some(request_id)
+                    } else {
+                        window.set_footer_tone("error".into());
+                        window.set_footer_status(this.window.get_notice());
+                        None
+                    }
+                };
                 match action.as_str() {
                     "close" => {
                         let _ = window.hide();
                         window.set_cookie("".into());
                     }
                     "retry" if window.get_can_retry() => {
-                        this.send(CoreCommand::TaskAction {
-                            task_id: id.clone(),
-                            action: "retry".into(),
-                        });
+                        if let Some(request_id) = submit(
+                            CoreCommand::TaskAction {
+                                task_id: id.clone(),
+                                action: "retry".into(),
+                            },
+                            "正在重新开始任务…",
+                        ) {
+                            this.details_requests.borrow_mut().insert(
+                                request_id,
+                                DetailsPendingRequest::Action {
+                                    task_id: id.clone(),
+                                },
+                            );
+                        }
                     }
                     "refresh_url" => {
-                        let url: String = window.get_url().into();
-                        let cookie: String = window.get_cookie().into();
-                        window.set_cookie("".into());
-                        window.set_footer_tone("info".into());
-                        window.set_footer_status("已提交新请求信息并尝试续传".into());
-                        this.send(CoreCommand::RefreshTaskRequest {
+                        let submitted_cookie = window.get_cookie().to_string();
+                        let command = CoreCommand::RefreshTaskRequest {
                             task_id: id.clone(),
-                            url,
-                            cookie,
+                            url: window.get_url().into(),
+                            cookie: submitted_cookie.clone(),
                             auto_resume: true,
-                        });
+                        };
+                        if let Some(request_id) = submit(command, "正在提交新请求信息并尝试续传…")
+                        {
+                            // 等 Core 确认更新成功后再清空 Cookie，避免地址校验失败时丢失用户粘贴的凭据。
+                            this.details_requests.borrow_mut().insert(
+                                request_id,
+                                DetailsPendingRequest::RefreshUrl {
+                                    task_id: id.clone(),
+                                    submitted_cookie,
+                                },
+                            );
+                        }
                     }
                     "speed" => {
                         let limit = window.get_speed_limit();
-                        window.set_footer_tone("info".into());
-                        window.set_footer_status("正在更新任务限速…".into());
-                        if !this.request(CorePipeRequest::Command {
-                            request_id: this.id(),
-                            command: CoreCommand::TaskAction {
+                        if let Some(request_id) = submit(
+                            CoreCommand::TaskAction {
                                 task_id: id.clone(),
                                 action: format!("speed:{limit}"),
                             },
+                            "正在更新任务限速…",
+                        ) {
+                            this.details_requests.borrow_mut().insert(
+                                request_id,
+                                DetailsPendingRequest::SpeedLimit {
+                                    task_id: id.clone(),
+                                },
+                            );
+                        }
+                    }
+                    "logs" => {
+                        let command = CoreCommand::GetTaskLog {
+                            task_id: id.clone(),
+                        };
+                        if let Some(request_id) = submit(command, "正在刷新任务日志…") {
+                            this.details_requests.borrow_mut().insert(
+                                request_id,
+                                DetailsPendingRequest::GetLogs {
+                                    task_id: id.clone(),
+                                },
+                            );
+                        }
+                    }
+                    "folder" => {
+                        let request_id = this.id();
+                        if this.request(CorePipeRequest::Command {
+                            request_id,
+                            command: CoreCommand::OpenCompleted {
+                                task_id: id.clone(),
+                                folder: true,
+                            },
                         }) {
+                            this.details_requests.borrow_mut().insert(
+                                request_id,
+                                DetailsPendingRequest::Action {
+                                    task_id: id.clone(),
+                                },
+                            );
+                        } else {
                             window.set_footer_tone("error".into());
                             window.set_footer_status(this.window.get_notice());
                         }
                     }
-                    "logs" => {
-                        window.set_footer_tone("info".into());
-                        window.set_footer_status("正在刷新任务日志…".into());
-                        let request_id = this.id();
-                        this.details_log_request.set(Some(request_id));
-                        this.request(CorePipeRequest::Command {
-                            request_id,
-                            command: CoreCommand::GetTaskLog {
+                    "profile" => {
+                        if let Some(request_id) = submit(
+                            CoreCommand::SaveSiteProfile {
                                 task_id: id.clone(),
                             },
-                        });
-                    }
-                    "folder" => this.send(CoreCommand::OpenCompleted {
-                        task_id: id.clone(),
-                        folder: true,
-                    }),
-                    "profile" => {
-                        window.set_footer_tone("info".into());
-                        window.set_footer_status("正在保存站点下载规则…".into());
-                        this.send(CoreCommand::SaveSiteProfile {
-                            task_id: id.clone(),
-                        });
+                            "正在保存站点下载规则…",
+                        ) {
+                            this.details_requests.borrow_mut().insert(
+                                request_id,
+                                DetailsPendingRequest::SaveProfile {
+                                    task_id: id.clone(),
+                                },
+                            );
+                        }
                     }
                     "open_source_page" => {
                         let source_url = window.get_source_page_url().trim().to_owned();
@@ -129,6 +188,7 @@ impl Workbench {
             slint::CloseRequestResponse::HideWindow
         });
         self.details_full_log.set(false);
+        self.details_requests.borrow_mut().clear();
         *self.details.borrow_mut() = Some((id.clone(), window));
         if let Some((_, window)) = self.details.borrow().as_ref() {
             if let Some(task) = self.state.borrow().tasks.get(&id) {
@@ -193,9 +253,6 @@ impl Workbench {
         window.set_mirror_telemetry(telemetry.mirror_summary.into());
         window.set_checksum_badge(telemetry.checksum_badge.into());
         window.set_checksum_tone(telemetry.checksum_tone.into());
-        window.set_av_badge(telemetry.av_badge.into());
-        window.set_av_tone(telemetry.av_tone.into());
-        window.set_av_detail(telemetry.av_detail.into());
         window.set_source_page_url(task.source_page_url.trim().into());
         window.set_diagnostic(if task.output_missing {
             "找不到已下载的文件，请检查保存位置或重新下载。".into()

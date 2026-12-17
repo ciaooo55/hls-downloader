@@ -149,8 +149,13 @@ fn take(core: &Arc<Mutex<PersistentCore>>, only: Option<&str>) -> Vec<(String, P
 }
 
 fn apply(guard: &mut PersistentCore, samples: Vec<(String, ProgressSample)>) -> usize {
-    let count = samples.len();
+    let mut count = 0;
     for (task_id, sample) in samples {
+        // A periodic sample can outlive its task while waiting for the Core lock.
+        if guard.snapshot(&task_id).is_none() {
+            continue;
+        }
+        count += 1;
         // Same handler and error policy as the former per-sample call sites,
         // which ignored the result of periodic progress updates.
         let _ = guard.handle(CoreCommand::UpdateProgress {
@@ -234,6 +239,28 @@ mod tests {
 
     fn bytes(core: &Arc<Mutex<PersistentCore>>, id: &str) -> u64 {
         core.lock().unwrap().snapshot(id).unwrap().downloaded_bytes
+    }
+
+    #[test]
+    fn deleting_one_task_discards_only_its_pending_progress() {
+        let (core, ids) = core_with_tasks(2);
+        let mut guard = core.lock().unwrap();
+        post(&core, &ids[0], sample(100, "downloading"));
+        post(&core, &ids[1], sample(200, "downloading"));
+        guard
+            .handle(CoreCommand::TaskAction {
+                task_id: ids[0].clone(),
+                action: "delete".into(),
+            })
+            .unwrap();
+        let after = guard.latest_sequence();
+        assert_eq!(drain_locked(&core, &mut guard), 1);
+        assert!(guard.snapshot(&ids[0]).is_none());
+        assert_eq!(guard.snapshot(&ids[1]).unwrap().downloaded_bytes, 200);
+        assert!(!guard
+            .events_after(after, 8)
+            .iter()
+            .any(|ev| matches!(ev.event, crate::CoreEvent::Error { .. })));
     }
 
     #[test]

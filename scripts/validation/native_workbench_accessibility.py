@@ -77,7 +77,7 @@ TOOLBAR_ACTIONS = ('新建下载', MORE_MENU)
 MENU_ACTIONS = ('导入任务…', '导出全部任务…', '设置… (Ctrl+,)')
 # Entries that are enabled whenever the menu is open and disabled while it is closed. They span the
 # menu from top to bottom, so at least one is exposed at any scroll position.
-_MENU_PROBES = ('批量添加', '导入 cURL', '抓站项目…', 'ZIP 预览…', '导入任务…', '导出全部任务…', '导出所选任务…',
+_MENU_PROBES = ('批量添加', '导入 cURL', '导入任务…', '导出全部任务…', '导出所选任务…',
                 '管理队列…', '投屏到电视', '设置… (Ctrl+,)')
 
 

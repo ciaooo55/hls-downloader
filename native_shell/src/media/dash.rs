@@ -236,6 +236,7 @@ pub fn download_dash_selected(
     download_subtitles: bool,
     preferred_audio: &str,
     concurrency: usize,
+    live_max_minutes: u64,
 ) -> Result<PathBuf, String> {
     let _network = set_media_network_scope(Some(entry_network_scope(url, proxy)));
     super::with_media_headers(url, headers, || {
@@ -251,6 +252,7 @@ pub fn download_dash_selected(
             download_subtitles,
             preferred_audio,
             concurrency,
+            live_max_minutes,
         )
     })
 }
@@ -286,6 +288,7 @@ fn download_dash_scoped(
     download_subtitles: bool,
     preferred_audio: &str,
     concurrency: usize,
+    live_max_minutes: u64,
 ) -> Result<PathBuf, String> {
     let (manifest, xml) = load_mpd(url, headers, proxy)?;
     let mut vod = DashCheckpoint::load(task_dir);
@@ -305,6 +308,7 @@ fn download_dash_scoped(
             preferred_variant_id,
             download_subtitles,
             preferred_audio,
+            live_max_minutes,
             &mut vod,
         );
     }
@@ -394,6 +398,14 @@ fn download_dash_scoped(
 
 fn is_webm(item: &Representation) -> bool {
     item.mime.to_ascii_lowercase().contains("webm")
+}
+
+fn merge_dash_audio(task_dir: &Path, control: &Path, webm: bool) -> Result<PathBuf, String> {
+    crate::http_engine::write_media_merging(&task_dir.join("progress.json"));
+    let dir = task_dir.join("audio");
+    let output = dir.join(if webm { "merged.mka" } else { "merged.m4a" });
+    crate::media::merge::merge_with_ffmpeg_opts(&dir, &output, control, false)?;
+    Ok(output)
 }
 
 fn track_kind(item: &Representation) -> u8 {
@@ -813,16 +825,9 @@ fn download_dash_primary(
         return Err(control_stop_error(control));
     }
     // 下载优先级不改变最终拼接顺序。
-    let merged_audio = if audio.is_some() {
+    let merged_audio = if let Some(audio) = audio {
         write_dash_playlist(&audio_dir, &all_audio)?;
-        crate::http_engine::write_media_merging(&task_dir.join("progress.json"));
-        let output = audio_dir.join(if audio.is_some_and(is_webm) {
-            "merged.mka"
-        } else {
-            "merged.m4a"
-        });
-        crate::media::merge::merge_with_ffmpeg_opts(&audio_dir, &output, control, false)?;
-        Some(output)
+        Some(merge_dash_audio(task_dir, control, is_webm(audio))?)
     } else {
         None
     };

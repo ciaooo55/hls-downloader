@@ -42,38 +42,15 @@ pub fn kind_label(kind: ResourceKind) -> &'static str {
 }
 
 pub fn probe_url(url: &str) -> Result<(ResourceKind, String, Vec<StreamVariant>), String> {
-    let (kind, label, variants, _) = probe_with_harvest(url)?;
-    Ok((kind, label, variants))
+    probe_with_context(url, &Default::default(), "", None)
 }
 
-pub fn probe_with_harvest(
-    url: &str,
-) -> Result<
-    (
-        ResourceKind,
-        String,
-        Vec<StreamVariant>,
-        Vec<crate::HarvestLink>,
-    ),
-    String,
-> {
-    probe_with_harvest_context(url, &Default::default(), "", None)
-}
-
-pub fn probe_with_harvest_context(
+pub fn probe_with_context(
     url: &str,
     headers: &std::collections::HashMap<String, String>,
     proxy: &str,
     selection: Option<&crate::TaskSpec>,
-) -> Result<
-    (
-        ResourceKind,
-        String,
-        Vec<StreamVariant>,
-        Vec<crate::HarvestLink>,
-    ),
-    String,
-> {
+) -> Result<(ResourceKind, String, Vec<StreamVariant>), String> {
     let url = url.trim();
     if url.is_empty() {
         return Err("请输入链接".into());
@@ -92,7 +69,6 @@ pub fn probe_with_harvest_context(
     let mut dynamic_dash = false;
     let mut kind = classify_url(url);
     let mut variants = Vec::new();
-    let mut harvest = Vec::new();
     if matches!(kind, ResourceKind::Hls | ResourceKind::Live) {
         let (status, body, final_url) = crate::http_engine::fetch_manifest_bytes(
             url,
@@ -145,9 +121,6 @@ pub fn probe_with_harvest_context(
                         variants.extend(crate::media::dash_audio_choices(&manifest));
                     }
                 }
-                if kind == ResourceKind::File && looks_html(&text) {
-                    harvest = crate::harvest_html(&text, &final_url);
-                }
             }
             Ok(_) => {}
             Err(error) => {
@@ -163,9 +136,7 @@ pub fn probe_with_harvest_context(
     } else {
         kind_label(kind)
     };
-    let label = if !harvest.is_empty() {
-        format!("页面 · {} 个链接", harvest.len())
-    } else if variants.is_empty() {
+    let label = if variants.is_empty() {
         kind_name.to_string()
     } else {
         let audio = variants.iter().filter(|item| item.kind == "audio").count();
@@ -178,7 +149,7 @@ pub fn probe_with_harvest_context(
         }
         parts.join(" · ")
     };
-    Ok((kind, label, variants, harvest))
+    Ok((kind, label, variants))
 }
 
 pub(crate) fn is_probe_security_error(msg: &str) -> bool {
@@ -193,17 +164,6 @@ pub(crate) fn is_probe_security_error(msg: &str) -> bool {
         || lower.contains("local host")
         || lower.contains("not configured")
         || lower.contains("proxy")
-}
-
-fn looks_html(text: &str) -> bool {
-    let start = text
-        .get(..512.min(text.len()))
-        .unwrap_or(text)
-        .to_ascii_lowercase();
-    start.contains("<html")
-        || start.contains("<!doctype")
-        || start.contains("href=")
-        || start.contains("<a ")
 }
 
 #[cfg(test)]
@@ -221,10 +181,6 @@ mod tests {
         assert_eq!(classify_url("sftp://nas/a.bin"), ResourceKind::Sftp);
         assert_eq!(classify_url("https://cdn/a.zip"), ResourceKind::File);
         assert_eq!(kind_label(ResourceKind::Hls), "HLS 点播");
-        assert!(looks_html(
-            "<!doctype html><a href=\"https://x/a.bin\">x</a>"
-        ));
-        assert!(!looks_html("PK\u{3}\u{4}binary"));
         assert!(is_http_resource_url("http://cdn.test/opaque"));
         assert!(is_http_resource_url("HTTPS://cdn.test/opaque"));
         assert!(!is_http_resource_url("ftp://cdn.test/opaque"));

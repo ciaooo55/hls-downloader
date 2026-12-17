@@ -63,55 +63,23 @@ impl Workbench {
                     self.show_notice("warning", "请选择失败或已暂停的 HTTP/HLS/DASH 任务");
                     return;
                 };
-                self.send(CoreCommand::ArmTaskRefresh {
-                    task_id: task_id.clone(),
-                });
-                if !source_page_url.is_empty() && file_dialogs::is_safe_web_url(&source_page_url) {
-                    match file_dialogs::open(&source_page_url) {
-                        Ok(()) => self.show_notice(
-                            "info",
-                            "已在浏览器打开来源页面，请重新点击下载链接以自动刷新地址并续传",
-                        ),
-                        Err(error) => {
-                            self.show_notice(
-                                "warning",
-                                format!(
-                                    "已开启刷新监听，但未能打开来源页面（{error}），可在详情中手动更新地址"
-                                ),
-                            );
-                            self.open_task_details(task_id);
-                        }
-                    }
-                } else {
-                    self.open_task_details(task_id);
-                    self.show_notice(
-                        "info",
-                        "已开启浏览器刷新监听；未记录来源页面，可在详情中手动更新下载地址",
-                    );
+                let request_id = self.id();
+                if self.request(CorePipeRequest::Command {
+                    request_id,
+                    command: CoreCommand::ArmTaskRefresh {
+                        task_id: task_id.clone(),
+                    },
+                }) {
+                    *self.browser_refresh.borrow_mut() =
+                        Some((request_id, task_id, source_page_url));
                 }
             }
             "task:copy_file" => {
-                let paths = {
-                    let state = self.state.borrow();
-                    selected_output_paths(
-                        state
-                            .visible
-                            .iter()
-                            .filter(|id| state.selected.contains(*id))
-                            .filter_map(|id| state.tasks.get(id)),
-                    )
-                };
-                let result = paths.and_then(|paths| {
-                    hls_client::file_transfer::write_files(&paths).map(|()| {
-                        (
-                            "success",
-                            format!("已复制 {} 个文件，可粘贴到目标文件夹", paths.len()),
-                        )
-                    })
-                });
-                match result {
-                    Ok((tone, text)) => self.show_notice(tone, text),
-                    Err(error) => self.show_notice("warning", error),
+                let task_ids = task_action_ids(&self.state.borrow(), "copy_file");
+                if task_ids.is_empty() {
+                    self.show_notice("warning", "请选择已下载的文件");
+                } else {
+                    self.send(CoreCommand::CopyTaskFiles { task_ids });
                 }
             }
             "sort:queue" => {
@@ -170,7 +138,7 @@ impl Workbench {
                     "将处理 {} 个任务。\n{}",
                     ids.len(),
                     if files {
-                        "任务记录、已下载文件和过程文件都会删除。"
+                        "将删除任务记录、过程文件和下载成品。成品已更改或无法确认归属时，将保留文件和任务记录。"
                     } else {
                         "只移除任务和过程文件，已完成文件会保留。"
                     }
@@ -205,34 +173,24 @@ impl Workbench {
                     );
                 }
             }
+            "task:play" => {
+                let task_id = selected_task_for(&self.state.borrow(), "play")
+                    .map(|task| task.task_id.clone());
+                if let Some(task_id) = task_id {
+                    self.send(CoreCommand::PlayTask { task_id });
+                }
+            }
             action if action.starts_with("task:") => {
                 let action = &action[5..];
-                let mut ids: Vec<_> = {
-                    let state = self.state.borrow();
-                    state
-                        .visible
-                        .iter()
-                        .filter(|id| {
-                            state.selected.contains(*id)
-                                && task_action_allowed(&state.tasks[*id], action)
-                        })
-                        .cloned()
-                        .collect()
-                };
-                if matches!(action, "queue_top" | "queue_down") {
-                    ids.reverse();
-                }
-                let commands = ids
-                    .into_iter()
-                    .map(|task_id| match action {
-                        "play" => CoreCommand::PlayTask { task_id },
-                        _ => CoreCommand::TaskAction {
+                let ids = task_action_ids(&self.state.borrow(), action);
+                if !ids.is_empty() {
+                    let commands = ids
+                        .into_iter()
+                        .map(|task_id| CoreCommand::TaskAction {
                             task_id,
                             action: action.into(),
-                        },
-                    })
-                    .collect::<Vec<_>>();
-                if !commands.is_empty() {
+                        })
+                        .collect();
                     self.job(WorkbenchJob::Batch(self.id(), commands));
                 }
             }
@@ -315,9 +273,6 @@ impl Workbench {
             "new:batch" => self.open_editor("batch"),
             "new:curl" => self.open_editor("curl"),
             "queues" => self.open_queues(),
-            "resource_tools" => self.open_resource_tools("harvest"),
-            "resource:crawl" => self.open_resource_tools("crawl"),
-            "resource:zip" => self.open_resource_tools("zip"),
             "details" => self.open_details(),
             "system:browser" | "system:notices" | "system:updates" | "system:about" => {
                 if let Some(system) = self.system.borrow().as_ref() {
@@ -416,6 +371,32 @@ impl Workbench {
                 "ui_unknown_action",
                 serde_json::json!({ "window": "workbench", "action": other }),
             ),
+        }
+    }
+
+    pub(super) fn browser_refresh_ready(self: &Rc<Self>, task_id: String, source_page_url: String) {
+        if !source_page_url.is_empty() && file_dialogs::is_safe_web_url(&source_page_url) {
+            match file_dialogs::open(&source_page_url) {
+                Ok(()) => self.show_notice(
+                    "info",
+                    "已在浏览器打开来源页面，请重新点击下载链接以自动刷新地址并续传",
+                ),
+                Err(error) => {
+                    self.show_notice(
+                        "warning",
+                        format!(
+                            "已开启刷新监听，但未能打开来源页面（{error}），可在详情中手动更新地址"
+                        ),
+                    );
+                    self.open_task_details(task_id);
+                }
+            }
+        } else {
+            self.open_task_details(task_id);
+            self.show_notice(
+                "info",
+                "已开启浏览器刷新监听；未记录来源页面，可在详情中手动更新下载地址",
+            );
         }
     }
 

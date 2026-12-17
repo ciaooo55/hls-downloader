@@ -8,7 +8,6 @@ param(
 
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'V7HashFunctions.ps1')
-Add-Type -AssemblyName System.IO.Compression.FileSystem
 $preserved = @('data','downloads')
 
 function Full([string]$Path) { [IO.Path]::GetFullPath($Path).TrimEnd('\','/') }
@@ -34,7 +33,6 @@ function Stop-V7Processes([string]$Root) {
     }
 }
 function Assert-AppImage([string]$Root) {
-    $identities = @{}
     foreach ($name in @('HLSDownloader.exe','app')) {
         if (-not (Test-Path -LiteralPath (Join-Path $Root $name))) { throw "v7 portable image is missing ${name}: $Root" }
     }
@@ -65,40 +63,6 @@ function Assert-AppImage([string]$Root) {
         $featureHash -ne ([string]$provenance.feature_parity_sha256).ToLowerInvariant()) {
         throw "v7 portable image feature parity is not bound to its provenance: $Root"
     }
-    foreach ($browser in @('Chromium', 'Firefox')) {
-        $archive = Join-Path $Root "extensions\HLSDownloader-$productVersion-$browser.zip"
-        if (-not (Test-Path -LiteralPath $archive -PathType Leaf)) {
-            throw "v7 portable image is missing the $browser extension archive: $archive"
-        }
-        $zip = [IO.Compression.ZipFile]::OpenRead($archive)
-        try {
-            $entry = $zip.GetEntry('manifest.json')
-            if ($null -eq $entry) {
-                throw "v7 $browser extension archive is missing manifest.json: $archive"
-            }
-            $reader = New-Object IO.StreamReader($entry.Open())
-            try {
-                $manifest = $reader.ReadToEnd() | ConvertFrom-Json
-            } finally {
-                $reader.Dispose()
-            }
-            if ([string]$manifest.version -ne $productVersion -or [int]$manifest.manifest_version -ne 3) {
-                throw "v7 $browser extension manifest is not version $productVersion Manifest V3: $archive"
-            }
-            $identity = if ($browser -eq 'Chromium') {
-                [string]$manifest.key
-            } else {
-                [string]$manifest.browser_specific_settings.gecko.id
-            }
-            if ([String]::IsNullOrWhiteSpace($identity)) {
-                throw "v7 $browser extension manifest has no store identity: $archive"
-            }
-            $identities[$browser] = $identity
-        } finally {
-            $zip.Dispose()
-        }
-    }
-    return $identities
 }
 function Copy-Preserved([string]$From, [string]$To) {
     foreach ($name in $preserved) {
@@ -116,13 +80,8 @@ if ($PSCmdlet.ParameterSetName -eq 'Rollback') {
     $current = "$target.v7-rollback-current"
     if (-not (Test-Path -LiteralPath $backup -PathType Container)) { throw "v7 rollback backup is missing: $backup" }
     if (Test-Path -LiteralPath $current) { throw "v7 rollback recovery path already exists; inspect before retrying: $current" }
-    $currentIdentities = Assert-AppImage $target
-    $backupIdentities = Assert-AppImage $backup
-    foreach ($browser in @('Chromium', 'Firefox')) {
-        if (-not [String]::Equals([string]$currentIdentities[$browser], [string]$backupIdentities[$browser], [StringComparison]::Ordinal)) {
-            throw "v7 $browser extension identity differs between the current and rollback images; rollback refused."
-        }
-    }
+    Assert-AppImage $target
+    Assert-AppImage $backup
     Stop-V7Processes $target
     $targetMoved = $false
     $backupMoved = $false
@@ -152,13 +111,8 @@ if ($PSCmdlet.ParameterSetName -eq 'Rollback') {
 
 $source = Full $SourceDir
 $target = Full $TargetDir
-$sourceIdentities = Assert-AppImage $source
-$targetIdentities = Assert-AppImage $target
-foreach ($browser in @('Chromium', 'Firefox')) {
-    if (-not [String]::Equals([string]$sourceIdentities[$browser], [string]$targetIdentities[$browser], [StringComparison]::Ordinal)) {
-        throw "v7 $browser extension identity differs from the installed image; upgrade refused."
-    }
-}
+Assert-AppImage $source
+Assert-AppImage $target
 if ([String]::Equals($source, $target, [StringComparison]::OrdinalIgnoreCase)) { throw 'v7 source and target must be different directories' }
 $backup = "$target.v7-backup"
 if (Test-Path -LiteralPath $backup) { throw "v7 upgrade backup already exists; finalize or rollback first: $backup" }

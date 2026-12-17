@@ -294,8 +294,9 @@ fn strings(tokens: &[String]) -> Vec<String> {
 }
 
 fn emitted(source: &str) -> BTreeSet<String> {
+    type LoopBinding<'a> = (&'a str, Option<(usize, usize)>, usize);
     let tokens = tokens(source);
-    let mut loops: Vec<(&str, Option<(usize, usize)>, usize)> = Vec::new();
+    let mut loops: Vec<LoopBinding<'_>> = Vec::new();
     for index in 0..tokens.len().saturating_sub(3) {
         if tokens[index] == "for" {
             let var = tokens[index + 1].as_str();
@@ -452,11 +453,6 @@ fn slint_actions_reach_rust_dispatchers() {
         ),
         ("queues", include_str!("../ui/queues.slint"), queues),
         (
-            "resources",
-            include_str!("../ui/resource_tools.slint"),
-            dispatcher(include_str!("resource_tools.rs"), &["action"]),
-        ),
-        (
             "system",
             include_str!("../ui/system.slint"),
             dispatcher(include_str!("system_tools.rs"), &["action"]),
@@ -518,7 +514,6 @@ fn every_slint_action_surface_is_audited() {
         "task_editor",
         "details",
         "queues",
-        "resource_tools",
         "system",
         "service_settings",
         "cast_tools",

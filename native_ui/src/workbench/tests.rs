@@ -52,51 +52,100 @@ use super::editor::editor_spec;
 use super::*;
 
 #[test]
-fn copies_all_completed_paths_in_visible_order_without_duplicates() {
-    let first = TaskSnapshot {
-        output_path: std::env::temp_dir()
-            .join("视频.mp4")
-            .to_string_lossy()
-            .into(),
-        available_actions: vec!["open".into()],
-        ..Default::default()
-    };
-    let second = TaskSnapshot {
-        output_path: std::env::temp_dir()
-            .join("资料.zip")
-            .to_string_lossy()
-            .into(),
-        ..first.clone()
-    };
-    let paused = TaskSnapshot::default();
+fn copy_uses_visible_task_ids_in_order_even_before_output_paths_refresh() {
+    let mut state = TaskList::default();
+    for id in ["first", "paused", "hidden", "last"] {
+        state.tasks.insert(
+            id.into(),
+            TaskSnapshot {
+                task_id: id.into(),
+                available_actions: if id == "paused" {
+                    vec!["resume".into()]
+                } else {
+                    vec!["open".into()]
+                },
+                ..Default::default()
+            },
+        );
+        state.selected.insert(id.into());
+    }
+    state.visible = vec!["last".into(), "paused".into(), "first".into()];
+    assert_eq!(task_action_ids(&state, "copy_file"), ["last", "first"]);
+}
+
+#[test]
+fn queue_moves_keep_selected_blocks_in_queue_order_at_both_edges() {
+    let mut state = TaskList::default();
+    state.sort = "queue:desc".into();
+    state.replace(
+        (1..=5)
+            .map(|index| TaskSnapshot {
+                task_id: index.to_string(),
+                queue_index: index,
+                status: "queued".into(),
+                available_actions: ["queue_up", "queue_down", "queue_top", "queue_bottom"]
+                    .map(String::from)
+                    .into(),
+                ..Default::default()
+            })
+            .collect(),
+        1,
+    );
+    state.selected = ["1", "2", "4", "5"].map(String::from).into();
+    assert_eq!(task_action_ids(&state, "queue_up"), ["4", "5"]);
+    assert_eq!(task_action_ids(&state, "queue_down"), ["2", "1"]);
+    assert_eq!(task_action_ids(&state, "queue_top"), ["5", "4", "2", "1"]);
     assert_eq!(
-        selected_output_paths([&first, &paused, &second, &first].into_iter()).unwrap(),
-        vec![
-            PathBuf::from(&first.output_path),
-            PathBuf::from(&second.output_path)
-        ]
+        task_action_ids(&state, "queue_bottom"),
+        ["1", "2", "4", "5"]
     );
 }
 
 #[test]
-fn missing_snapshot_paths_do_not_silently_reduce_the_selection() {
-    let ready = TaskSnapshot {
-        output_path: std::env::temp_dir()
-            .join("ready.bin")
-            .to_string_lossy()
-            .into(),
-        available_actions: vec!["open".into()],
+fn multi_select_plays_only_the_anchor_and_refresh_waits_for_engine() {
+    crate::offscreen::OffscreenPlatform::init_test();
+    let tasks = ["a", "b"].map(|id| TaskSnapshot {
+        task_id: id.into(),
+        status: "paused".into(),
+        filename: "clip.mp4".into(),
+        resource_kind: ResourceKind::File,
+        url: "https://example.test/clip.mp4".into(),
+        playback_ready: true,
         ..Default::default()
+    });
+    let ui = Workbench::new(tasks.into(), 1, true, false, true).unwrap();
+    let (tx, rx) = mpsc::sync_channel(4);
+    *ui.commands.borrow_mut() = tx;
+    ui.state.borrow_mut().select("a", false, false);
+    ui.state.borrow_mut().select("b", true, false);
+    ui.action("task:play");
+    let WorkbenchJob::Request(request) = rx.try_recv().unwrap() else {
+        panic!("expected one play request")
     };
-    let unresolved = TaskSnapshot {
-        filename: "missing.bin".into(),
-        output_path: String::new(),
-        ..ready.clone()
+    assert!(
+        matches!(*request, CorePipeRequest::Command { command: CoreCommand::PlayTask { ref task_id }, .. } if task_id == "b")
+    );
+    ui.action("task:refresh_browser");
+    let WorkbenchJob::Request(request) = rx.try_recv().unwrap() else {
+        panic!("expected refresh")
     };
-    assert!(selected_output_paths([&ready, &unresolved].into_iter())
-        .unwrap_err()
-        .contains("missing.bin"));
-    assert!(selected_output_paths([&TaskSnapshot::default()].into_iter()).is_err());
+    assert!(ui.details.borrow().is_none());
+    ui.response(CorePipeResponse::Error {
+        request_id: request.request_id(),
+        code: "core_command_failed".into(),
+        message: "任务已移除".into(),
+    });
+    assert!(ui.details.borrow().is_none());
+    assert_eq!(ui.window.get_notice().as_str(), "任务已移除");
+    ui.action("task:refresh_browser");
+    let WorkbenchJob::Request(request) = rx.try_recv().unwrap() else {
+        panic!("expected refresh")
+    };
+    ui.response(CorePipeResponse::Events {
+        request_id: request.request_id().unwrap(),
+        events: vec![],
+    });
+    assert_eq!(ui.details.borrow().as_ref().unwrap().0, "b");
 }
 
 #[test]
@@ -1195,11 +1244,6 @@ fn rich_telemetry_populates_inspector_and_details_windows() {
         ],
         checksum_algorithm: "sha256".into(),
         checksum_verified: Some(true),
-        av_scan: Some(hls_client::AvScanStatus {
-            state: "clean".into(),
-            engine: "defender".into(),
-            detail: "Windows Defender 未发现威胁".into(),
-        }),
         ..Default::default()
     };
 
@@ -1207,22 +1251,12 @@ fn rich_telemetry_populates_inspector_and_details_windows() {
     assert_eq!(summary.mirror_summary, "镜像源 2/3 可用");
     assert_eq!(summary.checksum_badge, "SHA-256 校验通过");
     assert_eq!(summary.checksum_tone, "success");
-    assert_eq!(summary.av_badge, "安全扫描：通过");
-    assert_eq!(summary.av_tone, "success");
 
-    // Mismatch and threat cases.
     let mut risky = task.clone();
     risky.checksum_verified = Some(false);
-    risky.av_scan = Some(hls_client::AvScanStatus {
-        state: "threat".into(),
-        engine: "defender".into(),
-        detail: "Trojan:Test".into(),
-    });
     let risky_summary = summarize_task_telemetry(&risky);
     assert!(risky_summary.checksum_badge.contains("校验不匹配"));
     assert_eq!(risky_summary.checksum_tone, "fail");
-    assert_eq!(risky_summary.av_badge, "安全扫描：发现风险");
-    assert_eq!(risky_summary.av_tone, "fail");
 
     // Verify live binding into Inspector Drawer and DetailsWindow.
     let first = TaskSnapshot {
@@ -1243,10 +1277,6 @@ fn rich_telemetry_populates_inspector_and_details_windows() {
         workbench.window.get_inspector_checksum().as_str(),
         "SHA-256 校验通过"
     );
-    assert_eq!(
-        workbench.window.get_inspector_av().as_str(),
-        "安全扫描：通过"
-    );
 
     workbench.open_details();
     {
@@ -1261,7 +1291,6 @@ fn rich_telemetry_populates_inspector_and_details_windows() {
             details_win.get_checksum_badge().as_str(),
             "SHA-256 校验通过"
         );
-        assert_eq!(details_win.get_av_badge().as_str(), "安全扫描：通过");
         assert_eq!(
             details_win.get_source_page_url().as_str(),
             "https://releases.example.test/download"
@@ -1269,6 +1298,97 @@ fn rich_telemetry_populates_inspector_and_details_windows() {
         let _ = details_win.hide();
     }
     workbench.window.hide().unwrap();
+}
+
+#[test]
+fn details_keeps_cookie_and_reports_failed_submissions_until_retry() {
+    crate::offscreen::OffscreenPlatform::init_test();
+    let task = TaskSnapshot {
+        task_id: "paused".into(),
+        status: "paused".into(),
+        url: "https://example.test/file".into(),
+        ..Default::default()
+    };
+    let ui = Workbench::new(vec![task], 1, true, false, true).unwrap();
+    let (tx, rx) = mpsc::sync_channel(1);
+    *ui.commands.borrow_mut() = tx;
+    ui.open_task_details("paused".into());
+    let details = ui.details.borrow();
+    let (_, window) = details.as_ref().unwrap();
+    window.set_cookie("sid=test".into());
+
+    // The initial log request occupies the only slot.
+    for action in ["refresh_url", "logs", "profile", "speed"] {
+        window.set_footer_tone("info".into());
+        window.invoke_action(action.into());
+        assert_eq!(window.get_footer_tone(), "error");
+        assert_eq!(window.get_footer_status(), ui.window.get_notice());
+    }
+    assert_eq!(window.get_cookie(), "sid=test");
+    assert!(ui.details_requests.borrow().is_empty());
+
+    rx.try_recv().unwrap();
+    window.invoke_action("refresh_url".into());
+    let WorkbenchJob::Request(request) = rx.try_recv().unwrap() else {
+        panic!("expected refresh request")
+    };
+    let refresh_id = request.request_id().unwrap();
+    assert!(matches!(
+        *request,
+        CorePipeRequest::Command {
+            command: CoreCommand::RefreshTaskRequest { ref cookie, .. },
+            ..
+        } if cookie == "sid=test"
+    ));
+    // Cookie must stay intact until Core confirms acceptance.
+    assert_eq!(window.get_cookie(), "sid=test");
+    drop(details);
+
+    // Unrelated background error must NOT clobber the details window footer.
+    ui.response(CorePipeResponse::Error {
+        request_id: Some(999_999),
+        code: "unrelated_error".into(),
+        message: "无关窗口错误".into(),
+    });
+    {
+        let details = ui.details.borrow();
+        let (_, window) = details.as_ref().unwrap();
+        assert_eq!(window.get_footer_tone(), "info");
+        assert_ne!(window.get_footer_status(), "无关窗口错误");
+    }
+
+    // Backend rejection preserves the user's pasted cookie and displays the error in details footer.
+    ui.response(CorePipeResponse::Error {
+        request_id: Some(refresh_id),
+        code: "core_command_failed".into(),
+        message: "地址不在允许的域名白名单中".into(),
+    });
+    {
+        let details = ui.details.borrow();
+        let (_, window) = details.as_ref().unwrap();
+        assert_eq!(window.get_cookie(), "sid=test");
+        assert_eq!(window.get_footer_tone(), "error");
+        assert_eq!(window.get_footer_status(), "地址不在允许的域名白名单中");
+
+        // Retry after fixing URL: backend acceptance clears the cookie and updates footer to success.
+        window.invoke_action("refresh_url".into());
+    }
+    let WorkbenchJob::Request(retry_request) = rx.try_recv().unwrap() else {
+        panic!("expected retry refresh request")
+    };
+    let retry_id = retry_request.request_id().unwrap();
+    ui.response(CorePipeResponse::Events {
+        request_id: retry_id,
+        events: vec![],
+    });
+    {
+        let details = ui.details.borrow();
+        let (_, window) = details.as_ref().unwrap();
+        assert!(window.get_cookie().is_empty());
+        assert_eq!(window.get_footer_tone(), "success");
+        assert!(window.get_footer_status().contains("已更新"));
+        window.hide().unwrap();
+    }
 }
 
 #[test]
@@ -1416,30 +1536,45 @@ fn replacing_a_probed_link_discards_suggestions_but_keeps_manual_choices() {
                 url: url.into(),
                 resource_kind: ResourceKind::Hls,
                 label: "HLS".into(),
-                variants: vec![StreamVariant {
-                    kind: "video".into(),
-                    name: "main".into(),
-                    label: "HD".into(),
-                    bandwidth: 1000000,
-                    height: 720,
-                }],
+                variants: vec![
+                    StreamVariant {
+                        kind: "video".into(),
+                        name: "main".into(),
+                        label: "HD".into(),
+                        bandwidth: 1000000,
+                        height: 720,
+                    },
+                    StreamVariant {
+                        kind: "audio".into(),
+                        name: "commentary".into(),
+                        label: "解说".into(),
+                        bandwidth: 0,
+                        height: 0,
+                    },
+                ],
             },
         }],
     });
     assert_eq!(editor.get_variants().row_count(), 1);
+    editor.set_audio_index(1);
+    let spec = editor_spec(&editor, &workbench.editor_variants.borrow(), None).unwrap();
+    assert_eq!(spec.preferred_audio, "commentary");
     editor.set_url("https://cdn.test/document.pdf".into());
     editor.invoke_url_edited(editor.get_url());
     let spec = editor_spec(&editor, &workbench.editor_variants.borrow(), None).unwrap();
     assert_eq!(spec.preferred_height, 0);
+    assert!(spec.preferred_audio.is_empty());
     assert!(spec.filename.is_empty());
     assert_eq!(spec.resource_kind, ResourceKind::File);
     assert_eq!(editor.get_variants().row_count(), 0);
     editor.set_filename("lesson.mp4".into());
+    editor.set_audio("en".into());
     editor.set_manual_kind(true);
     editor.set_kind("DASH".into());
     editor.set_url("https://media.test/stream".into());
     editor.invoke_url_edited(editor.get_url());
     assert_eq!(editor.get_filename(), "lesson.mp4");
+    assert_eq!(editor.get_preferred_audio(), "en");
     assert_eq!(editor.get_kind(), "DASH");
     editor.hide().unwrap();
 }
@@ -1690,6 +1825,8 @@ fn failed_load_settings_disarms_settings_and_queues_without_ghost_opening_later(
     let workbench = Workbench::new(Vec::new(), 1, false, true, true).unwrap();
 
     // 1. Core error on LoadSettings for both settings and queues disarms open IDs.
+    let (pending_tx, _pending_rx) = mpsc::sync_channel(2);
+    *workbench.commands.borrow_mut() = pending_tx;
     workbench.action("settings");
     let failed_settings_id = workbench
         .settings_open_id
@@ -2751,6 +2888,9 @@ fn row_note_explains_failure_scheduled_pause_and_missing_file() {
 
     task.status = "paused".into();
     assert_eq!(row_note(&task), "");
+    task.stage = "skipped_existing".into();
+    assert!(row_note(&task).contains("已跳过"));
+    task.stage.clear();
     task.paused_by_schedule = true;
     assert_eq!(row_note(&task), "按计划暂停");
 
@@ -2762,4 +2902,130 @@ fn row_note_explains_failure_scheduled_pause_and_missing_file() {
     task.status = "downloading".into();
     assert_eq!(row_note(&task), "");
     assert_eq!(row(&task, false).note.as_str(), "");
+}
+
+#[test]
+fn batch_partial_success_trims_created_urls_and_worker_keeps_accurate_item_numbers() {
+    crate::offscreen::OffscreenPlatform::init_test();
+    let workbench = Workbench::new(Vec::new(), 1, false, true, true).unwrap();
+    let (editor_tx, editor_rx) = mpsc::sync_channel(8);
+    *workbench.editor_commands.borrow_mut() = editor_tx;
+
+    workbench.open_editor("batch");
+    let raw_urls = "https://cdn.example.test/one.zip\nhttps://cdn.example.test/two.zip\nhttps://cdn.example.test/three.zip";
+    {
+        let editor = workbench.editor.borrow();
+        let editor = editor.as_ref().unwrap();
+        editor.set_url(raw_urls.into());
+    }
+    workbench.editor_action("create");
+    let WorkbenchJob::Batch(request_id, cmds) = editor_rx.try_recv().unwrap() else {
+        panic!("expected batch job")
+    };
+    assert_eq!(cmds.len(), 3);
+
+    let mut now = std::time::Instant::now();
+    let mut replies = [
+        Ok(CorePipeResponse::Events {
+            request_id,
+            events: vec![EventEnvelope {
+                sequence: 1,
+                event: CoreEvent::TaskCreated {
+                    snapshot: TaskSnapshot {
+                        task_id: "created-1".into(),
+                        status: "queued".into(),
+                        ..Default::default()
+                    },
+                },
+            }],
+        }),
+        Ok(CorePipeResponse::Events {
+            request_id,
+            events: vec![EventEnvelope {
+                sequence: 2,
+                event: CoreEvent::DuplicateOffered {
+                    task_id: "existing-2".into(),
+                    action: "open".into(),
+                    output_missing: false,
+                    message: "任务已存在".into(),
+                },
+            }],
+        }),
+        Ok(CorePipeResponse::Error {
+            request_id: Some(request_id),
+            code: "core_command_failed".into(),
+            message: "地址无效".into(),
+        }),
+    ]
+    .into_iter();
+    let response = execute_workbench_job(
+        &mut Some(()),
+        &mut now,
+        std::time::Instant::now(),
+        WorkbenchJob::Batch(request_id, cmds),
+        || unreachable!(),
+        |_, _| replies.next().unwrap(),
+        |_| unreachable!(),
+    );
+    workbench.response(response);
+    {
+        let editor = workbench.editor.borrow();
+        let editor = editor.as_ref().unwrap();
+        assert!(editor.window().is_visible());
+        assert_eq!(
+            editor.get_url().as_str(),
+            "https://cdn.example.test/two.zip\nhttps://cdn.example.test/three.zip",
+            "confirmed created URL must be removed so retrying will not duplicate it"
+        );
+        assert!(editor.get_result().contains("第 2 项：任务已存在"));
+        assert!(editor.get_result().contains("第 3 项：地址无效"));
+        editor.hide().unwrap();
+    }
+
+    // Single-item CorePipeResponse::Error must NOT get a "第 1 项：" prefix,
+    // and a prepended RejectHandoff must NOT shift a single ImportCurl error to "第 2 项：".
+    let single_response = execute_workbench_job(
+        &mut Some(()),
+        &mut now,
+        std::time::Instant::now(),
+        WorkbenchJob::Batch(
+            77,
+            vec![
+                CoreCommand::RejectHandoff {
+                    handoff_id: "expired-handoff".into(),
+                    suppress_site_kind: false,
+                },
+                CoreCommand::ImportCurl {
+                    command: "curl invalid".into(),
+                    options: TaskSpec::default(),
+                },
+            ],
+        ),
+        || unreachable!(),
+        |_, req| match req {
+            CorePipeRequest::Command {
+                command: CoreCommand::RejectHandoff { .. },
+                ..
+            } => Ok(CorePipeResponse::Error {
+                request_id: Some(77),
+                code: "handoff_expired".into(),
+                message: "交接已过期".into(),
+            }),
+            _ => Ok(CorePipeResponse::Error {
+                request_id: Some(77),
+                code: "curl_invalid".into(),
+                message: "无法解析 cURL".into(),
+            }),
+        },
+        |_| unreachable!(),
+    );
+    let CorePipeResponse::Events { events, .. } = single_response else {
+        panic!("expected events response")
+    };
+    assert_eq!(events.len(), 1);
+    assert!(matches!(
+        &events[0].event,
+        CoreEvent::Error { message, .. } if message == "无法解析 cURL"
+    ));
+    workbench.window.hide().unwrap();
 }

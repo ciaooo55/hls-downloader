@@ -64,6 +64,18 @@ def main() -> int:
         return child, port, install, env
 
     try:
+        folder = root / "自定义 安装目录"
+        check = [str(args.helper.resolve()), "--check-target", str(folder) + "\\."]
+        for expected in (0, 1):
+            if expected:
+                folder.mkdir()
+                (folder / "portable").write_bytes(b"")
+            checked = subprocess.run(check, env={**os.environ, "TEMP": str(root), "TMP": str(root)},
+                                     timeout=10, creationflags=subprocess.CREATE_NO_WINDOW)
+            assert checked.returncode == expected, checked.returncode
+        assert (folder / "portable").is_file()
+        result["steps"].append("new installation path accepted; portable directory protected")
+
         target, target_port, install, target_env = start("target")
         second, _, _, _ = start("target-second", "target")
         other, other_port, _, other_env = start("other")

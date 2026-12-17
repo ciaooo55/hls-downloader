@@ -70,8 +70,15 @@ def run(args):
             '#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="subs",NAME="English CC",LANGUAGE="en",URI="../subtitles/en.vtt"\n'
             '#EXT-X-STREAM-INF:BANDWIDTH=500000,SUBTITLES="subs"\n../base.m3u8\n')
         (segmented / 'captions').write_text('#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXTINF:1.5,\nfirst.vtt\n#EXTINF:1.5,\nsecond.vtt\n#EXT-X-ENDLIST\n')
-        (segmented / 'first.vtt').write_text('WEBVTT\nX-TIMESTAMP-MAP=LOCAL:00:00:00.000,MPEGTS:0\n\n00:00:00.000 --> 00:00:01.000\nSegment one\n')
-        (segmented / 'second.vtt').write_text('WEBVTT\nX-TIMESTAMP-MAP=LOCAL:00:00:00.000,MPEGTS:135000\n\n00:00:00.000 --> 00:00:01.000\nSegment two\n')
+        # FFmpeg offsets the TS presentation clock. Map both cues to the
+        # generated media clock so their remuxed times stay at 0 and 1.5 s.
+        probe = ff('-loglevel', 'info', '-i', fixture / '0.ts', '-f', 'null', 'NUL')
+        start = re.search(rb'start: (\d+\.\d+)', probe.stderr)
+        assert probe.returncode == 0 and start, probe.stderr.decode(errors='replace')
+        origin = round(float(start.group(1)) * 90_000)
+        for name, ticks, caption in [('first', origin, 'Segment one'), ('second', origin + 135_000, 'Segment two')]:
+            (segmented / f'{name}.vtt').write_text(
+                f'WEBVTT\nX-TIMESTAMP-MAP=LOCAL:00:00:00.000,MPEGTS:{ticks}\n\n00:00:00.000 --> 00:00:01.000\n{caption}\n')
         bad = fixture / 'bad'
         bad.mkdir(exist_ok=True)
         (bad / 'index.m3u8').write_text('#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXTINF:1,\nx.jpeg\n#EXT-X-ENDLIST\n')
@@ -106,7 +113,7 @@ def run(args):
             send(ipc, {'type': 'store_settings', 'request_id': 1, 'values': {
                 'legal_terms_accepted': True, 'legal_terms_version': '2026-12-11-cn-1',
                 'download_complete_popup_enabled': False, 'download_progress_window_enabled': False,
-                'av_scan_enabled': False, 'auto_retry_failed_max': 0}})
+                'auto_retry_failed_max': 0}})
             work_root = root / 'downloads'
 
             def command(value):
@@ -184,6 +191,7 @@ def run(args):
             segmented_sidecar = next(p for p in sidecars if 'Segment one' in p.read_text())
             assert any('Cleanup subtitle fixture' in p.read_text() for p in sidecars), sidecars
             text = segmented_sidecar.read_text()
+            assert '00:00:00.000 --> 00:00:01.000' in text, text
             assert 'Segment one' in text and 'Segment two' in text and '00:00:01.500 --> 00:00:02.500' in text, text
             srt = segmented_sidecar.with_suffix('.srt')
             assert srt.is_file() and '00:00:01,500 --> 00:00:02,500' in srt.read_text()
@@ -198,8 +206,16 @@ def run(args):
             report['checks'].append('DASH: custom work directory; full decode; video/audio fragments and merged intermediates cleaned')
             failed = settled(create('bad'))
             assert failed['status'] == 'failed' and failed['error_code'] == 'MEDIA_MERGE_FAILED', failed
-            assert failed['error_stage'] == 'merging' and 'Output file does not contain any stream' in failed['error_message'], failed
-            assert list((work_root / '.hls-tasks' / failed['task_id'] / 'segments').iterdir())
+            assert failed['error_stage'] == 'merging', failed
+            failed_dir = work_root / '.hls-tasks' / failed['task_id']
+            # FFmpeg's diagnostic depends on which demuxer recognizes the invalid
+            # input. The task must expose the actual stderr from this merge.
+            log = failed_dir / 'ffmpeg-merge.log'
+            diagnostic = log.read_bytes()[-4096:].decode('utf-8', errors='replace').strip()
+            assert diagnostic and diagnostic in failed['error_message'], failed
+            assert str(log) in failed['error_message'], failed
+            assert list((failed_dir / 'segments').iterdir())
+            assert not (root / 'downloads' / failed['filename']).exists()
             report['checks'].append('invalid media fails at merging, exposes stderr and retains segments')
         report['passed'] = True
     except Exception:

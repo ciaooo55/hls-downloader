@@ -39,6 +39,7 @@ export component TaskEditorWindow inherits Window {
     in property <[string]> audio-labels;
     in property <[string]> audio-names;
     in-out property <int> audio-index: 0;
+    out property <string> preferred-audio: root.audio-names.length > 0 ? root.audio-names[root.audio-index] : root.audio;
     in-out property <bool> start-paused: false;
     in-out property <bool> allow-duplicate: false;
     in property <string> batch-preview: "支持通配符：[001-050]、[1-100:2]、[a-z]";
@@ -78,7 +79,7 @@ export component TaskEditorWindow inherits Window {
                                 vertical-alignment: center; horizontal-stretch: 1;
                             }
                             if root.mode != "batch": AppButton {
-                                label: "识别 / 探测"; icon: "search"; subtle: true;
+                                label: root.mode == "curl" ? "探测链接" : "识别 / 探测"; icon: "search"; subtle: true;
                                 enabled: !root.busy && root.url != ""; clicked => { root.action("probe"); }
                             }
                         }
@@ -100,6 +101,10 @@ export component TaskEditorWindow inherits Window {
                                     min-height: 132px;
                                     preferred-height: 132px;
                                     edited(value) => { root.url-edited(value); }
+                                }
+                                if root.mode == "curl": Text {
+                                    text: "导入时从命令读取请求方法和正文。探测链接时不会使用命令中的请求头和正文。";
+                                    color: Tokens.muted; font-size: Tokens.text-caption; wrap: word-wrap;
                                 }
                                 // 批量预览只占一行（省略 + 悬停看全文），窄窗口下不被裁成半行。
                                 if root.mode == "batch": Rectangle {
@@ -168,7 +173,7 @@ export component TaskEditorWindow inherits Window {
                             }
                         }
                         if root.mode != "batch" && root.variants.length > 0: HorizontalLayout { spacing: Tokens.control-gap; FieldLabel { label: "清晰度"; width: 80px; } HotComboBox { enabled: !root.busy; height: Tokens.control-height; model: root.variants; current-index <=> root.variant-index; } }
-                        if root.mode == "new" && root.audio-labels.length > 0: HorizontalLayout { spacing: Tokens.control-gap; FieldLabel { label: "音轨"; width: 80px; } HotComboBox { enabled: !root.busy; height: Tokens.control-height; a11y-label: "音轨"; model: root.audio-labels; current-index <=> root.audio-index; selected(value) => { root.audio = root.audio-names[root.audio-index]; } } }
+                        if root.mode == "new" && root.audio-labels.length > 0: HorizontalLayout { spacing: Tokens.control-gap; FieldLabel { label: "音轨"; width: 80px; } HotComboBox { enabled: !root.busy; height: Tokens.control-height; a11y-label: "音轨"; model: root.audio-labels; current-index <=> root.audio-index; } }
                         if root.mode == "new" && root.audio-labels.length == 0: HorizontalLayout { spacing: Tokens.control-gap; FieldLabel { label: "音轨"; width: 80px; } LineEdit { enabled: !root.busy; height: Tokens.control-height; text <=> root.audio; accessible-label: "音轨标识"; placeholder-text: "语言或音轨标识，留空自动选择"; } }
                     }
                 }
@@ -229,8 +234,8 @@ export component TaskEditorWindow inherits Window {
                                     padding: 16px; spacing: 12px;
                                     HorizontalLayout {
                                         spacing: Tokens.control-gap;
-                                        FieldLabel { label: "请求方法"; width: 80px; }
-                                        HotComboBox { enabled: !root.busy && root.show-advanced;
+                                        if root.mode != "curl": FieldLabel { label: "请求方法"; width: 80px; }
+                                        if root.mode != "curl": HotComboBox { enabled: !root.busy && root.show-advanced;
                                             height: Tokens.control-height;
                                             model: ["GET", "POST", "PUT", "PATCH", "HEAD"];
                                             property <string> bound: root.method;
@@ -242,7 +247,7 @@ export component TaskEditorWindow inherits Window {
                                         SpinBox { enabled: !root.busy && root.show-advanced; value <=> root.concurrency; accessible-label: "并发连接"; height: Tokens.control-height; minimum: 0; maximum: 128; }
                                         Text { text: "0 使用设置中的默认值"; color: Tokens.faint; font-size: Tokens.text-caption; vertical-alignment: center; }
                                     }
-                                    HorizontalLayout {
+                                    if root.mode != "curl": HorizontalLayout {
                                         spacing: Tokens.control-gap;
                                         FieldLabel { label: "正文文件"; width: 80px; }
                                         LineEdit { enabled: !root.busy && root.show-advanced; height: Tokens.control-height; text <=> root.body-path; accessible-label: "正文文件"; placeholder-text: "POST 等请求的可重放正文文件"; }

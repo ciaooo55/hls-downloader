@@ -54,7 +54,7 @@ class Core:
             self.ipc.settimeout(25)
             self.call({'type': 'store_settings', 'request_id': 1, 'values': {
                 'download_progress_window_enabled': False, 'download_complete_popup_enabled': False,
-                'av_scan_enabled': False, 'auto_retry_failed_max': 0}})
+                'auto_retry_failed_max': 0}})
             return self
         except BaseException:
             self.__exit__()

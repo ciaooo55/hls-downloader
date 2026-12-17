@@ -120,6 +120,19 @@ impl TaskPaths {
         Ok(())
     }
 
+    pub(super) fn prepare_start(&self) -> Result<(), String> {
+        self.prepare()?;
+        // 保留临时文件时，上次发布的标记不能用于本轮下载的崩溃恢复。
+        match fs::remove_file(self.task_dir().join("published.path")) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                return Err(error.to_string())
+            }
+            _ => {}
+        }
+        super::clear_internal_teardown_control(&self.control);
+        self.set_control("run")
+    }
+
     pub fn set_control(&self, value: &str) -> Result<(), String> {
         // 运行中的任务同时更新进程内控制令牌；文件仍写入，供崩溃恢复和外部工具读取。
         crate::task_control::set(&self.control, value)

@@ -1,9 +1,6 @@
 //! Current settings, their validation and persisted updates.
 
-use super::{
-    load_queue_profiles, proxy_url_allowed, reject_scan_shell, validate_helper_executable,
-    CoreCoordinator,
-};
+use super::{load_queue_profiles, proxy_url_allowed, validate_helper_executable, CoreCoordinator};
 use crate::output_path::reject_path_escape;
 use crate::{PersistentCore, QueueProfile};
 use serde_json::Value;
@@ -38,8 +35,6 @@ pub struct CoreSettings {
     pub queue_max: u64,
     pub queue_profiles: Vec<QueueProfile>,
     pub site_rules: String,
-    pub av_scan_enabled: bool,
-    pub av_scan_command: String,
     pub download_dir: String,
     pub temp_dir: String,
     pub default_concurrency: u64,
@@ -77,13 +72,21 @@ pub struct CoreSettings {
     pub proxy_bypass: String,
     pub legal_terms_version: String,
     pub reduce_motion: bool,
-    pub harvest_minimum_bytes: u64,
-    pub av_scan_fail_on_threat: bool,
     pub preferred_cast_device_id: String,
     pub task_sort: String,
 }
 
 impl CoreCoordinator {
+    fn default_download_dir(&self) -> String {
+        // 每个测试实例独占默认下载目录，工作线程共享它，避免污染真实下载目录。
+        #[cfg(test)]
+        return self.test_download_dir.path().to_string_lossy().into_owned();
+        #[cfg(not(test))]
+        crate::default_v7_download_dir()
+            .to_string_lossy()
+            .into_owned()
+    }
+
     pub fn settings(&self) -> Result<CoreSettings, String> {
         let version = self.settings_version.load(Ordering::Acquire);
         if let Ok(guard) = self.settings_cache.read() {
@@ -97,9 +100,7 @@ impl CoreCoordinator {
                         return Ok(cached.settings.clone());
                     }
                     let mut settings = cached.settings.clone();
-                    settings.download_dir = crate::default_v7_download_dir()
-                        .to_string_lossy()
-                        .into_owned();
+                    settings.download_dir = self.default_download_dir();
                     return Ok(settings);
                 }
             }
@@ -117,9 +118,7 @@ impl CoreCoordinator {
         let download_dir = if has_explicit_download_dir {
             configured_download_dir
         } else {
-            crate::default_v7_download_dir()
-                .to_string_lossy()
-                .into_owned()
+            self.default_download_dir()
         };
         let speed_limit_kib = core.store().setting_u64("download_speed_limit_kib", 0)?;
         let speed_limit_enabled = core
@@ -157,8 +156,6 @@ impl CoreCoordinator {
             queue_max: core.store().setting_u64("queue_max_active", 3)?.max(1),
             queue_profiles: load_queue_profiles(core.store())?,
             site_rules: core.store().setting_string("site_rules", "")?,
-            av_scan_enabled: core.store().setting_bool("av_scan_enabled", false)?,
-            av_scan_command: core.store().setting_string("av_scan_command", "")?,
             download_dir,
             temp_dir: core.store().setting_string("temp_dir", "")?,
             default_concurrency: core
@@ -228,8 +225,6 @@ impl CoreCoordinator {
                 .store()
                 .setting_string("legal_terms_version", crate::LEGAL_TERMS_VERSION)?,
             reduce_motion: core.store().setting_bool("reduce_motion", false)?,
-            harvest_minimum_bytes: core.store().setting_u64("harvest_minimum_bytes", 0)?,
-            av_scan_fail_on_threat: core.store().setting_bool("av_scan_fail_on_threat", true)?,
             preferred_cast_device_id: core
                 .store()
                 .setting_string("preferred_cast_device_id", "")?,
@@ -521,7 +516,6 @@ impl CoreCoordinator {
             | "download_speed_limit_enabled"
             | "download_speed_schedule_enabled"
             | "auto_category_dirs"
-            | "av_scan_enabled"
             | "clipboard_watch"
             | "completion_sound_enabled"
             | "download_progress_window_enabled"
@@ -537,7 +531,6 @@ impl CoreCoordinator {
             | "queue_auto_stop_enabled"
             | "start_on_login"
             | "reduce_motion"
-            | "av_scan_fail_on_threat"
                 if !value.is_boolean() =>
             {
                 return Err(format!("设置项 {key} 必须是布尔值"))
@@ -552,7 +545,6 @@ impl CoreCoordinator {
             | "download_speed_schedule_kib"
             | "auto_retry_failed_max"
             | "live_record_max_minutes"
-            | "harvest_minimum_bytes"
                 if !value.is_u64() =>
             {
                 return Err(format!("设置项 {key} 必须是非负整数"))
@@ -562,7 +554,6 @@ impl CoreCoordinator {
         if matches!(
             key,
             "ffmpeg_path"
-                | "av_scan_command"
                 | "download_dir"
                 | "temp_dir"
                 | "proxy_url"
@@ -621,11 +612,6 @@ impl CoreCoordinator {
                 validate_helper_executable(path, &["ffmpeg", "ffmpeg.exe"])?;
             }
         }
-        if key == "av_scan_command" {
-            if let Some(command) = value.as_str() {
-                reject_scan_shell(command)?;
-            }
-        }
         if key == "download_dir" || key == "temp_dir" {
             if let Some(path) = value.as_str() {
                 if !path.trim().is_empty() {
@@ -679,7 +665,6 @@ impl CoreCoordinator {
                 | "download_dir"
                 | "temp_dir"
                 | "ffmpeg_path"
-                | "av_scan_command"
                 | "proxy_mode"
                 | "proxy_bypass"
                 | "queue_active_days"
@@ -867,8 +852,6 @@ pub const PUBLIC_SETTING_KEYS: &[&str] = &[
     "queue_max_active",
     "queue_profiles",
     "site_rules",
-    "av_scan_enabled",
-    "av_scan_command",
     "download_dir",
     "temp_dir",
     "default_concurrency",
@@ -878,6 +861,7 @@ pub const PUBLIC_SETTING_KEYS: &[&str] = &[
     "completion_sound_enabled",
     "download_progress_window_enabled",
     "download_complete_popup_enabled",
+    "open_folder_on_complete",
     "resume_interrupted_on_startup",
     "auto_retry_failed_max",
     "existing_file_policy",
@@ -904,8 +888,6 @@ pub const PUBLIC_SETTING_KEYS: &[&str] = &[
     "proxy_mode",
     "proxy_bypass",
     "reduce_motion",
-    "harvest_minimum_bytes",
-    "av_scan_fail_on_threat",
     "preferred_cast_device_id",
     "task_sort",
 ];
@@ -936,7 +918,6 @@ mod tests {
     #[test]
     fn malformed_policy_settings_are_rejected_before_persistence() {
         for (key, value) in [
-            ("av_scan_enabled", json!("true")),
             ("download_speed_limit_kib", json!(-1)),
             ("download_speed_schedule_kib", json!("128")),
             ("default_concurrency", json!(1_u64 << 32)),

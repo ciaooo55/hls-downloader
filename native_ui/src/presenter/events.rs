@@ -427,6 +427,7 @@ pub(crate) fn decode_handoff_state_at(
     HashSet<String>,
 ) {
     let mut pending = VecDeque::new();
+    let mut pending_ids = HashSet::new();
     let mut variants = HashMap::new();
     let mut recent_quick_tasks = HashSet::new();
     for encoded in encoded {
@@ -449,9 +450,7 @@ pub(crate) fn decode_handoff_state_at(
         }
         if handoff.status == "pending"
             && !matches!(handoff.presentation.as_str(), "fallback" | "workbench")
-            && !pending
-                .iter()
-                .any(|item: &ResourceOffer| item.handoff_id == handoff.offer.handoff_id)
+            && pending_ids.insert(handoff.offer.handoff_id.clone())
         {
             pending.push_back(handoff.offer);
         }

@@ -14,8 +14,8 @@ body:
     id: version
     attributes:
       label: 应用版本与安装形态 / App Version & Package Type
-      description: 请注明版本号与安装包类型（EXE / MSI / Portable），或源码构建的 Commit SHA。
-      placeholder: "例如：10.0.0 (MSI) 或 main @ d6d72a90"
+      description: 请注明版本号与安装包类型（Windows x64 EXE），或源码构建的 Commit SHA。
+      placeholder: "例如：11.0.3 (EXE) 或 main @ d6d72a90"
     validations:
       required: true
 
@@ -38,7 +38,7 @@ body:
         - Browser Extension - Chromium (Chrome / Edge 扩展接管与嗅探)
         - Browser Extension - Firefox (Firefox 扩展接管与嗅探)
         - Media & Cast (内置 libmpv 播放 / 在线字幕 / DLNA / Chromecast / TVBox)
-        - Installer / Updater / CLI (安装升级、Portable 或命令行工具)
+        - Installer / Updater / CLI (安装升级或命令行工具)
     validations:
       required: true
 

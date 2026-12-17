@@ -64,7 +64,7 @@ def run(args):
                         ipc.settimeout(180)
                         response = send(ipc, {"type": "store_settings", "request_id": 1, "values": {
                             "legal_terms_accepted": True, "download_complete_popup_enabled": False,
-                            "download_progress_window_enabled": False, "av_scan_enabled": False}})
+                            "download_progress_window_enabled": False}})
                         assert response["type"] != "error", response
                         yield ipc
                 finally:

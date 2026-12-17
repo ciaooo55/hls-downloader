@@ -3,9 +3,6 @@ resolver = "2"
 members = ["crates/protocol", "crates/client", "native_shell", "native_clients", "native_ui"]
 default-members = ["crates/protocol", "crates/client", "native_shell", "native_clients"]
 
-[workspace.dependencies]
-zip = { version = "=9.9.0", default-features = false }
-
 [profile.release]
 strip = "debuginfo"
 lto = "thin"

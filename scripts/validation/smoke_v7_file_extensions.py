@@ -31,7 +31,7 @@ def run(runtime,report_path):
             except OSError:return None
         wait(ready,'Suffix acceptance Core did not start',15)
         settings=request({'type':'store_settings','request_id':0,'values':{
-            'download_progress_window_enabled':False,'download_complete_popup_enabled':False,'av_scan_enabled':False}})
+            'download_progress_window_enabled':False,'download_complete_popup_enabled':False}})
         assert settings.get('type')!='error',settings
         ffmpeg=runtime/'app/resources/ffmpeg.exe'
         for ext,args in [('mp4',['-c:v','libx264']),('webm',['-c:v','libvpx-vp9']),('mkv',['-c:v','libx264']),('mov',['-c:v','libx264'])]:

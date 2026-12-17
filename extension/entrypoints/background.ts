@@ -1,10 +1,10 @@
 import { findEarlyBrowserTakeoverByUrl, validDownloadIdentity, type EarlyBrowserTakeover } from '../lib/takeover'
 import { browser } from 'wxt/browser'
-import { downloadSelectionKey, localDownloadIntentUrl } from '../lib/resources'
+import { downloadSelectionKey, isGenericMediaName, localDownloadIntentUrl } from '../lib/resources'
 import { MEDIA_PUSH_COPY, mediaPushRequestId, resolveMediaPushResource, SPLIT_AUDIO_PUSH_ERROR, type MediaPushKind } from '../lib/mediaPush'
 import { isSniffCurrentPageCommand, openMediaPanelCommandDispatch, shouldAggregateTabMedia } from '../lib/sniffCommand'
 import { NativeBridge, NativeBridgeError, NativeHostError, isDefiniteUnsentNativeError, type NativePortLike } from '../lib/nativeBridge'
-import { boundedConfidence, canonicalMediaUrl, capturedRequestIdentity, classifyDownload, classifyPlaybackSource, classifyResource, compactResources, isConcreteDownloadMime, isPlayableMediaName, isShortLivedMediaSignatureUsable, isSiteHostExcluded, mergeResources, normalizeHost, pageIdentity, pageResourceKey, pruneExpiredResources, replayableRequestHeaders, resourceBelongsToFrame, resourceFingerprint, resourceId, resourceRequestIdentity, shouldTakeover, suggestedResourceFilename, usesShortLivedMediaSignature, type DownloadClickIntent, type MediaResource } from '../lib/resources'
+import { boundedConfidence, canonicalMediaUrl, capturedRequestIdentity, classifyDownload, classifyPlaybackSource, classifyResource, compactResources, isConcreteDownloadMime, isPlayableMediaName, isShortLivedMediaSignatureUsable, isSiteHostExcluded, mergeResources, normalizeHost, pageIdentity, pageResourceKey, pruneExpiredResources, replayableRequestHeaders, resourceBelongsToFrame, resourceFingerprint, resourceId, resourceRequestIdentity, shouldTakeover, stripCookieHeaders, stripHeadersForRenderer, suggestedResourceFilename, usesShortLivedMediaSignature, type DownloadClickIntent, type MediaResource } from '../lib/resources'
 import { RequestChainStore, replayablePostRequest, requestHeader, responseHeader, responseIdentity, type RequestChain, type DownloadLike } from '../lib/requestChain'
 import { browserCleanupAction, canContinueTakeover, canResumeBrowserDownload, desktopAcceptedHandoff, localFileTaskReadiness, handoffTerminalStatus, type BrowserHandoffPayload } from '../lib/takeover'
 import {
@@ -25,7 +25,7 @@ import { inspectDashResource } from '../lib/dashInspection'
 import { isMediaResponseStatus } from '../lib/manifestSniff'
 import { contentDispositionFilename } from '../lib/contentDisposition'
 import { adaptiveInspectionKey, InspectionCache } from '../lib/inspectionCache'
-import { cookieHeaderForUrl, cookiePermissionAllows, normalizeCookiePermissionHosts, type ReplayCookie } from '../lib/browserCookies'
+import { cookieHeaderForUrl, cookieHeadersEquivalent, cookiePermissionAllows, normalizeCookiePermissionHosts, type ReplayCookie } from '../lib/browserCookies'
 import { cookieRecordsFor, cookiesFor, tabHasCookiesForUrl } from '../lib/browserCookieAccess'
 import { detectBrowserFamily, stableBrowserClientId } from '../lib/browserClient'
 import { isEarlyDirectDownloadResponse, type ObservedDownloadResource } from '../lib/directResponse'
@@ -245,7 +245,7 @@ async function checkAcceleratedDownloadCookies(
   }
   try {
     const cookies = await cookieRecordsFor((await settings()).authorizedCookieHosts, targetUrl, pageUrl, tabId, frameId, true)
-    if (cookieHeaderForUrl(cookies, targetUrl).trim() !== requestCookie) return { ok: false }
+    if (!cookieHeadersEquivalent(cookieHeaderForUrl(cookies, targetUrl), requestCookie)) return { ok: false }
     return { ok: true, resourceCookies: cookies }
   } catch {
     return { ok: false }
@@ -607,6 +607,7 @@ const HANDOFF_TRACKER_STORAGE_KEY = 'handoff-tracker-v1'
 interface TrackedHandoff {
   id: string
   resourceId: string
+  kind?: MediaResource['kind']
   selectionKey?: string
   url?: string
   tabId?: number
@@ -795,6 +796,25 @@ function applyRequestCaptureSettings(values: Record<string, unknown>): void {
       : []
   }
   requestChains.forgetCaptured(chain => requestCaptureAllowed([...chain.urls, chain.pageUrl]))
+  // 同步清理已写入 storage.session 的受限站点请求头，避免冷启动竞态或动态加入排除列表后残留。
+  if (typeof browser.storage.session?.get === 'function') {
+    void browser.storage.session.get(null).then(all => {
+      if (!all || typeof all !== 'object') return
+      for (const [key, value] of Object.entries(all)) {
+        if (!key.startsWith('resources:') || !Array.isArray(value)) continue
+        const needsScrub = value.some(
+          item => item && typeof item === 'object' && 'requestHeaders' in item && item.requestHeaders
+            && !requestCaptureAllowed([(item as MediaResource).url, (item as MediaResource).pageUrl]),
+        )
+        if (!needsScrub) continue
+        void resourceSessionStore.update(key, list => list.map(item =>
+          item.requestHeaders && !requestCaptureAllowed([item.url, item.pageUrl])
+            ? stripHeadersForRenderer(item) as MediaResource
+            : item,
+        )).catch(() => undefined)
+      }
+    }).catch(() => undefined)
+  }
 }
 
 function requestCaptureAllowed(urls: Array<string | undefined>): boolean {
@@ -842,8 +862,10 @@ async function topLevelPageUrl(tabId: number, fallback = ''): Promise<string> {
   return fallback
 }
 
-async function rememberHandoffSuppression(value: unknown): Promise<void> {
-  const rule = normalizeHandoffSuppressions([value], 1)[0]
+async function rememberHandoffSuppression(value: unknown, kind?: MediaResource['kind']): Promise<void> {
+  // 桌面下载引擎把普通媒体归为 file，把直播清单归为 live。忽略规则按浏览器接管时的分类匹配。
+  if (!value || typeof value !== 'object') return
+  const rule = normalizeHandoffSuppressions([kind ? { ...value, kind } : value], 1)[0]
   if (!rule) return
   const stored = await browser.storage.local.get(HANDOFF_SUPPRESSION_STORAGE_KEY)
   const current = normalizeHandoffSuppressions(stored[HANDOFF_SUPPRESSION_STORAGE_KEY])
@@ -868,6 +890,7 @@ async function hydrateHandoffTracker(): Promise<void> {
     trackedHandoffs.set(id, {
       id,
       resourceId: String(item.resourceId || ''),
+      kind: item.kind,
       selectionKey: typeof item.selectionKey === 'string' ? item.selectionKey : undefined,
       url: typeof item.url === 'string' ? item.url : undefined,
       tabId: validDownloadIdentity(item.tabId) ? item.tabId : undefined,
@@ -1001,12 +1024,14 @@ function evictSupersededTrackedHandoffs(
   return evicted
 }
 
-async function trackHandoff(handoffId: string, resourceId = '', tabId?: number, selectionKey?: string, url?: string): Promise<TrackedHandoff> {
+async function trackHandoff(handoffId: string, resource?: MediaResource, selectionKey?: string): Promise<TrackedHandoff> {
   await hydrateHandoffTracker()
+  const { id: resourceId = '', tabId, url, kind } = resource ?? {}
   const id = String(handoffId || '')
   const current = trackedHandoffs.get(id)
   if (current) {
     if (resourceId && !current.resourceId) current.resourceId = resourceId
+    if (kind) current.kind = kind
     if (selectionKey) current.selectionKey = selectionKey
     if (url) current.url = url
     if (validDownloadIdentity(tabId)) current.tabId = tabId
@@ -1027,6 +1052,7 @@ async function trackHandoff(handoffId: string, resourceId = '', tabId?: number, 
   const tracked: TrackedHandoff = {
     id,
     resourceId,
+    kind,
     selectionKey,
     ...(url ? { url } : {}),
     tabId,
@@ -1057,7 +1083,7 @@ async function pollTrackedHandoffs(): Promise<void> {
     const status = String(handoff?.status || 'pending')
     updateTrackedHandoff(next, handoff || {})
     if (handoffTerminalStatus(status)) {
-      await rememberHandoffSuppression(handoff?.suppression)
+      await rememberHandoffSuppression(handoff?.suppression, next.kind)
       const clientRequestId = String(handoff?.client_request_id || '')
       if (clientRequestId) {
         await directOfferStore.update(
@@ -1245,8 +1271,16 @@ async function continuePausedHandoffFollowups(): Promise<void> {
         const effectiveRecord = bindFollowUpToMatchedItem(record, browserItem, activeSessionId)
         if (effectiveRecord.phase === 'cleanup') {
           const removed = await removeBrowserDownload(browserItem, false, effectiveRecord)
-          if (removed) await pausedFollowUpStore.drop(followUpKey)
-          else await retryPausedFollowUp(effectiveRecord)
+          if (removed) {
+            await pausedFollowUpStore.drop(followUpKey)
+          } else {
+            const attempts = (effectiveRecord.cleanupAttempts || 0) + 1
+            if (attempts >= 6) {
+              await pausedFollowUpStore.drop(followUpKey)
+            } else {
+              await retryPausedFollowUp({ ...effectiveRecord, cleanupAttempts: attempts })
+            }
+          }
           continue
         }
         // The user may resume, cancel, finish or erase the browser item while
@@ -1369,7 +1403,8 @@ function refreshOpenTabBadgesWhenDue(): void {
 
 async function sendCapturedResource(tabId: number, resource: Omit<MediaResource, 'id' | 'seenAt'>, sourceFramePageUrl?: string): Promise<void> {
   if (tabId < 0) return
-  const message = { type: 'captured-resource', resource, ...(sourceFramePageUrl ? { sourceFramePageUrl } : {}) }
+  const publicResource = stripHeadersForRenderer(resource)
+  const message = { type: 'captured-resource', resource: publicResource, ...(sourceFramePageUrl ? { sourceFramePageUrl } : {}) }
   const frameId = Number(resource.frameId)
   if (Number.isInteger(frameId) && frameId >= 0) {
     await browser.tabs.sendMessage(tabId, message, { frameId }).catch(() => undefined)
@@ -1830,25 +1865,35 @@ async function resourcePayload(
     for (const context of contexts.filter(context => context.requestId !== chain?.requestId).reverse()) {
       await addRequestContext(context.finalUrl, context.requestHeaders)
     }
+    let resourceOrigin = ''
+    try { resourceOrigin = new URL(resource.url).origin } catch {}
+    let manifestOrigin = ''
+    if (resource.manifestUrl) {
+      try { manifestOrigin = new URL(resource.manifestUrl).origin } catch {}
+    }
+    const resourceHeadersMatchOrigin = !manifestOrigin || !resourceOrigin || manifestOrigin === resourceOrigin
+    const sameOriginFallbackHeaders = resourceHeadersMatchOrigin ? resource.requestHeaders : undefined
+    const basicFallbackHeaders = {
+      referer: resource.pageUrl || pageUrl,
+      'user-agent': navigator.userAgent,
+    }
     if (selectedAudioUrl) {
       let audioOrigin = ''
       try { audioOrigin = new URL(selectedAudioUrl).origin } catch {}
       if (audioOrigin && !requestContexts[audioOrigin]) {
-        await addRequestContext(selectedAudioUrl, chain?.requestHeaders || resource.requestHeaders || {
-          referer: resource.pageUrl || pageUrl,
-          'user-agent': navigator.userAgent,
-        })
+        const audioSameOrigin = Boolean(resourceOrigin && audioOrigin === resourceOrigin)
+        await addRequestContext(
+          selectedAudioUrl,
+          audioSameOrigin ? (chain?.requestHeaders || sameOriginFallbackHeaders || basicFallbackHeaders) : basicFallbackHeaders,
+        )
       }
     }
     if (chain) await addRequestContext(chain.finalUrl, chain.requestHeaders)
     if (!chain) {
       // Variant URLs parsed from a master HLS playlist are often chosen before
       // the browser fetches them. Reuse that master request's captured headers
-      // only for the selected variant's origin, and fetch cookies for that URL.
-      await addRequestContext(resource.url, resource.requestHeaders || {
-        referer: resource.pageUrl || pageUrl,
-        'user-agent': navigator.userAgent,
-      })
+      // only when the selected variant shares the master's origin.
+      await addRequestContext(resource.url, sameOriginFallbackHeaders || basicFallbackHeaders)
     }
   }
   const explicitResourceCookie = options.resourceCookies !== undefined
@@ -1859,6 +1904,15 @@ async function resourcePayload(
   if (String(resource.method || '').toUpperCase() === 'POST' && !replay.request_body) {
     throw new Error('此 POST 下载包含无法安全重放的请求体；请让浏览器完成本次下载后再导入文件')
   }
+  let topResourceOrigin = ''
+  try { topResourceOrigin = new URL(resource.url).origin } catch {}
+  let topManifestOrigin = ''
+  if (resource.manifestUrl) {
+    try { topManifestOrigin = new URL(resource.manifestUrl).origin } catch {}
+  }
+  const topFallbackHeaders = (!topManifestOrigin || !topResourceOrigin || topManifestOrigin === topResourceOrigin)
+    ? resource.requestHeaders
+    : undefined
   return {
     url: resource.url,
     ...(selectedAudioUrl ? { audio_url: selectedAudioUrl } : {}),
@@ -1876,7 +1930,7 @@ async function resourcePayload(
     cookie: resourceCookie ?? explicitResourceCookie ?? await cookiesFor((await settings()).authorizedCookieHosts, resource.url, pageUrl, effectiveTabId, effectiveFrameId),
     user_agent: sourceIdentity.userAgent || identity.userAgent,
     request_headers: replayableRequestHeaders(
-      chain?.requestHeaders || resource.requestHeaders,
+      chain?.requestHeaders || topFallbackHeaders,
       cookiePermissionAllows(resource.url, pageUrl, (await settings()).authorizedCookieHosts),
     ),
     request_contexts: requestContexts,
@@ -1915,6 +1969,7 @@ async function requestDownload(
     const previous = await native({ op: 'handoff_status', handoff_id: pending.id })
     if (!previous?.ok) throw new Error(previous?.error || '无法读取下载确认状态')
     updateTrackedHandoff(pending, previous.handoff || {})
+    if (handoffTerminalStatus(pending.status)) await rememberHandoffSuppression(pending.suppression, pending.kind ?? resource.kind)
     await persistHandoffTracker()
     if (pending.status === 'pending') return previous
   }
@@ -1990,6 +2045,7 @@ async function requestDownload(
       } catch {}
       if (!response?.ok) return uncertainOffer(requestId)
       if (response.handoff?.id && handoffTerminalStatus(String(response.handoff.status || ''))) {
+        await rememberHandoffSuppression(response.handoff.suppression, resource.kind)
         // Stale terminal record survived SW sleep/timeout; purge and start a fresh offer.
         const staleId = requestId
         const nextId = `download:${crypto.randomUUID()}`
@@ -2014,7 +2070,7 @@ async function requestDownload(
         // A read cannot exclude a delayed original offer. Only Core's atomic
         // admission can safely recover the same ID after journal-before-send.
         response = await offer(resource, chain, options, requestId, true)
-      } else void trackHandoff(String(response.handoff.id), resource.id, resource.tabId, selectionKey, resource.url).catch(() => undefined)
+      } else void trackHandoff(String(response.handoff.id), resource, selectionKey).catch(() => undefined)
     }
     return { ...response, client_request_id: requestId }
   })()
@@ -2129,7 +2185,7 @@ async function offer(resource: MediaResource, chain?: RequestChain, options: Res
   // Handoff creation is the acknowledgement. Presentation happens in the
   // desktop queue and must never hold the browser button at “发送中”.
   // 桌面已确认接收后，跟踪缓存写入失败不能把下载重新交还浏览器。
-  void trackHandoff(String(handoff.id), resource.id, resource.tabId, downloadSelectionKey(resource), resource.url)
+  void trackHandoff(String(handoff.id), resource, downloadSelectionKey(resource))
     .catch(error => console.warn('HLS Downloader handoff tracking unavailable', error))
   return response
 }
@@ -2195,7 +2251,9 @@ async function removeBrowserDownload(
   if (onlyIfStillParked && !isParkedBrowserDownload(current)) return true
   try {
     if (browserCleanupAction(current.state) === 'remove-file') {
-      await browser.downloads.removeFile(item.id)
+      if (current.exists !== false) {
+        await browser.downloads.removeFile(item.id)
+      }
     } else if (current.state === 'interrupted') {
       await browser.downloads.cancel(item.id).catch(() => undefined)
     } else {
@@ -2206,7 +2264,9 @@ async function removeBrowserDownload(
         if (!settled) return true
         if (!await matchesBrowserDownloadGuard(settled, item, identityGuard)) return true
         if (settled.state === 'complete') {
-          await browser.downloads.removeFile(item.id)
+          if (settled.exists !== false) {
+            await browser.downloads.removeFile(item.id)
+          }
           break
         }
         if (settled.state === 'interrupted') break
@@ -2260,9 +2320,6 @@ export async function pauseBrowserDownload(item: Browser.downloads.DownloadItem)
       }
     }
     await browser.downloads.pause(item.id)
-    const [current] = await browser.downloads.search({ id: item.id })
-    if (!current || current.state === 'interrupted' && !current.canResume) return null
-    return current.state !== 'complete'
   } catch {
     // 下载项事件是快照；策略读取期间小文件可能已完成，此时 pause 会拒绝。
     // 只有实际完成的文件可以继续交接，其他暂停失败仍不能启动第二份传输。
@@ -2270,6 +2327,15 @@ export async function pauseBrowserDownload(item: Browser.downloads.DownloadItem)
       const [current] = await browser.downloads.search({ id: item.id })
       if (current?.state === 'complete') return false
     } catch {}
+    return null
+  }
+  try {
+    const [current] = await browser.downloads.search({ id: item.id })
+    if (!current || current.state === 'interrupted' && !current.canResume) return null
+    return current.state !== 'complete'
+  } catch {
+    // 已暂停但尚未向桌面交接，核对下载身份和取消状态后恢复浏览器下载。
+    await resumeBrowserDownload(item, true)
     return null
   }
 }
@@ -2439,6 +2505,12 @@ async function installContextMenus(attempt = 0): Promise<void> {
   return run
 }
 
+function responseSize(statusCode: number | undefined, contentRange: string, contentLength: string): number {
+  // 206 的 Content-Length 只描述本次分段，未知总长不能按小文件或提示音处理。
+  const total = contentRange.match(/\/(\d+)\s*$/)?.[1]
+  return Number(total || (statusCode === 206 ? 0 : contentLength || 0))
+}
+
 function observedResponse(details: any, chain?: RequestChain) {
   if (!isMediaResponseStatus(details.statusCode) || !['GET', 'POST'].includes(String(details.method || 'GET').toUpperCase())) {
     return { disposition: '', resource: null }
@@ -2446,9 +2518,7 @@ function observedResponse(details: any, chain?: RequestChain) {
   const headers = details.responseHeaders || []
   const header = (name: string) => headers.find((item: any) => item.name?.toLowerCase() === name)?.value || ''
   const mimeType = header('content-type')
-  const contentRange = header('content-range')
-  const rangeTotal = Number(contentRange.match(/\/(\d+)$/)?.[1] || 0)
-  const length = rangeTotal || Number(header('content-length') || 0)
+  const length = responseSize(details.statusCode, header('content-range'), header('content-length'))
   const disposition = header('content-disposition')
   const filename = responseFilename(disposition)
   // 附件导航和二进制导航已确定会进入下载器，不能套用被动嗅探对图片、JSON、无扩展名端点的排除规则。
@@ -2471,7 +2541,7 @@ function observedResponse(details: any, chain?: RequestChain) {
     pageUrl: details.documentUrl || details.initiator || chain?.pageUrl || requestHeader(chain, 'referer') || '',
     tabId: details.tabId,
     frameId: details.frameId,
-    requestHeaders: chain?.requestHeaders,
+    requestHeaders: stripCookieHeaders(chain?.requestHeaders),
     responseIdentity: responseIdentity(header),
     evidence: [
       'response_headers',
@@ -2506,9 +2576,7 @@ function observedResponse(details: any, chain?: RequestChain) {
 }
 
 function trackedSize(chain: RequestChain | undefined): number {
-  const contentRange = responseHeader(chain, 'content-range')
-  const rangeTotal = Number(contentRange.match(/\/(\d+)$/)?.[1] || 0)
-  return rangeTotal || Number(responseHeader(chain, 'content-length') || 0)
+  return responseSize(chain?.statusCode, responseHeader(chain, 'content-range'), responseHeader(chain, 'content-length'))
 }
 
 async function prepareEarlyBrowserTakeover(details: any, chain: RequestChain | undefined, observed: { disposition: string, resource: ObservedDownloadResource | null }) {
@@ -2756,7 +2824,7 @@ async function prepareFirefoxFileRequest(details: any, chain: RequestChain) {
     // If that snapshot cannot reproduce this request, preserve the browser's
     // response instead of starting a desktop request with different credentials.
     resourceCookies = await cookieRecordsFor((await settings()).authorizedCookieHosts, details.url, pageUrl, chain.tabId, chain.frameId, true)
-    if (requestHeader(chain, 'cookie') !== cookieHeaderForUrl(resourceCookies, details.url)) {
+    if (!cookieHeadersEquivalent(requestHeader(chain, 'cookie'), cookieHeaderForUrl(resourceCookies, details.url))) {
       await clickIntentStore.remember(intent)
       return browserFallback()
     }
@@ -2897,8 +2965,11 @@ export default defineBackground(() => {
   )
   const subtitleBridge = new NativeBridge(() => browser.runtime.connectNative(HOST) as unknown as NativePortLike, 20_000)
   const subtitleAudioBridge = new NativeBridge(() => browser.runtime.connectNative(HOST) as unknown as NativePortLike, 20_000)
-  installSubtitleBackground(async request => (request.action === 'prepare_audio' ? subtitleAudioBridge : subtitleBridge)
-    .request({ op: 'subtitle', request, client_id: await browserClientId() }),
+  installSubtitleBackground(async request => {
+    const bridge = request.action === 'prepare_audio' ? subtitleAudioBridge : subtitleBridge
+    const retryCount = request.action === 'configuration' || request.action === 'poll' ? 1 : 0
+    return bridge.request({ op: 'subtitle', request, client_id: await browserClientId() }, undefined, retryCount)
+  },
     async (tabId, frameId, selection) => {
       const pageUrl = await topLevelPageUrl(tabId)
       const key = pageResourceKey(tabId, pageUrl)
@@ -3026,12 +3097,20 @@ export default defineBackground(() => {
         return
       }
       const blobOrigin = item.url.startsWith('blob:') ? new URL(item.url).origin : ''
-      const pageUrl = await topLevelPageUrl(intent?.tabId ?? blobSource?.tabId ?? downloadIdentity(item).tabId ?? -1,
+      const resolvedTabId = intent?.tabId ?? blobSource?.tabId ?? downloadIdentity(item).tabId ?? -1
+      const pageUrl = await topLevelPageUrl(resolvedTabId,
         intent?.pageUrl || blobSource?.pageUrl || item.referrer || (blobOrigin !== 'null' ? blobOrigin : ''))
       if (!pageUrl && config.excludedHosts.length && !intent?.ctrlForce) return
       const localReadiness = await desktopHandoffReadiness()
       if (localReadiness === 'host_missing' || (!intent?.ctrlForce && localReadiness === 'user_shutdown')) return
-      await queueLocalBrowserDownload({ downloadId: item.id, requestId: `local-file:${crypto.randomUUID()}`, sourceKey, pageUrl, intent })
+      await queueLocalBrowserDownload({
+        downloadId: item.id,
+        requestId: `local-file:${crypto.randomUUID()}`,
+        sourceKey,
+        pageUrl,
+        ...(resolvedTabId >= 0 ? { tabId: resolvedTabId } : {}),
+        intent,
+      })
       return
     }
     console.debug('HLS Downloader observed a browser download candidate')
@@ -3158,7 +3237,7 @@ export default defineBackground(() => {
           browserOwnedByHandoff = true
           await completeBrowserTakeover(item, handoffId)
           if (earlyTakeover && earlyResult && response?.handoff?.id) {
-            const tracked = await trackHandoff(handoffId, earlyResult.resource.id, earlyResource?.tabId ?? earlyResult.resource.tabId)
+            const tracked = await trackHandoff(handoffId, earlyResource ?? earlyResult.resource)
             tracked.browserRequestId = earlyTakeover.requestId
             await persistHandoffTracker()
           }
@@ -3501,6 +3580,13 @@ export default defineBackground(() => {
         .catch(error => sendResponse({ ok: false, error: errorText(error) }))
       return true
     }
+    // 跨域播放器的文档可能没有标题，使用浏览器提供的所属标签页标题。
+    const playbackTitle = (resource: MediaResource) => {
+      const title = sender.tab?.title?.trim()
+      return title && resource.evidence?.includes('current_src')
+        && isGenericMediaName(resource.filename) && isGenericMediaName(resource.title)
+        ? title : resource.title
+    }
     if (message?.type === 'resource') {
       const observedIdentity = responseIdentity(name => message.resource.responseIdentity?.[name])
       const hasIdentity = Object.keys(observedIdentity).length > 0
@@ -3513,13 +3599,14 @@ export default defineBackground(() => {
       const { requestHeaders: _untrustedHeaders, ...restResource } = message.resource
       const resource = {
         ...restResource,
+        title: playbackTitle(message.resource),
         // Observations belong to the sending frame, never a payload-selected one.
         pageUrl: sender.url || sender.tab?.url || '',
         tabId: sender.tab?.id ?? -1,
         frameId: sender.frameId ?? -1,
         responseIdentity: observedIdentity,
         ...(resolved.kind === 'found' ? {
-          requestHeaders: resolved.chain.requestHeaders,
+          requestHeaders: stripCookieHeaders(resolved.chain.requestHeaders),
           statusCode: resolved.chain.statusCode,
           method: resolved.chain.method,
           replayContext: { ...(message.resource.replayContext || {}), request_id: resolved.chain.requestId },
@@ -3538,19 +3625,45 @@ export default defineBackground(() => {
       }
       return true
     }
-    if (message?.type === 'download-now') {
-      const resource = {
-        ...message.resource,
-        pageUrl: message.resource.pageUrl || sender.url || sender.tab?.url || '',
-        tabId: message.resource.tabId ?? sender.tab?.id,
-        frameId: message.resource.frameId ?? sender.frameId,
+    const resolveTrustedActionResource = async (raw: any, pageSender: boolean): Promise<MediaResource> => {
+      const base = {
+        ...(pageSender ? stripHeadersForRenderer(raw) : raw),
+        title: playbackTitle(raw),
+        pageUrl: raw.pageUrl || sender.url || sender.tab?.url || '',
+        tabId: firstValidDownloadIdentity(raw.tabId, sender.tab?.id),
+        frameId: firstValidDownloadIdentity(raw.frameId, sender.frameId),
+      } as MediaResource
+      if (!pageSender || !base.url || base.tabId === undefined || base.tabId < 0
+        || !requestCaptureAllowed([base.url, base.pageUrl])) {
+        return base
       }
+      try {
+        const key = pageResourceKey(base.tabId, await topLevelPageUrl(base.tabId, base.pageUrl || ''))
+        const stored = await resourceSessionStore.read(key)
+        const targetOrigin = new URL(base.url).origin
+        const match = stored.find(item => {
+          if (item.id === base.id || item.url === base.url || (base.manifestUrl && item.url === base.manifestUrl)) {
+            try { return new URL(item.url).origin === targetOrigin } catch { return false }
+          }
+          return false
+        })
+        if (match?.requestHeaders) {
+          base.requestHeaders = stripCookieHeaders(match.requestHeaders)
+        }
+      } catch {
+        // Fallback to requestChains / basic headers.
+      }
+      return base
+    }
+    if (message?.type === 'download-now') {
+      const pageSender = /^https?:\/\//i.test(String(sender.url || ''))
       // 插件加载前已播放或命中缓存的媒体可能没有响应链；用户主动点击仍应直接交给 NativeHost 冷启动/唤醒 Core。
-      void requestDownload(resource, undefined, {
-        allowUnverified: true,
-        explicitUserAction: true,
-        ...(message.forceResend ? { forceResend: true } : {}),
-      })
+      void resolveTrustedActionResource(message.resource, pageSender)
+        .then(resource => requestDownload(resource, undefined, {
+          allowUnverified: true,
+          explicitUserAction: true,
+          ...(message.forceResend ? { forceResend: true } : {}),
+        }))
         .then(response => sendResponse(response))
         .catch(error => sendResponse({ ok: false, error: errorText(error) }))
       return true
@@ -3558,6 +3671,7 @@ export default defineBackground(() => {
     if (message?.type === 'download-batch') {
       const rawItems = Array.isArray(message.resources) ? message.resources.slice(0, 200) : []
       const forceResend = Boolean(message.forceResend)
+      const pageSender = /^https?:\/\//i.test(String(sender.url || ''))
       // 整批下载在 MV3 后台服务线程内串行派发；即使第 1 项弹出桌面确认窗口导致浏览器 Popup 自动收起，后续第 2..N 项仍完整送达。
       void (async () => {
         const results: Array<{
@@ -3573,12 +3687,7 @@ export default defineBackground(() => {
         let firstError = ''
         for (const rawItem of rawItems) {
           if (!rawItem || typeof rawItem !== 'object' || !rawItem.url) continue
-          const resource = {
-            ...rawItem,
-            pageUrl: rawItem.pageUrl || sender.url || sender.tab?.url || '',
-            tabId: rawItem.tabId ?? sender.tab?.id,
-            frameId: rawItem.frameId ?? sender.frameId,
-          } as MediaResource
+          const resource = await resolveTrustedActionResource(rawItem, pageSender)
           const selectionKey = downloadSelectionKey(resource)
           try {
             const response = await requestDownload(resource, undefined, {
@@ -3628,18 +3737,44 @@ export default defineBackground(() => {
     }
     if (message?.type === 'download-states') {
       // 弹窗重开时按交接 ID 恢复每个资源的真实状态（优先返回活跃/最新交接，避免旧取消/失败覆盖重试）。
+      // 对已接受的活跃/可恢复交接同步回查一次 Core，确保完成、失败、取消和刷新地址解锁实时生效。
       if (sender.tab) return false
       const tabId = Number(message.tabId ?? -1)
-      void hydrateHandoffTracker().then(() => {
-        const ordered = [...trackedHandoffs.values()]
+      void (async () => {
+        await hydrateHandoffTracker()
+        const tabItems = [...trackedHandoffs.values()].filter(item => item.tabId === tabId)
+        const now = Date.now()
+        const staleAccepted = tabItems
+          .filter(item => item.status === 'accepted'
+            && !['done', 'completed', 'canceled', 'cancelled'].includes(String(item.taskStatus || '').toLowerCase())
+            && now - item.checkedAt >= 1_000)
+          .slice(0, 8)
+        if (staleAccepted.length > 0 && nativeBridge) {
+          let changed = false
+          await Promise.all(staleAccepted.map(async item => {
+            try {
+              const response = await native({ op: 'handoff_status', handoff_id: item.id }, 1_500)
+              if (response?.ok && response.handoff?.id) {
+                updateTrackedHandoff(item, response.handoff)
+                changed = true
+              }
+            } catch {
+              // Core 离线时保留已有缓存状态，不误判失败。
+            }
+          }))
+          if (changed) {
+            pruneTrackedHandoffs()
+            await persistHandoffTracker().catch(() => undefined)
+          }
+        }
+        return [...trackedHandoffs.values()]
           .filter(item => item.tabId === tabId)
           .map((item, order) => ({ item, order }))
           .sort((left, right) =>
             trackedHandoffPriority(right.item) - trackedHandoffPriority(left.item)
             || right.order - left.order)
           .map(({ item }) => ({ ...item }))
-        sendResponse(ordered)
-      }).catch(() => sendResponse([]))
+      })().then(sendResponse).catch(() => sendResponse([]))
       return true
     }
     if (message?.type === 'local-download-progress') {
@@ -3702,7 +3837,7 @@ export default defineBackground(() => {
           // overlay list must never overwrite that badge with only its own
           // candidates (or clear resources found by a sibling/top frame).
           await setResourceBadge(tabId, cleaned)
-          sendResponse(visible)
+          sendResponse(pageSender ? visible.map(stripHeadersForRenderer) : visible)
         }))
         .catch(error => sendResponse({ ok: false, error: errorText(error) }))
       return true
@@ -3736,13 +3871,9 @@ export default defineBackground(() => {
       return true
     }
     if (message?.type === 'push-to-tv' || message?.type === 'cast-to-device') {
-      const resource = {
-        ...message.resource,
-        pageUrl: message.resource.pageUrl || sender.url || sender.tab?.url || '',
-        tabId: firstValidDownloadIdentity(message.resource.tabId, sender.tab?.id),
-        frameId: firstValidDownloadIdentity(message.resource.frameId, sender.frameId),
-      }
-      void pushMedia(message.type === 'push-to-tv' ? 'tvbox' : 'cast', resource)
+      const pageSender = /^https?:\/\//i.test(String(sender.url || ''))
+      void resolveTrustedActionResource(message.resource, pageSender)
+        .then(resource => pushMedia(message.type === 'push-to-tv' ? 'tvbox' : 'cast', resource))
         .then(response => sendResponse(response))
         .catch(error => sendResponse({ ok: false, error: errorText(error) }))
       return true

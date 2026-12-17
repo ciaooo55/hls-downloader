@@ -9,16 +9,17 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $repo = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
-$productVersion = [string](Get-Content -LiteralPath (Join-Path $repo 'config\release\feature-parity.json') -Raw -Encoding UTF8 | ConvertFrom-Json).product_version
 $root = $repo
 $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 $report = New-Object System.Collections.Generic.List[string]
 $overall = 0
 $runRoot = Join-Path $root ('artifacts\v7-productization\candidate-hls-runtime\' + [guid]::NewGuid().ToString('n'))
 $extractRoot = Join-Path $runRoot 'portable'
-$candidateRoot = Join-Path $root 'artifacts\v7-productization\candidate'
 if ([String]::IsNullOrWhiteSpace($CandidateZip)) {
-    $CandidateZip = Join-Path $candidateRoot "HLSDownloader-$productVersion-Windows-x64-Portable-candidate.zip"
+    Import-Module (Join-Path $PSScriptRoot '..\release\V7ReleaseScope.psm1') -Force
+    $candidateRoot = Join-Path $root 'artifacts\v7-productization\candidate'
+    $manifest = Get-Content -LiteralPath (Join-Path $candidateRoot 'ARTIFACT-MANIFEST.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+    $CandidateZip = Resolve-V7PackageFile $candidateRoot $manifest.artifacts.portable.path $manifest.artifacts.portable.sha256
 }
 $CandidateZip = [IO.Path]::GetFullPath($CandidateZip)
 if (-not (Test-Path -LiteralPath $CandidateZip -PathType Leaf)) {

@@ -17,7 +17,7 @@ $fixtureTree = (& git -C $repo rev-parse 'HEAD^{tree}').Trim()
 $results = @()
 
 # The fixture repositories inherit this checkout's git identity. No git refs,
-# native executables, browser registrations, MSI products or LAN receivers
+# native executables, browser registrations, installed products or LAN receivers
 # are modified. Cleanup requests are recorded, never executed by the wrapper.
 
 function Assert-True([bool]$Condition, [string]$Message) {

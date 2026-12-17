@@ -118,6 +118,16 @@ fn resolve_existing_or_missing_path(path: &Path) -> Result<PathBuf, String> {
 
 fn prepare_install(log: &mut File) -> Result<(), String> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
+    if let [flag, target] = args.as_slice() {
+        if flag == "--check-target" {
+            let root = resolve_existing_or_missing_path(Path::new(target))?;
+            return match root.join("portable").try_exists() {
+                Ok(false) => Ok(()),
+                Ok(true) => Err("安装目录含有便携版标记，请选择其他目录".into()),
+                Err(error) => Err(format!("无法检查安装目录: {error}")),
+            };
+        }
+    }
     if args.len() != 1 {
         return Err("升级前退出需要唯一的原安装目录".into());
     }

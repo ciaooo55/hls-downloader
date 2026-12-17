@@ -66,7 +66,7 @@ fn installer_transfer_rejects_untrusted_destination_before_opening_connection() 
         "http://github.com/ciaooo55/hls-downloader/asset",
         "https://cdn.invalid/asset",
     ] {
-        let result = fetch_follow_restricted(&job, None, None, Some(next));
+        let result = fetch_follow_restricted(&job, None, Some(next));
         assert!(
             matches!(result, Err(EngineError::Failed(error)) if error.contains("Installer redirect"))
         );
@@ -96,7 +96,7 @@ fn public_entry_rejects_private_redirect_targets_before_connecting() {
     ] {
         let next = resolve_location(&base, &format!("https://{host}/child"));
         assert!(
-            matches!(fetch_follow_restricted(&job, None, None, Some(&next)),
+            matches!(fetch_follow_restricted(&job, None, Some(&next)),
             Err(EngineError::Failed(message)) if message.contains("private network")),
             "{host}"
         );
@@ -609,7 +609,7 @@ fn adaptive_connections_ramp_gradually_and_back_off_immediately() {
     let controller = AdaptiveConnectionController::new(12);
     assert_eq!(controller.desired(), 2);
 
-    // Healthy transfers ramp +2 every 2 successes and reach 12 in 10 completed ranges.
+    // Healthy transfers ramp +2 every 2 successes and reach 12 in 10 samples.
     for expected in [4, 6, 8, 10, 12] {
         assert!(!controller.note_success());
         assert!(controller.note_success());
@@ -1064,71 +1064,6 @@ fn adversarial_metadata_fetch_stops_at_the_byte_limit() {
             Some(body) => assert_eq!(result.unwrap().1, body.as_bytes()),
             None => assert!(result.is_err(), "{response}"),
         }
-    }
-}
-
-#[test]
-fn metadata_body_limits_preserve_head_and_not_modified_responses() {
-    for (method, response, expected_body, expected_error) in [
-        (
-            "HEAD",
-            "HTTP/1.1 200 OK\r\nContent-Length: 4096\r\n\r\n",
-            "",
-            "",
-        ),
-        (
-            "GET",
-            "HTTP/1.1 304 Not Modified\r\nContent-Length: 4096\r\n\r\n",
-            "",
-            "",
-        ),
-        (
-            "GET",
-            "HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\nabc",
-            "abc",
-            "",
-        ),
-        (
-            "GET",
-            "HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nabcde",
-            "",
-            "元数据超过读取上限",
-        ),
-        (
-            "GET",
-            "HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nabc",
-            "",
-            "元数据响应不完整",
-        ),
-    ] {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let url = format!("http://{}", listener.local_addr().unwrap());
-        let server = thread::spawn(move || {
-            let (mut stream, _) = listener.accept().unwrap();
-            let mut reader = BufReader::new(stream.try_clone().unwrap());
-            loop {
-                let mut line = String::new();
-                if reader.read_line(&mut line).unwrap() == 0 || line.trim().is_empty() {
-                    break;
-                }
-            }
-            stream.write_all(response.as_bytes()).unwrap();
-        });
-        let (_, dir) = temp_job(&url, true, 0, 1);
-        let spec = crate::TaskSpec {
-            url,
-            request_method: method.into(),
-            work_dir: dir.to_string_lossy().into_owned(),
-            ..Default::default()
-        };
-        let result = read_metadata(&spec, None, 4, None);
-        server.join().unwrap();
-        if expected_error.is_empty() {
-            assert_eq!(result.unwrap().body, expected_body.as_bytes());
-        } else {
-            assert!(result.err().unwrap().contains(expected_error));
-        }
-        fs::remove_dir_all(dir).unwrap();
     }
 }
 
@@ -5398,6 +5333,28 @@ fn canonical_url_key_strips_signatures_and_keeps_resource_identity() {
 }
 
 #[test]
+fn transfer_keys_preserve_query_order_and_recognize_signed_downloads() {
+    let key = transfer_url_key;
+    assert_ne!(
+        key("https://example.org/file?id=a&id=b"),
+        key("https://example.org/file?id=b&id=a")
+    );
+    assert_ne!(
+        key("https://example.org/file?sv=1&sig=a"),
+        key("https://example.org/file?sv=1&sig=b")
+    );
+    assert_eq!(
+        key("https://example.blob.core.windows.net/file?sv=1&sig=a"),
+        key("https://example.blob.core.windows.net/file?sv=1&sig=b")
+    );
+    assert_eq!(
+        key("https://bucket.s3.amazonaws.com/f?X-Amz-Credential=c&X-Amz-Signature=a"),
+        key("https://bucket.s3.amazonaws.com/f?X-Amz-Credential=c&X-Amz-Signature=b")
+    );
+    assert!(!key("https://example.org/file?nonce=private").contains("private"));
+}
+
+#[test]
 fn checkpoint_matches_requires_same_session_without_validators_and_rejects_mismatch() {
     let (mut job, dir) = temp_job(
         "https://cdn.example.test/video.mp4?token=new_sig&expires=999999",
@@ -5676,7 +5633,7 @@ fn fetch_browser_first_does_not_retry_across_transports_on_terminal_404() {
              :loop\r\n\
              if \"%~1\"==\"\" goto done\r\n\
              if \"%~1\"==\"--dump-header\" (\r\n\
-               copy /y \"%D%head\" \"%~2\" >nul\r\n\
+               type \"%D%head\" >\"%~2\" || exit /b 1\r\n\
                goto done\r\n\
              )\r\n\
              shift\r\n\
@@ -5826,7 +5783,7 @@ fn fetch_browser_first_prefers_native_and_caches_waf_curl_fallback() {
              :loop\r\n\
              if \"%~1\"==\"\" goto out\r\n\
              if \"%~1\"==\"--dump-header\" (\r\n\
-               copy /y \"%D%head\" \"%~2\" >nul\r\n\
+               type \"%D%head\" >\"%~2\" || exit /b 1\r\n\
              )\r\n\
              shift\r\n\
              goto loop\r\n\
@@ -6260,86 +6217,6 @@ fn create_curl_temp_dir_produces_distinct_atomic_directories() {
 }
 
 #[test]
-fn read_metadata_normalizes_head_preserves_non_200_status_and_rejects_compressed_ranges() {
-    // 1) Case-insensitive HEAD (" head ") sends HEAD and ignores large Content-Length when limit=0.
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let url = format!("http://{}/doc.html", listener.local_addr().unwrap());
-    let srv = thread::spawn(move || {
-        let (mut stream, _) = listener.accept().unwrap();
-        let mut reader = BufReader::new(stream.try_clone().unwrap());
-        let mut first = String::new();
-        reader.read_line(&mut first).unwrap();
-        loop {
-            let mut line = String::new();
-            if reader.read_line(&mut line).unwrap_or(0) == 0 || line.trim().is_empty() {
-                break;
-            }
-        }
-        stream
-            .write_all(
-                b"HTTP/1.1 200 OK\r\nContent-Length: 999999\r\nETag: \"v1\"\r\nConnection: close\r\n\r\n",
-            )
-            .unwrap();
-        first
-    });
-    let head_spec = crate::TaskSpec {
-        url,
-        request_method: " head ".into(),
-        ..Default::default()
-    };
-    let head_meta = read_metadata(&head_spec, None, 0, None).unwrap();
-    assert_eq!(head_meta.status, 200);
-    assert!(head_meta.body.is_empty());
-    assert_eq!(head_meta.content_length, Some(999999));
-    assert!(srv.join().unwrap().starts_with("HEAD /doc.html HTTP/1.1"));
-
-    // 2) Non-200 GET statuses (404, 500) return Ok with empty body even if error body exceeds limit!
-    for code in [404u16, 500u16] {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let url = format!("http://{}/err", listener.local_addr().unwrap());
-        thread::spawn(move || {
-            let (mut stream, _) = listener.accept().unwrap();
-            let mut buf = [0u8; 512];
-            let _ = stream.read(&mut buf);
-            let _ = write!(
-                stream,
-                "HTTP/1.1 {code} Error\r\nContent-Length: 512\r\nConnection: close\r\n\r\n{}",
-                "x".repeat(512)
-            );
-        });
-        let spec = crate::TaskSpec {
-            url,
-            request_method: "GET".into(),
-            ..Default::default()
-        };
-        let res = read_metadata(&spec, None, 4, None).unwrap();
-        assert_eq!(res.status, code);
-        assert!(res.body.is_empty());
-    }
-
-    // 3) Range 206 with compressed Content-Encoding is rejected fail-closed!
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let url = format!("http://{}/archive.zip", listener.local_addr().unwrap());
-    thread::spawn(move || {
-        let (mut stream, _) = listener.accept().unwrap();
-        let mut buf = [0u8; 512];
-        let _ = stream.read(&mut buf);
-        let _ = stream.write_all(
-            b"HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-3/100\r\nContent-Encoding: gzip\r\nContent-Length: 4\r\nConnection: close\r\n\r\n\x1f\x8b\x08\x00",
-        );
-    });
-    let zip_spec = crate::TaskSpec {
-        url,
-        request_method: "GET".into(),
-        ..Default::default()
-    };
-    let err = read_metadata(&zip_spec, Some("bytes=0-3"), 16, None)
-        .err()
-        .expect("expected compressed Content-Encoding error");
-    assert!(err.contains("compressed Content-Encoding"), "{err}");
-}
-
-#[test]
 fn invalid_manual_proxy_fails_closed_without_opening_direct_connection() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let hits = Arc::new(AtomicUsize::new(0));
@@ -6356,18 +6233,6 @@ fn invalid_manual_proxy_fails_closed_without_opening_direct_connection() {
     assert!(
         err.to_string().contains("手动代理模式未配置代理服务器地址"),
         "{err}"
-    );
-    let spec = crate::TaskSpec {
-        url,
-        proxy: crate::net_policy::INVALID_MANUAL_PROXY.into(),
-        ..Default::default()
-    };
-    let meta_err = read_metadata(&spec, None, 64, None)
-        .err()
-        .expect("expected fail-closed proxy error");
-    assert!(
-        meta_err.contains("手动代理模式未配置代理服务器地址"),
-        "{meta_err}"
     );
     assert_eq!(hits.load(Ordering::SeqCst), 0);
     let _ = fs::remove_dir_all(dir);

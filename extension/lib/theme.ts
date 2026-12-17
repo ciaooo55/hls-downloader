@@ -71,6 +71,10 @@ export const THEME_BASE_CSS = `
 .hlsd-button.primary .hlsd-icon{width:14px;height:14px}
 .hlsd-button.busy .hlsd-icon{animation:hlsd-spin .8s linear infinite}
 @keyframes hlsd-spin{to{transform:rotate(360deg)}}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { transition: none !important; animation: none !important; }
+  button { transform: none !important; }
+}
 .hlsd-select{height:30px;border:1px solid var(--control-border);border-radius:var(--radius);background:var(--surface-2);color:var(--text);font:12.5px -apple-system,BlinkMacSystemFont,"Segoe UI Variable Text","Segoe UI",system-ui,sans-serif;-webkit-appearance:none;appearance:none;padding:0 26px 0 9px;background-image:linear-gradient(45deg,transparent calc(50% - .75px),var(--muted) calc(50% - .75px),var(--muted) calc(50% + .75px),transparent calc(50% + .75px)),linear-gradient(135deg,transparent calc(50% - .75px),var(--muted) calc(50% - .75px),var(--muted) calc(50% + .75px),transparent calc(50% + .75px));background-position:calc(100% - 16px) 55%,calc(100% - 11px) 55%;background-size:5px 5px;background-repeat:no-repeat;cursor:pointer;text-overflow:ellipsis;transition:border-color .14s ease,background-color .14s ease}
 .hlsd-select:hover:not(:disabled){border-color:var(--primary);background-color:var(--surface)}
 .hlsd-select:disabled{opacity:.55;cursor:default}

@@ -4,9 +4,9 @@
 //! Browser identity requests use a bounded curl-impersonate response stream.
 
 mod checkpoints;
-pub(crate) use checkpoints::canonical_url_key;
 pub(crate) use checkpoints::checkpoint_progress;
 use checkpoints::*;
+pub(crate) use checkpoints::{canonical_url_key, transfer_url_key};
 pub(crate) use checkpoints::{compare_validators, ValidatorMatch, Validators};
 mod range_scheduler;
 use range_scheduler::*;
@@ -30,9 +30,6 @@ pub(crate) use redirects::http_origin;
 pub(crate) use redirects::request_origin;
 pub(crate) use redirects::same_http_resource;
 use redirects::*;
-mod metadata;
-pub(crate) use metadata::read_metadata;
-pub(crate) use metadata::MetadataResponse;
 mod curl_transport;
 use curl_transport::*;
 mod parsing;
@@ -499,10 +496,6 @@ pub struct ResourceProbe {
     pub last_modified: String,
 }
 
-pub fn probe_resource(job: &Job) -> Result<ResourceProbe, EngineError> {
-    probe_resource_response(job).map(|(probe, _)| probe)
-}
-
 fn probe_resource_response(job: &Job) -> Result<(ResourceProbe, FetchResult), EngineError> {
     check_job_control(job)?;
     let fetched = fetch(job, Some("bytes=0-0"))?;
@@ -599,6 +592,8 @@ pub(crate) fn run_file_job_report(
             attempt.resume_from = 0;
         }
         if index > 0 {
+            // 镜像也可能中途失败。下次回到主站时不能把镜像分片当作主站断点。
+            attempt.resource_key = transfer_url_key(&attempt.url);
             // Mirrors may emit distinct origin-local ETag / Last-Modified headers
             // for identical entity bytes; never send primary's validator to mirrors.
             attempt.etag.clear();

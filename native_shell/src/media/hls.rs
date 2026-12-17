@@ -343,14 +343,26 @@ fn download_hls_scoped_with_control(
         None
     };
     let mut live_audio = if live && !finish_before_playlist {
-        audio_uri
-            .as_ref()
-            .map(|uri| LiveAudioRecorder::start_with_parent(uri, headers, proxy, task_dir, control))
+        audio_uri.as_ref().map(|uri| {
+            LiveAudioRecorder::start_with_parent(
+                uri,
+                headers,
+                proxy,
+                task_dir,
+                control,
+                options.skip_ads,
+                options.concurrency,
+            )
+        })
     } else {
         None
     };
     let mut live_subs = if live && options.download_subtitles {
-        LiveSubSession::load(task_dir, &subtitle_tracks)
+        if finish_before_playlist && subtitle_tracks.is_empty() {
+            LiveSubSession::load_saved(task_dir)
+        } else {
+            LiveSubSession::load(task_dir, &subtitle_tracks)
+        }
     } else {
         LiveSubSession::default()
     };
@@ -811,6 +823,29 @@ fn download_hls_scoped_with_control(
                 ),
             }
         }
+    } else if live {
+        // 续录后在初始播放列表加载前即触发“停止并保存”时，恢复此前已落盘的外部直播音轨。
+        let saved_audio = LiveTimeline::load(&audio_dir);
+        if !saved_audio.entries.is_empty() {
+            let saved_audio_target = saved_audio
+                .entries
+                .iter()
+                .map(|entry| entry.duration)
+                .fold(1.0_f64, f64::max);
+            write_timeline_playlist(&audio_dir, saved_audio_target, &saved_audio.entries, true)?;
+            let output = audio_dir.join("merged.mp4");
+            super::merge::merge_with_ffmpeg_opts(&audio_dir, &output, merge_control, false)?;
+            audio_merged = Some(output);
+            match timeline
+                .first_program_date
+                .zip(saved_audio.first_program_date)
+            {
+                Some((video, audio)) => audio_offset = audio - video,
+                None => eprintln!(
+                    "HLS live audio has no EXT-X-PROGRAM-DATE-TIME; muxing without an offset"
+                ),
+            }
+        }
     }
     if timeline.entries.is_empty() {
         if live {
@@ -823,6 +858,8 @@ fn download_hls_scoped_with_control(
     }
     if live {
         timeline.persist(task_dir, playlist.target_duration)?;
+    } else {
+        validate_vod_ts(&timeline.entries, &mut vod, task_dir, merge_control)?;
     }
     write_timeline_playlist(task_dir, playlist.target_duration, &timeline.entries, true)?;
     if has_external_audio && !live {
@@ -831,6 +868,7 @@ fn download_hls_scoped_with_control(
         }
         audio_vod.save(&audio_dir)?;
         let entries = buffered_entries(&[], &audio_prepared, &HashSet::new(), false);
+        validate_vod_ts(&entries, &mut audio_vod, &audio_dir, merge_control)?;
         write_timeline_playlist(&audio_dir, audio_target_duration, &entries, true)?;
         if let Some(progress) = &options.progress {
             crate::http_engine::write_media_merging(progress);

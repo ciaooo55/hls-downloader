@@ -14,8 +14,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot '..\V7HashFunctions.ps1')
-. (Join-Path $PSScriptRoot 'V7MsiInspection.ps1')
-. (Join-Path $PSScriptRoot 'V7MsiExecution.ps1')
+. (Join-Path $PSScriptRoot 'V7ExeExecution.ps1')
 $repo = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
 $utf8NoBom = New-Object Text.UTF8Encoding($false)
 $expectedInstallDir = [IO.Path]::GetFullPath((Join-Path $repo '.tool-cache\test-tmp\browser-media-push')).TrimEnd('\', '/')
@@ -51,7 +50,7 @@ function Get-FreeTcpPort {
 }
 
 function Get-NativeHostRegistration([string]$Parent) {
-    # HKCU 必须走 .NET Registry API：msiexec 在进程外写入的新子键，在同一 pwsh 会话里
+    # HKCU 必须走 .NET Registry API：NSIS 在进程外写入的新子键，在同一 pwsh 会话里
     # 经 HKCU 驱动器/Get-ChildItem/Test-Path 读取会命中 hive 快照缓存而误报不存在。
     $relative = $Parent -replace '^HKCU:\\', ''
     $parentKey = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey($relative)
@@ -82,7 +81,7 @@ function Assert-NativeHostRegistration(
 ) {
     $registrations = @(Get-NativeHostRegistration $Parent)
     if ($registrations.Count -ne 1 -or -not [bool]$registrations[0].exists) {
-        throw "Candidate MSI did not install exactly one usable $Label Native Messaging registration: $($registrations | ConvertTo-Json -Compress)"
+        throw "Candidate EXE did not install exactly one usable $Label Native Messaging registration: $($registrations | ConvertTo-Json -Compress)"
     }
 
     $entry = $registrations[0]
@@ -152,12 +151,10 @@ if ([int]$manifest.schema -ne 1 -or
     [string]$manifest.source_tree -ne $currentTree) {
     throw 'Browser media-push release gate requires a candidate manifest from the current source commit/tree.'
 }
-$candidate = Assert-Artifact $manifestRoot $manifest.artifacts.msi 'candidate MSI'
+$candidate = Assert-Artifact $manifestRoot $manifest.artifacts.exe 'candidate EXE'
 $chromiumZip = Assert-Artifact $manifestRoot $manifest.extensions.Chromium 'candidate Chromium extension'
 $firefoxZip = Assert-Artifact $manifestRoot $manifest.extensions.Firefox 'candidate Firefox extension'
-$upgradeCode = Get-V7MsiProperty $candidate 'UpgradeCode'
-if ($upgradeCode -ne '{1C80D5F7-A1EC-4BAE-A4A6-E010C5A3EE6B}') { throw "Candidate MSI UpgradeCode mismatch: $upgradeCode" }
-if ($null -ne (Get-V7InstalledProduct $upgradeCode)) {
+if ((Test-Path -LiteralPath $v7NativeKey) -or (Get-V7InstalledProduct)) {
     throw 'Browser media-push gate requires a clean dedicated release runner with no HLSDownloader product installed.'
 }
 
@@ -174,8 +171,6 @@ $evidenceRoot = Join-Path $repo 'artifacts\v7-productization\release-evidence\br
 $tempRoot = Join-Path $env:RUNNER_TEMP ('hls-v7-browser-media-push-' + [guid]::NewGuid().ToString('n'))
 New-Item -ItemType Directory -Force -Path $evidenceRoot | Out-Null
 New-Item -ItemType Directory -Force -Path $tempRoot | Out-Null
-$installLog = Join-Path $tempRoot 'install-candidate.log'
-$uninstallLog = Join-Path $tempRoot 'uninstall-candidate.log'
 $installed = $false
 $previousDataDir = $env:HLS_V7_DATA_DIR
 $previousDownloadDir = $env:HLS_V7_DOWNLOAD_DIR
@@ -191,18 +186,18 @@ if (-not (Test-Path -LiteralPath $packagedNativeHostInput -PathType Leaf)) {
 }
 $packagedNativeHostSha256 = (Get-FileHash -LiteralPath $packagedNativeHostInput -Algorithm SHA256).Hash.ToLowerInvariant()
 if (Test-Path -LiteralPath $expectedNativeHost -PathType Leaf) {
-    throw "Browser media-push gate requires no pre-existing installed Native Messaging host before candidate MSI install: $expectedNativeHost"
+    throw "Browser media-push gate requires no pre-existing installed Native Messaging host before candidate EXE install: $expectedNativeHost"
 }
 $preEdgeRegistration = @(Get-NativeHostRegistration 'HKCU:\Software\Microsoft\Edge\NativeMessagingHosts')
 $preFirefoxRegistration = @(Get-NativeHostRegistration 'HKCU:\Software\Mozilla\NativeMessagingHosts')
 if ($preEdgeRegistration.Count -gt 0 -or $preFirefoxRegistration.Count -gt 0) {
-    throw "Browser media-push gate requires no pre-existing HLS Native Messaging registration before candidate MSI install: edge=$($preEdgeRegistration | ConvertTo-Json -Compress) firefox=$($preFirefoxRegistration | ConvertTo-Json -Compress)"
+    throw "Browser media-push gate requires no pre-existing HLS Native Messaging registration before candidate EXE install: edge=$($preEdgeRegistration | ConvertTo-Json -Compress) firefox=$($preFirefoxRegistration | ConvertTo-Json -Compress)"
 }
 try {
-    $installExit = Invoke-V7Msi @('/i', $candidate, '/qn', "INSTALLDIR=$InstallDir") $installLog
-    if ($installExit -notin @(0, 3010, 1641)) { throw "Candidate MSI install failed with exit $installExit" }
+    $installExit = Invoke-V7ExeInstall $candidate $InstallDir
+    if ($installExit -ne 0) { throw "Candidate EXE install failed with exit $installExit" }
     $installed = $true
-    $product = Get-V7InstalledProduct $upgradeCode
+    $product = Get-V7InstalledProduct
     if ($null -eq $product -or [string]$product.version -ne [string]$manifest.product_version) {
         throw "Installed candidate identity mismatch: $($product | ConvertTo-Json -Compress)"
     }
@@ -305,7 +300,7 @@ try {
         source_commit = $currentCommit
         source_tree = $currentTree
         candidate_manifest_sha256 = (Get-FileHash -LiteralPath $manifestPath -Algorithm SHA256).Hash.ToLowerInvariant()
-        candidate_msi_sha256 = (Get-FileHash -LiteralPath $candidate -Algorithm SHA256).Hash.ToLowerInvariant()
+        candidate_exe_sha256 = (Get-FileHash -LiteralPath $candidate -Algorithm SHA256).Hash.ToLowerInvariant()
         installed_product = $product
         native_host_executable = [ordered]@{
             path = $expectedNativeHost
@@ -331,20 +326,20 @@ try {
     }
     if ($installed) {
         try {
-            $uninstallExit = Invoke-V7Msi @('/x', $candidate, '/qn') $uninstallLog
-            if ($uninstallExit -notin @(0, 3010, 1641)) {
-                $cleanupFailures.Add("candidate MSI uninstall failed with exit $uninstallExit")
+            $uninstallExit = Invoke-V7ExeUninstall $InstallDir
+            if ($uninstallExit -ne 0) {
+                $cleanupFailures.Add("candidate EXE uninstall failed with exit $uninstallExit")
             }
         } catch {
-            $cleanupFailures.Add("candidate MSI uninstall threw: $($_.Exception.Message)")
+            $cleanupFailures.Add("candidate EXE uninstall threw: $($_.Exception.Message)")
         }
     }
     try {
-        if ($null -ne (Get-V7InstalledProduct $upgradeCode)) {
-            $cleanupFailures.Add('candidate MSI product registration survived cleanup')
+        if ($null -ne (Get-V7InstalledProduct)) {
+            $cleanupFailures.Add('candidate EXE product registration survived cleanup')
         }
     } catch {
-        $cleanupFailures.Add("failed to verify MSI product cleanup: $($_.Exception.Message)")
+        $cleanupFailures.Add("failed to verify EXE product cleanup: $($_.Exception.Message)")
     }
     if (Test-Path -LiteralPath $expectedNativeHost -PathType Leaf) {
         $cleanupFailures.Add("installed Native Messaging host survived cleanup: $expectedNativeHost")

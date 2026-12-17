@@ -390,6 +390,13 @@ async function main() {
   const updateText = el('span')
   const updateButton = el('button', '', '查看新版') as HTMLButtonElement
   updateButton.type = 'button'
+  // 旧版 Native Host 为所有浏览器返回同一个 GitHub 地址。
+  updateButton.onclick = () => {
+    const url = import.meta.env.FIREFOX
+      ? 'https://addons.mozilla.org/zh-CN/firefox/addon/hls_downloader/'
+      : DESKTOP_RELEASES_URL
+    void browser.tabs.create({ url })
+  }
   updateNotice.append(updateText, updateButton)
 
   const errorBox = el('div', 'send-error')
@@ -1835,14 +1842,11 @@ async function main() {
     }
     refreshButtons()
     const recommendedExtensionVersion = String(response?.recommended_extension_version || '')
-    const extensionReleaseUrl = String(response?.extension_release_url || '')
-    if (extensionNeedsUpgrade(browser.runtime.getManifest().version, recommendedExtensionVersion)) {
-      updateNotice.hidden = false
-      updateText.textContent = `插件可升级到版本 ${recommendedExtensionVersion}。商店安装版由浏览器自动更新；开发者模式安装请下载新版后重新加载。`
-      updateButton.hidden = !extensionReleaseUrl
-      updateButton.onclick = () => {
-        if (extensionReleaseUrl) void browser.tabs.create({ url: extensionReleaseUrl })
-      }
+    updateNotice.hidden = !extensionNeedsUpgrade(browser.runtime.getManifest().version, recommendedExtensionVersion)
+    if (!updateNotice.hidden) {
+      updateText.textContent = import.meta.env.FIREFOX
+        ? `桌面端建议使用插件 ${recommendedExtensionVersion}。Firefox 会自动更新，实际可用版本以附加组件页面为准。`
+        : `桌面端建议使用插件 ${recommendedExtensionVersion}。请下载新版 Chromium.zip，解压后重新加载扩展。`
     }
   }
 

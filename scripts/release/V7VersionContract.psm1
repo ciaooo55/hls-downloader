@@ -1,9 +1,9 @@
 Set-StrictMode -Version Latest
 
-function ConvertTo-MsiVersion([string]$Text) {
-    if ($Text -notmatch '\A(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\z') { throw "Invalid MSI version: $Text" }
+function ConvertTo-V7ProductVersion([string]$Text) {
+    if ($Text -notmatch '\A(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\z') { throw "Invalid EXE version: $Text" }
     $version = [version]$Text
-    if ($version.Major -gt 255 -or $version.Minor -gt 255 -or $version.Build -gt 65535) { throw "MSI version is out of range: $Text" }
+    if ($version.Major -gt 65535 -or $version.Minor -gt 65535 -or $version.Build -gt 65535) { throw "EXE version is out of range: $Text" }
     return $version
 }
 
@@ -36,15 +36,15 @@ function Resolve-V7CandidateVersion {
     }
 
     try {
-        $expectedVersion = ConvertTo-MsiVersion $expectedVersionText
+        $expectedVersion = ConvertTo-V7ProductVersion $expectedVersionText
     } catch {
         throw "Canonical feature parity product_version is not a valid version: $expectedVersionText"
     }
 
     try {
-        $baseline = ConvertTo-MsiVersion $BaselineVersion
+        $baseline = ConvertTo-V7ProductVersion $BaselineVersion
     } catch {
-        throw "Baseline MSI version is not a valid version: $BaselineVersion"
+        throw "Baseline EXE version is not a valid version: $BaselineVersion"
     }
 
     if ($expectedVersion -le $baseline) {
@@ -59,32 +59,34 @@ function Resolve-V7CandidateVersion {
     return $expectedVersionText
 }
 
-function Assert-V7CandidateMsiVersion {
+function Assert-V7CandidateExeVersion {
     [CmdletBinding()]
     param(
         [Parameter(Mandatory = $true)]
         [string]$ExpectedVersion,
 
         [Parameter(Mandatory = $true)]
-        [string]$MsiProductVersion
+        [string]$ExeProductVersion
     )
 
-    if ([String]::IsNullOrWhiteSpace($MsiProductVersion)) {
-        throw 'Candidate MSI ProductVersion is missing.'
+    if ([String]::IsNullOrWhiteSpace($ExeProductVersion)) {
+        throw 'Candidate EXE ProductVersion is missing.'
     }
 
+    # Windows file version resources may include a trailing zero revision.
+    if ($ExeProductVersion -eq "$ExpectedVersion.0") { $ExeProductVersion = $ExpectedVersion }
     try {
-        [void](ConvertTo-MsiVersion $ExpectedVersion)
-        [void](ConvertTo-MsiVersion $MsiProductVersion)
+        [void](ConvertTo-V7ProductVersion $ExpectedVersion)
+        [void](ConvertTo-V7ProductVersion $ExeProductVersion)
     } catch {
-        throw "Candidate version contract contains an invalid version: expected=$ExpectedVersion msi=$MsiProductVersion"
+        throw "Candidate version contract contains an invalid version: expected=$ExpectedVersion exe=$ExeProductVersion"
     }
 
-    if ($MsiProductVersion -ne $ExpectedVersion) {
-        throw "Candidate MSI ProductVersion does not match canonical product version: $MsiProductVersion != $ExpectedVersion"
+    if ($ExeProductVersion -ne $ExpectedVersion) {
+        throw "Candidate EXE ProductVersion does not match canonical product version: $ExeProductVersion != $ExpectedVersion"
     }
 
     return $true
 }
 
-Export-ModuleMember -Function Resolve-V7CandidateVersion, Assert-V7CandidateMsiVersion
+Export-ModuleMember -Function Resolve-V7CandidateVersion, Assert-V7CandidateExeVersion

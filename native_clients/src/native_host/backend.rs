@@ -12,7 +12,21 @@ pub(super) trait HostBackend {
 
     fn admit_handoff(&mut self, handoff_json: &str) -> Result<crate::CorePipeResponse, String>;
 
+    #[cfg(test)]
     fn snapshot_tasks(&mut self) -> Result<Vec<TaskSnapshot>, String>;
+
+    fn get_task(&mut self, task_id: &str) -> Result<Option<TaskSnapshot>, String> {
+        for envelope in self.handle(CoreCommand::GetTask {
+            task_id: task_id.to_string(),
+        })? {
+            match envelope.event {
+                CoreEvent::TaskUpdated { snapshot } => return Ok(Some(snapshot)),
+                CoreEvent::Error { code, .. } if code == "task_not_found" => return Ok(None),
+                _ => {}
+            }
+        }
+        Ok(None)
+    }
 
     fn popup_settings(&mut self) -> Result<PopupSettingsSnapshot, String>;
 
@@ -98,6 +112,7 @@ impl HostBackend for CoreIpcClient {
         })
     }
 
+    #[cfg(test)]
     fn snapshot_tasks(&mut self) -> Result<Vec<TaskSnapshot>, String> {
         self.snapshot()
     }

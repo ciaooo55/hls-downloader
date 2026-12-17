@@ -118,6 +118,75 @@ pub(crate) fn canonical_url_key(url: &str) -> String {
     hls_client::canonical_resource_key(url)
 }
 
+/// 任务匹配可忽略签名，但无验证器的断点和已完成的独立音视频轨不能只按同名 URL 复用。
+/// 普通站点的短参数或单独的 token 也可能选择内容，只在已知签名上下文中忽略它们。
+pub(crate) fn transfer_url_key(url: &str) -> String {
+    let canonical = canonical_url_key(url);
+    let Some((_, query)) = url.split('#').next().unwrap_or_default().split_once('?') else {
+        return canonical;
+    };
+    let host = canonical
+        .split_once("://")
+        .and_then(|(_, rest)| rest.split('/').next())
+        .unwrap_or_default();
+    let stream = [
+        "bilivideo.com",
+        "bilivideo.cn",
+        "bilibili.com",
+        "hdslb.com",
+        "googlevideo.com",
+    ]
+    .iter()
+    .any(|domain| {
+        host == *domain
+            || host
+                .strip_suffix(domain)
+                .is_some_and(|prefix| prefix.ends_with('.'))
+    });
+    let value = |key: &str| {
+        query
+            .split('&')
+            .filter_map(|part| part.split_once('='))
+            .find(|(name, v)| name.eq_ignore_ascii_case(key) && !v.is_empty())
+            .map(|(_, v)| v)
+    };
+    let signed_id = query.split('&').count() == 3
+        && value("id").is_some()
+        && value("token").is_some()
+        && value("expires").is_some_and(|v| v.parse::<u64>().is_ok());
+    let cloud_signature = [
+        ("x-amz-signature", "x-amz-credential"),
+        ("x-goog-signature", "x-goog-credential"),
+        ("x-oss-signature", "x-oss-credential"),
+        ("q-signature", "q-ak"),
+        ("signature", "ossaccesskeyid"),
+        ("signature", "awsaccesskeyid"),
+        ("signature", "googleaccessid"),
+        ("signature", "key-pair-id"),
+    ]
+    .iter()
+    .any(|(sig, id)| value(sig).is_some() && value(id).is_some());
+    let azure =
+        host.ends_with(".core.windows.net") && value("sv").is_some() && value("sig").is_some();
+    if stream || signed_id || cloud_signature || azure {
+        return canonical;
+    }
+    // 普通链接的参数顺序也可能决定内容。摘要保留原始顺序且不暴露签名值。
+    let path = canonical.split('?').next().unwrap_or_default();
+    format!(
+        "{path}#{}",
+        crate::crypto_lite::sha256_hex(query.as_bytes())
+    )
+}
+
+fn checkpoint_key(job: &Job) -> std::borrow::Cow<'_, str> {
+    if job.resource_key.trim().is_empty() {
+        transfer_url_key(&job.url).into()
+    } else {
+        job.resource_key.trim().into()
+    }
+}
+
 /// Resume only when the checkpoint belongs to the current resource and size.
 pub(super) fn checkpoint_matches(job: &Job, value: &serde_json::Value) -> bool {
     if value.get("version").and_then(serde_json::Value::as_u64) != Some(2) {
@@ -129,13 +198,7 @@ pub(super) fn checkpoint_matches(job: &Job, value: &serde_json::Value) -> bool {
     if total == 0 || total != job.total {
         return false;
     }
-    let fallback_key;
-    let expected_key = if job.resource_key.trim().is_empty() {
-        fallback_key = canonical_url_key(&job.url);
-        fallback_key.trim()
-    } else {
-        job.resource_key.trim()
-    };
+    let expected_key = checkpoint_key(job);
     let saved_key = value
         .get("resource_key")
         .and_then(serde_json::Value::as_str)
@@ -291,7 +354,7 @@ pub(super) fn save_completed_ranges(
 ) -> Result<(), EngineErrorCode> {
     let payload = serde_json::json!({
         "version": 2,
-        "resource_key": job.resource_key,
+        "resource_key": checkpoint_key(job),
         "etag": job.etag,
         "last_modified": job.last_modified,
         "session": process_session(),

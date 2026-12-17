@@ -5,12 +5,11 @@ use crate::*;
 pub(crate) fn confirm_window_logical_size_for(
     work_area: (u32, u32),
     scale_factor: f32,
-    details_expanded: bool,
+    target_height: f32,
 ) -> Option<(f32, f32)> {
     if work_area.0 == 0 || work_area.1 == 0 || !scale_factor.is_finite() || scale_factor <= 0.0 {
         return None;
     }
-    let target_height = if details_expanded { 560.0 } else { 468.0 };
     Some((
         (work_area.0 as f32 / scale_factor).min(520.0),
         (work_area.1 as f32 / scale_factor).min(target_height),
@@ -83,7 +82,7 @@ pub(crate) fn fit_confirm_window(confirm: &ConfirmWindow) {
             let Some((width, height)) = confirm_window_logical_size_for(
                 (work_width, work_height),
                 scale,
-                confirm.get_details_expanded(),
+                confirm.get_dialog_height(),
             ) else {
                 return;
             };

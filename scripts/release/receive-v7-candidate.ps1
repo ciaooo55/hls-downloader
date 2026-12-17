@@ -13,7 +13,7 @@ $tree = (& git -C $repo rev-parse 'HEAD^{tree}').Trim()
 $runs = & gh.exe api "repos/$Repository/actions/workflows/package-v7-candidate.yml/runs?head_sha=$sha&per_page=100" | ConvertFrom-Json
 if ($LASTEXITCODE -ne 0) { throw 'Could not query authenticated candidate runs.' }
 $run = @($runs.workflow_runs | Where-Object { $_.head_sha -eq $sha -and $_.head_branch -eq 'main' -and $_.event -eq 'workflow_dispatch' -and $_.conclusion -eq 'success' } | Sort-Object run_number -Descending | Select-Object -First 1)
-if ($run.Count -ne 1) { throw "No successful candidate and MSI lifecycle run exists for main $sha." }
+if ($run.Count -ne 1) { throw "No successful candidate and EXE lifecycle run exists for main $sha." }
 $root = Join-Path $repo ('artifacts\v7-productization\received-candidate-' + [long]$run[0].id + '-' + [guid]::NewGuid().ToString('N'))
 [void][IO.Directory]::CreateDirectory($root)
 try {
@@ -21,7 +21,7 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Could not query candidate artifact metadata.' }
     $entries = @(
         @{ Name = "HLSDownloader-v7-candidate-$sha"; Directory = 'candidate'; Available = $artifacts.artifacts },
-        @{ Name = "HLSDownloader-v7-msi-lifecycle-$sha"; Directory = 'msi-lifecycle'; Available = $artifacts.artifacts }
+        @{ Name = "HLSDownloader-v7-exe-lifecycle-$sha"; Directory = 'exe-lifecycle'; Available = $artifacts.artifacts }
     )
     $regressionRuns = @{}
     foreach ($check in @(
@@ -70,7 +70,7 @@ try {
     $manifest = Get-Content -LiteralPath $manifestPath -Raw -Encoding UTF8 | ConvertFrom-Json
     if ($manifest.schema -ne 1 -or $manifest.source_commit -ne $sha -or $manifest.source_tree -ne $tree -or $manifest.package_tier -ne 'candidate') { throw 'Received candidate has another source identity.' }
     $candidateRoot = Split-Path $manifestPath
-    foreach ($name in @('exe', 'msi', 'portable')) {
+    foreach ($name in @('exe', 'portable')) {
         $entry = $manifest.artifacts.$name
         [void](Resolve-V7PackageFile $candidateRoot $entry.path $entry.sha256)
     }
@@ -79,10 +79,10 @@ try {
         [void](Resolve-V7PackageFile $candidateRoot $entry.path $entry.sha256)
     }
     [void](Resolve-V7PackageFile $candidateRoot $manifest.feature_parity_path $manifest.feature_parity_sha256)
-    $provenance = [ordered]@{ schema = 1; repository = $Repository; run_id = $run[0].id; run_url = $run[0].html_url; source_commit = $sha; source_tree = $tree; candidate_manifest = $manifestPath; msi_evidence = (Join-Path $root 'msi-lifecycle'); browser_evidence = (Join-Path $root 'browser-regression'); native_evidence = (Join-Path $root 'native-regression'); regression_runs = $regressionRuns }
+    $provenance = [ordered]@{ schema = 1; repository = $Repository; run_id = $run[0].id; run_url = $run[0].html_url; source_commit = $sha; source_tree = $tree; candidate_manifest = $manifestPath; exe_evidence = (Join-Path $root 'exe-lifecycle'); browser_evidence = (Join-Path $root 'browser-regression'); native_evidence = (Join-Path $root 'native-regression'); regression_runs = $regressionRuns }
     [IO.File]::WriteAllText((Join-Path $root 'RECEIPT.json'), ($provenance | ConvertTo-Json -Depth 6), [Text.UTF8Encoding]::new($false))
     foreach ($scenario in @('Upgrade', 'FailureRollback')) {
-        & (Join-Path $PSScriptRoot '..\validation\verify-v7-received-msi.ps1') -Scenario $scenario -CandidateManifestPath $manifestPath -EvidenceRoot $provenance.msi_evidence | Out-Null
+        & (Join-Path $PSScriptRoot '..\validation\verify-v7-received-exe.ps1') -Scenario $scenario -CandidateManifestPath $manifestPath -EvidenceRoot $provenance.exe_evidence | Out-Null
     }
     foreach ($kind in @('browser', 'native')) {
         & python.exe (Join-Path $PSScriptRoot '..\validation\verify_v7_received_regression.py') --kind $kind --manifest $manifestPath --evidence (Join-Path $root "$kind-regression") --candidate-run-id $run[0].id

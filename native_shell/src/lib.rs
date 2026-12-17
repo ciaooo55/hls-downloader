@@ -1,7 +1,6 @@
 #![cfg_attr(not(test), warn(clippy::undocumented_unsafe_blocks))]
 
 mod atomic_replace;
-mod av_scan;
 pub mod cast;
 mod category;
 mod checksum;
@@ -13,8 +12,6 @@ mod core_runtime;
 mod core_server;
 mod core_service;
 use hls_client::core_spawn;
-mod crawl;
-use hls_protocol::crawl_contract;
 mod credentials;
 mod crypto_lite;
 mod curl_import;
@@ -69,7 +66,6 @@ use hls_client::tray;
 mod updater;
 mod win_reg;
 use hls_client::window_util;
-mod zip_preview;
 
 pub use clipboard::{
     all_urls as clipboard_all_urls, download_urls as clipboard_download_urls,
@@ -77,10 +73,10 @@ pub use clipboard::{
     write_files as write_clipboard_files, write_text as write_clipboard,
 };
 pub use contract::{
-    AvScanStatus, CastDeviceInfo, ConnectionPart, CoreCommand, CoreEvent, EventEnvelope,
-    HarvestCandidate, MediaPushRequest, MirrorStatus, PlayerTrack, QueueProfile, ResourceKind,
-    ResourceOffer, StreamVariant, TaskFailure, TaskSnapshot, TaskSpec, ZipEntryPreview, ZipPreview,
-    DEFAULT_QUEUE_ID, LEGAL_TERMS_VERSION, V7_PROTOCOL_NAME, V7_PROTOCOL_VERSION,
+    CastDeviceInfo, ConnectionPart, CoreCommand, CoreEvent, EventEnvelope, MediaPushRequest,
+    MirrorStatus, PlayerTrack, QueueProfile, ResourceKind, ResourceOffer, StreamVariant,
+    TaskFailure, TaskSnapshot, TaskSpec, DEFAULT_QUEUE_ID, LEGAL_TERMS_VERSION, V7_PROTOCOL_NAME,
+    V7_PROTOCOL_VERSION,
 };
 pub use core_ipc::{
     default_core_bind, hello_request, serve_tcp_listener, tcp_loopback_enabled, v7_pipe_name,
@@ -93,13 +89,11 @@ pub use core_server::CoreServer;
 pub use core_service::PersistentCore;
 pub use core_spawn::{install_root, locate_core_executable, spawn_core};
 pub use core_spawn::{locate_desktop_executable, spawn_desktop_ui};
-pub use crawl_contract::{CrawlProject, CrawlRequest, CrawlResource, CrawlSpec};
 pub use credentials::{
     apply_replay_json, apply_replay_json_for, with_replay_json, CredentialVault,
 };
 pub use curl_import::{parse_curl_command, CurlDownload};
-pub use download_worker::{CoreCoordinator, CoreSettings, TaskPaths};
-pub use harvest::{harvest_html, harvest_html_filtered, HarvestLink};
+pub use download_worker::{cleanup_uninstall_cache, CoreCoordinator, CoreSettings, TaskPaths};
 pub use hls_client::file_transfer::{begin_file_drag, completed_file_drag, hdrop_bytes};
 pub use http_engine::{run_job, run_job_report, EngineError, HttpMirrorReport, HttpRunReport};
 pub use instance::{claim_v7_instance, claim_v7_presenter_instance, is_already_running_error};
@@ -113,11 +107,15 @@ pub use native_host_registration::{
 pub use player::{run_player_process, PLAYER_WINDOW_TITLE};
 pub use profile_paths::{
     clear_user_shutdown, default_v7_database_path, default_v7_download_dir,
-    is_user_shutdown_active, record_user_shutdown, user_shutdown_marker_path,
+    is_user_shutdown_active, portable_v7_root, record_user_shutdown, user_shutdown_marker_path,
 };
 pub use recognize::{classify_url, kind_label, probe_url};
 pub use runtime_log::{init_runtime_log, record_runtime_log};
 pub use site_rules::{format_site_rules, parse_site_rules, upsert_site_rule, SiteRule};
+pub use startup::{
+    reconcile_enabled as reconcile_startup,
+    unregister_for_current_install as unregister_startup_for_current_install,
+};
 pub use store::{CoreStore, CURRENT_SCHEMA_VERSION};
 pub use task_export::export_tasks;
 pub use tray::{

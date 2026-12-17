@@ -46,7 +46,16 @@ pub(super) fn build_audio_track_headers(
     headers
 }
 
-pub(super) fn dual_track_part_complete(tmp_path: &Path, progress_path: &Path) -> bool {
+pub(super) fn dual_track_part_complete(tmp_path: &Path, progress_path: &Path, url: &str) -> bool {
+    use sha2::{Digest, Sha256};
+    let key = Sha256::digest(crate::http_engine::transfer_url_key(url).as_bytes());
+    if fs::read(progress_path.with_file_name("track.sha256"))
+        .ok()
+        .as_deref()
+        != Some(key.as_slice())
+    {
+        return false;
+    }
     let Some(progress) = read_progress(progress_path) else {
         return false;
     };
@@ -164,7 +173,7 @@ pub(super) fn run_dual_track_http_file(
         sequential: false,
         resume_from: 0,
         proxy: video_job.proxy.clone(),
-        resource_key: crate::http_engine::canonical_url_key(&audio_url),
+        resource_key: crate::http_engine::transfer_url_key(&audio_url),
         etag: String::new(),
         last_modified: String::new(),
         control: paths.control.clone(),
@@ -191,8 +200,23 @@ pub(super) fn run_dual_track_http_file(
     let throttle = crate::net_policy::current_throttle_context();
     let net_policy = crate::net_policy::current_network_policy();
 
-    let mut video_finished = dual_track_part_complete(&video_tmp, &video_progress);
-    let mut audio_finished = dual_track_part_complete(&audio_tmp, &audio_progress);
+    let mut video_finished = dual_track_part_complete(&video_tmp, &video_progress, &video_job.url);
+    let mut audio_finished = dual_track_part_complete(&audio_tmp, &audio_progress, &audio_job.url);
+    for (job, finished) in [(&video_job, video_finished), (&audio_job, audio_finished)] {
+        if !finished {
+            use sha2::{Digest, Sha256};
+            // 先清除旧完成标记，避免进程在新请求开始前退出后误认旧文件。
+            match fs::remove_file(&job.progress) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.to_string()),
+                _ => {}
+            }
+            fs::write(
+                job.progress.with_file_name("track.sha256"),
+                Sha256::digest(job.resource_key.as_bytes()),
+            )
+            .map_err(|error| error.to_string())?;
+        }
+    }
     let mut video_mirrors = Vec::new();
 
     let video_worker = (!video_finished).then(|| {
@@ -383,26 +407,15 @@ pub(super) fn run_dual_track_http_file(
     let mut publish_spec = spec;
     publish_spec.expected_size = None;
     let publish_res = complete_payload(&core, task_id, &paths, &merged_mp4, &publish_spec);
-    match &publish_res {
-        Ok(()) => {
-            let keep_temp = keep_temp_files(&core);
-            if !keep_temp {
-                cleanup_dual_track_temp(&video_tmp, &audio_tmp, &video_state_dir, &audio_state_dir);
-                if paths.final_output != merged_mp4 {
-                    let _ = fs::remove_file(&merged_mp4);
-                }
-            }
-        }
-        Err(_)
-            if matches!(
-                crate::http_engine::read_control(&paths.control),
-                crate::http_engine::Control::Cancel
-            ) =>
-        {
-            cleanup_dual_track_temp(&video_tmp, &audio_tmp, &video_state_dir, &audio_state_dir);
-            let _ = fs::remove_file(&merged_mp4);
-        }
-        Err(_) => {}
+    // 同名跳过也返回 Ok。成功后的缓存清理由成品记录持久化流程统一处理。
+    if publish_res.is_err()
+        && matches!(
+            crate::http_engine::read_control(&paths.control),
+            crate::http_engine::Control::Cancel
+        )
+    {
+        cleanup_dual_track_temp(&video_tmp, &audio_tmp, &video_state_dir, &audio_state_dir);
+        let _ = fs::remove_file(&merged_mp4);
     }
     publish_res
 }
@@ -458,6 +471,12 @@ pub(super) fn run_http_file(
     let net_policy = crate::net_policy::current_network_policy();
     let allow_stream_recording =
         spec.expected_size.is_none() && spec.checksum.is_none() && spec.mirrors.is_empty();
+    let max_minutes = core
+        .lock()
+        .map_err(|_| "v7 Core mutex poisoned")?
+        .store()
+        .setting_u64("live_record_max_minutes", 0)?;
+    let mut recording_start = None;
     let worker = thread::spawn(move || {
         let result = crate::net_policy::with_network_policy(net_policy, || {
             crate::net_policy::with_throttle_context(throttle, || {
@@ -511,6 +530,19 @@ pub(super) fn run_http_file(
             Err(mpsc::RecvTimeoutError::Timeout) => {
                 if let Some(progress) = read_progress(&paths.progress) {
                     let recording = progress.status == "recording";
+                    if recording
+                        && max_minutes > 0
+                        && recording_start
+                            .get_or_insert_with(Instant::now)
+                            .elapsed()
+                            .as_secs()
+                            >= max_minutes.saturating_mul(60)
+                    {
+                        let _core = core.lock().map_err(|_| "v7 Core mutex poisoned")?;
+                        if crate::task_control::read_word(&paths.control) == "run" {
+                            paths.set_control("finish")?;
+                        }
+                    }
                     if recording && crate::task_control::read_word(&paths.control) == "finish" {
                         worker_abort.store(true, Ordering::SeqCst);
                     }

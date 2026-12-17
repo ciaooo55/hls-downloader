@@ -105,6 +105,90 @@ impl LiveSubSession {
         session
     }
 
+    /// 恢复直播续录前已持久化的字幕轨（例如在主清单加载前就点击“停止并保存”）。
+    pub(super) fn load_saved(task_dir: &Path) -> Self {
+        let mut session = Self::default();
+        let Some(saved_tracks) = fs::read_to_string(task_dir.join("live_subtitles.json"))
+            .ok()
+            .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+            .and_then(|value| value.get("tracks").cloned())
+            .and_then(|value| value.as_array().cloned())
+        else {
+            return session;
+        };
+        for found in saved_tracks {
+            let Some(key) = found
+                .get("key")
+                .and_then(serde_json::Value::as_str)
+                .filter(|key| !key.is_empty() && playlist_leaf(Path::new(key)) == *key)
+            else {
+                continue;
+            };
+            let count = found
+                .get("count")
+                .and_then(serde_json::Value::as_u64)
+                .unwrap_or(0) as usize;
+            if count == 0 {
+                continue;
+            }
+            let segments = found
+                .get("segments")
+                .and_then(serde_json::Value::as_array)
+                .map(|saved_segments| {
+                    saved_segments
+                        .iter()
+                        .map(|entry| {
+                            let init_map_file = entry
+                                .get("init_map_file")
+                                .and_then(serde_json::Value::as_str)
+                                .filter(|leaf| {
+                                    !leaf.is_empty() && playlist_leaf(Path::new(leaf)) == *leaf
+                                })
+                                .map(str::to_string);
+                            let discontinuity = entry
+                                .get("discontinuity")
+                                .and_then(serde_json::Value::as_bool)
+                                .unwrap_or(false);
+                            LiveSubSegmentMeta {
+                                init_map_file,
+                                discontinuity,
+                            }
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            session.tracks.push(LiveSubTrack {
+                key: key.to_string(),
+                language: found
+                    .get("language")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("")
+                    .to_string(),
+                name: found
+                    .get("name")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("")
+                    .to_string(),
+                uri: found
+                    .get("uri")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("")
+                    .to_string(),
+                seen: BTreeSet::new(),
+                count,
+                segments,
+                discontinuity_sequence: found
+                    .get("discontinuity_sequence")
+                    .and_then(serde_json::Value::as_u64),
+                pending_discontinuity: found
+                    .get("pending_discontinuity")
+                    .and_then(serde_json::Value::as_u64),
+                map_cache: HashMap::new(),
+            });
+        }
+        session
+    }
+
     pub(super) fn capture(
         &mut self,
         headers: &HashMap<String, String>,

@@ -3,49 +3,6 @@
 use super::*;
 
 impl Workbench {
-    pub(super) fn open_resource_tools(self: &Rc<Self>, mode: &str) {
-        let directory = match self.settings_response.borrow().as_ref() {
-            Some(CorePipeResponse::Settings { download_dir, .. }) => download_dir.clone(),
-            _ => String::new(),
-        };
-        let request_owner = Rc::downgrade(self);
-        let batch_owner = Rc::downgrade(self);
-        let id_owner = Rc::downgrade(self);
-        let request = Rc::new(move |request| {
-            request_owner.upgrade().is_some_and(|this| {
-                this.enqueue(
-                    &this.resource_commands,
-                    WorkbenchJob::Request(Box::new(request)),
-                )
-            })
-        });
-        let batch = Rc::new(move |commands| {
-            batch_owner.upgrade().is_some_and(|this| {
-                this.enqueue(
-                    &this.resource_commands,
-                    WorkbenchJob::Batch(this.id(), commands),
-                )
-            })
-        });
-        let id = Rc::new(move || id_owner.upgrade().map_or(0, |this| this.id()));
-        match ResourceTools::new(mode, &directory, &self.window, request, batch, id) {
-            Ok(tools) => {
-                tools.set_queues(&self.queue_profiles());
-                if let Some(previous) = self.tools.borrow_mut().replace(tools.clone()) {
-                    let _ = previous.window.hide();
-                }
-                let _ = tools.window.show();
-                native_window::prepare_dialog(
-                    &tools.window,
-                    true,
-                    true,
-                    native_window::hwnd(self.window.window()),
-                );
-            }
-            Err(error) => self.show_notice("error", error.to_string()),
-        }
-    }
-
     pub(super) fn open_queues(self: &Rc<Self>) {
         let in_flight_profiles = self
             .queue_save

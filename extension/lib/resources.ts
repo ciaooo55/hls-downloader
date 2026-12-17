@@ -190,6 +190,8 @@ export function isGenericMediaName(value = ''): boolean {
   const compact = stem.replace(/\s+/g, '')
   return GENERIC_MEDIA_NAME.test(stem)
     || OPAQUE_MEDIA_NAME.test(compact)
+    // 短 CDN 媒体 ID 常有多组穿插的数字。保留带年份、集数或分隔符的普通文件名。
+    || (KNOWN_MEDIA_FILE_EXT.test(name) && /^[a-z0-9]{12,27}$/i.test(stem) && /\d[a-z]+\d[a-z]+\d/i.test(stem))
     || NUMERIC_SEGMENT_STEM.test(compact)
 }
 
@@ -583,10 +585,36 @@ function hasAdvertSignal(value: string): boolean {
   }
 }
 
+export function stripCookieHeaders(headers?: Record<string, string>): Record<string, string> | undefined {
+  if (!headers) return undefined
+  const out: Record<string, string> = {}
+  for (const [rawKey, rawValue] of Object.entries(headers)) {
+    const key = rawKey.trim().toLowerCase()
+    if (!key || key === 'cookie' || key === 'proxy-authorization') continue
+    if (rawValue !== undefined && rawValue !== null) out[rawKey] = String(rawValue)
+  }
+  return Object.keys(out).length ? out : undefined
+}
+
+export function stripHeadersForRenderer<T extends { requestHeaders?: Record<string, string>; variants?: MediaVariant[] }>(
+  resource: T,
+): Omit<T, 'requestHeaders'> {
+  const { requestHeaders: _omitted, ...rest } = resource
+  return rest
+}
+
 export function selectMediaVariant(resource: MediaResource, variant: MediaVariant): MediaResource {
   const resolvedAudioUrl = variant.audioUrl || resource.audioUrl
+  let sameOrigin = false
+  try {
+    sameOrigin = new URL(variant.url).origin === new URL(resource.url).origin
+  } catch {
+    sameOrigin = false
+  }
+  const { requestHeaders: _parentHeaders, ...baseResource } = resource
   return {
-    ...resource,
+    ...baseResource,
+    ...(sameOrigin && resource.requestHeaders ? { requestHeaders: resource.requestHeaders } : {}),
     ...variant,
     ...(resolvedAudioUrl ? { audioUrl: resolvedAudioUrl } : {}),
     variants: undefined,
@@ -744,16 +772,22 @@ export function isUsefulResource(resource: MediaResource): boolean {
 }
 
 function playedByElement(resource: MediaResource): boolean {
-  return Boolean(resource.evidence?.includes('current_src') || resource.evidence?.includes('playback_confirmed'))
+  return Boolean(resource.evidence?.includes('playback_confirmed'))
+}
+
+// 跨域资源计时没有 MIME，可能把同一音频记为 file。仅在匹配提示音时统一类型。
+function tinyAudioKey(resource: MediaResource, separateFrames: boolean): string {
+  const fingerprint = resourceFingerprint(resource.kind === 'file' ? { ...resource, kind: 'media' } : resource)
+  return separateFrames ? `${fingerprint}:frame:${frameKey(resource)}` : fingerprint
 }
 
 // 页面提示音（如 YouTube 搜索音效）只有几 KB，未被 <audio> 播放过就不当作媒体。
 function isTinyUnplayedAudio(resource: MediaResource): boolean {
+  if (!resource.size || resource.size >= TINY_AUDIO_BYTES || playedByElement(resource)) return false
   if (resource.kind === 'hls' || resource.kind === 'dash') return false
   let path = resource.url
   try { path = decodeURIComponent(new URL(resource.url).pathname) } catch {}
-  const audioLike = /^audio\//i.test(resource.mimeType || '') || /\.(?:mp3|m4a|aac|ogg|oga|opus|wav|flac)$/i.test(path)
-  return audioLike && !playedByElement(resource) && Boolean(resource.size) && (resource.size || 0) < TINY_AUDIO_BYTES
+  return /^audio\//i.test(resource.mimeType || '') || /\.(?:mp3|m4a|aac|ogg|oga|opus|wav|flac)$/i.test(path)
 }
 
 /**
@@ -995,19 +1029,19 @@ function frameKey(resource: Pick<MediaResource, 'frameId'>): string {
 
 export function compactResources(resources: MediaResource[], limit = 40, separateFrames = false): MediaResource[] {
   const byKey = new Map<string, MediaResource>()
+  const keyFor = (resource: MediaResource) => separateFrames
+    ? `${resourceFingerprint(resource)}:frame:${frameKey(resource)}`
+    : resourceFingerprint(resource)
   // 同一提示音的其他回报（如页面桥接）可能没有大小，按同一资源一起排除。
-  const tinyAudio = new Set(resources.filter(isTinyUnplayedAudio).map(resourceFingerprint))
-  resources.filter(playedByElement).forEach(resource => tinyAudio.delete(resourceFingerprint(resource)))
+  const tinyAudio = new Set(resources.filter(isTinyUnplayedAudio).map(resource => tinyAudioKey(resource, separateFrames)))
   for (const rawResource of resources) {
-    if (tinyAudio.has(resourceFingerprint(rawResource))) continue
     const canonicalUrl = canonicalMediaUrl(rawResource.url, rawResource.kind)
     const resource = canonicalUrl === rawResource.url
       ? rawResource
       : { ...rawResource, url: canonicalUrl, id: resourceId(canonicalUrl) }
     if (!isUsefulResource(resource)) continue
-    const key = separateFrames
-      ? `${resourceFingerprint(resource)}:frame:${frameKey(resource)}`
-      : resourceFingerprint(resource)
+    if (tinyAudio.size && !resource.size && !playedByElement(resource) && tinyAudio.has(tinyAudioKey(resource, separateFrames))) continue
+    const key = keyFor(resource)
     const previous = byKey.get(key)
     if (!previous) {
       byKey.set(key, resource)
@@ -1217,8 +1251,30 @@ export function pruneExpiredResources(resources: MediaResource[], now = Date.now
     && now - resource.seenAt < RESOURCE_CACHE_RETENTION_MS)
 }
 
-export function mergeResources(current: MediaResource[], incoming: MediaResource, limit = 100, separateFrames = false): MediaResource[] {
+// 响应头和页面桥接分次到达。只暂存指纹，避免无大小的回报重新列出已过滤的提示音。
+const recentTinyAudio = new Map<string, number>()
+
+export function mergeResources(current: MediaResource[], incoming: MediaResource, limit = 100, separateFrames = false, pageUrl = incoming.pageUrl): MediaResource[] {
   const now = Date.now()
+  if (incoming.kind === 'media' || incoming.kind === 'file') {
+    const tiny = isTinyUnplayedAudio(incoming)
+    if (tiny || recentTinyAudio.size) {
+      // 页面脚本已按 frame 隔离，本地采集的记录没有浏览器分配的 tabId 和 frameId。
+      const scope = separateFrames ? incoming.tabId : 'local'
+      const key = resourceId(JSON.stringify([scope, pageIdentity(pageUrl), tinyAudioKey(incoming, separateFrames)]))
+      const seenAt = recentTinyAudio.get(key)
+      if (tiny) {
+        recentTinyAudio.set(key, now)
+        const oldest = recentTinyAudio.keys().next().value
+        if (recentTinyAudio.size > 256 && oldest !== undefined) recentTinyAudio.delete(oldest)
+      } else if (seenAt !== undefined) {
+        if (!incoming.size && !playedByElement(incoming) && now >= seenAt && now - seenAt < RESOURCE_CACHE_RETENTION_MS) {
+          return compactResources(pruneExpiredResources(current, now), limit, separateFrames)
+        }
+        recentTinyAudio.delete(key)
+      }
+    }
+  }
   return compactResources(pruneExpiredResources([...current, incoming], now), limit, separateFrames)
 }
 

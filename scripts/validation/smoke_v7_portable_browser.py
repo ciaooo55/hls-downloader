@@ -1,4 +1,4 @@
-"""Use the packaged Firefox extension, registered Host and default portable Core."""
+"""Use the standalone Firefox extension, registered Host and default portable Core."""
 from __future__ import annotations
 
 import argparse
@@ -59,11 +59,12 @@ def run(args):
         stage = Path(temporary)
         try:
             provenance = json.loads((root / "app/resources/BUILD-PROVENANCE.json").read_text(encoding="utf-8-sig"))
-            extension = root / "extensions" / f"HLSDownloader-{provenance['product_version']}-Firefox.zip"
+            extension = args.firefox_archive.resolve()
             addon = stage / "extension.xpi"
             shutil.copyfile(extension, addon)
             with zipfile.ZipFile(addon) as archive:
                 manifest = json.loads(archive.read("manifest.json"))
+            check("extension-version", manifest["version"] == provenance["product_version"], manifest["version"])
             eid = manifest["browser_specific_settings"]["gecko"]["id"]
             with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Mozilla\NativeMessagingHosts\com.ciaooo55.hls_downloader") as key:
                 host_path = Path(winreg.QueryValueEx(key, "")[0])
@@ -178,6 +179,7 @@ def run(args):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
+    parser.add_argument("--firefox-archive", type=Path, required=True)
     parser.add_argument("--runtime", type=Path, required=True)
     parser.add_argument("--driver", type=Path, required=True)
     parser.add_argument("--report", type=Path, required=True)

@@ -1,6 +1,6 @@
 # 文档索引
 
-桌面程序及浏览器扩展请从 [GitHub Releases](https://github.com/ciaooo55/hls-downloader/releases/latest) 获取。当前正式版为 [11.0.2](releases/v11.0.2.md)；[11.0.1](releases/v11.0.1.md)、[11.0.0](releases/v11.0.0.md)、[10.1.0](releases/v10.1.0.md)、[10.0.0](releases/v10.0.0.md)、[7.0.9](releases/v7.0.9.md) 与 [7.0.10](releases/v7.0.10.md) 发布说明保留在 `releases/` 目录供参考。
+桌面程序和 Chrome / Edge 扩展（文件名以 `Chromium.zip` 结尾）请从 [GitHub Releases](https://github.com/ciaooo55/hls-downloader/releases/latest) 分别下载。Firefox 扩展请从 [Mozilla 附加组件网站](https://addons.mozilla.org/zh-CN/firefox/addon/hls_downloader/) 安装。安装方式变更见 [11.0.3 升级说明](releases/v11.0.3.md)。[11.0.2](releases/v11.0.2.md)、[11.0.1](releases/v11.0.1.md)、[11.0.0](releases/v11.0.0.md)、[10.1.0](releases/v10.1.0.md)、[10.0.0](releases/v10.0.0.md)、[7.0.9](releases/v7.0.9.md) 与 [7.0.10](releases/v7.0.10.md) 发布说明保留在 `releases/` 目录供参考。
 
 文档目录按职责划分：`guides/` 为用户功能与配置指南，`architecture/` 为系统架构与维护契约，`releases/` 为版本说明与发布流程，`validation/` 为功能映射与当前验证索引。维护脚本见 [脚本索引](../scripts/README.md)，版本化配置契约见 [配置说明](../config/README.md)。
 
@@ -19,7 +19,7 @@
 
 | 文件 | 说明 |
 | --- | --- |
-| [免费版高级工具指南](free-edition.md) | 命令行（CLI）、站点抓取同步与远程 ZIP 内容预览用法 |
+| [免费版高级工具指南](free-edition.md) | 命令行（CLI）与浏览器接管用法 |
 | [任务导入与导出](guides/task-import-export.md) | JSON / CSV / TXT 任务列表批量导出与导入规则 |
 | [缓存与边播边下](guides/download-cache-and-playback.md) | 临时分片清理生命周期、边播边下条件与播放切换机制 |
 | [在线字幕配置](guides/qwencloud-subtitles.md) | QwenCloud / 百炼实时字幕翻译配置、音频预取与加密凭据说明 |

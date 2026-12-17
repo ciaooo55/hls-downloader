@@ -77,7 +77,7 @@ def main():
                         try:
                             with connect(18678) as ipc:
                                 cold=time.monotonic()-cold
-                                send(ipc,{'type':'store_settings','request_id':1,'values':{'download_progress_window_enabled':False,'download_complete_popup_enabled':False,'av_scan_enabled':False}})
+                                send(ipc,{'type':'store_settings','request_id':1,'values':{'download_progress_window_enabled':False,'download_complete_popup_enabled':False}})
                                 before=process.cpu_times();started=time.monotonic();peak=0
                                 response=send(ipc,{'type':'command','request_id':2,'command':{'kind':'create_task','spec':{'url':'http://127.0.0.1:18674/fixture.bin','filename':'fixture.bin','resource_kind':'file','concurrency':4}}})
                                 task_id=next(e['event']['snapshot']['task_id'] for e in response['events'] if e['event']['kind']=='task_created')

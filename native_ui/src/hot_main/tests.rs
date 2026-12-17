@@ -125,7 +125,7 @@ use hls_client::{ConnectionPart, CoreEvent, ResourceKind, ResourceOffer, TaskSna
 
 // Test conveniences over the production entry points.
 fn confirm_window_logical_size(work_area: (u32, u32), scale_factor: f32) -> Option<(f32, f32)> {
-    super::confirm_window_logical_size_for(work_area, scale_factor, false)
+    super::confirm_window_logical_size_for(work_area, scale_factor, 468.0)
 }
 
 fn refresh_confirm_disk_space(item: &super::ConfirmWindow, expected_size: u64) {
@@ -1171,8 +1171,13 @@ fn split_name_tail_keeps_episode_suffix_visible() {
 fn progress_window_logical_size_grows_only_in_height_when_expanded() {
     use super::progress_window_logical_size;
 
-    let (w_compact, h_compact) = progress_window_logical_size(false);
-    let (w_expanded, h_expanded) = progress_window_logical_size(true);
+    let (w_compact, h_compact) = progress_window_logical_size(false, false);
+    let (w_expanded, h_expanded) = progress_window_logical_size(true, false);
+    assert_eq!(
+        progress_window_logical_size(true, true),
+        (w_expanded, h_expanded)
+    );
+    assert!(progress_window_logical_size(false, true).1 > h_compact);
     assert_eq!(w_compact, w_expanded);
     assert!(h_expanded > h_compact + 100.0);
 }

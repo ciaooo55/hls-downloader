@@ -121,23 +121,19 @@ impl CoreCoordinator {
                             child.headers.insert("Referer".into(), referer);
                         }
                     }
-                    if child.crawl_resource_key.is_empty() {
-                        child.download_dir = explicit.download_dir.clone();
-                        child.work_dir = explicit.work_dir.clone();
-                    }
+                    child.download_dir = explicit.download_dir.clone();
+                    child.work_dir = explicit.work_dir.clone();
                     let (resolved_child, resolved_ep) =
                         self.apply_defaults_to_spec_with_explicit_proxy(child, trust_download_dir)?;
                     child = resolved_child;
-                    if child.crawl_resource_key.is_empty() {
-                        child.download_dir = crate::category::resolve_category_dir(
-                            &child.download_dir,
-                            &child.filename,
-                            &child.url,
-                            child.resource_kind,
-                            auto,
-                            &dirs,
-                        );
-                    }
+                    child.download_dir = crate::category::resolve_category_dir(
+                        &child.download_dir,
+                        &child.filename,
+                        &child.url,
+                        child.resource_kind,
+                        auto,
+                        &dirs,
+                    );
                     resolved_ep
                 } else {
                     parent_explicit_proxy.to_string()
@@ -150,10 +146,7 @@ impl CoreCoordinator {
                         && crate::net_policy::url_allowed(mirror, &settings.allowed_hosts)
                 });
                 reject_path_escape(&child.download_dir)?;
-                if explicit.work_dir.is_empty()
-                    && settings.temp_dir.trim().is_empty()
-                    && child.crawl_resource_key.is_empty()
-                {
+                if explicit.work_dir.is_empty() && settings.temp_dir.trim().is_empty() {
                     child.work_dir = child.download_dir.clone();
                 }
                 reject_path_escape(&child.work_dir)?;
@@ -195,38 +188,6 @@ impl CoreCoordinator {
         }
         if is_importable_local_path(&spec.url) {
             return Err("本地文件不存在或无法导入".into());
-        }
-        if spec.harvest {
-            let (hydrated, replay) = hydrate_replay_headers(&self.core(), spec.clone())?;
-            let fetch_headers = hydrated
-                .headers
-                .into_iter()
-                .collect::<std::collections::HashMap<_, _>>();
-            let proxy = self.transfer_proxy(&spec.proxy)?;
-            let (_, body) = self.with_explicit_network_policy(parent_explicit_proxy, || {
-                with_replay_json(&replay, || {
-                    crate::http_engine::fetch_bytes_limited(
-                        &spec.url,
-                        &fetch_headers,
-                        &proxy,
-                        1024 * 1024,
-                    )
-                    .map_err(|error| error.to_string())
-                })
-            })?;
-            let text = String::from_utf8_lossy(&body);
-            if crate::looks_like_metalink(&text) {
-                return specs_from_metalink(&text, &spec, auto, dirs);
-            }
-            let links = crate::harvest_html(&text, &spec.url);
-            if links.is_empty() {
-                return Err("页面没有可下载链接".into());
-            }
-            return Ok(links
-                .into_iter()
-                .filter(|link| reject_task_url(&link.url).is_ok())
-                .map(|link| spec_from_url(&spec, &link.url, &link.filename, auto, dirs, None))
-                .collect());
         }
         if crate::looks_like_metalink(&spec.url) {
             return specs_from_metalink(&spec.url, &spec, auto, dirs);
@@ -396,7 +357,7 @@ impl CoreCoordinator {
 
 impl CoreCoordinator {
     #[cfg(test)]
-    pub(super) fn apply_defaults_to_spec(&self, spec: TaskSpec) -> Result<TaskSpec, String> {
+    pub(crate) fn apply_defaults_to_spec(&self, spec: TaskSpec) -> Result<TaskSpec, String> {
         self.apply_defaults_to_spec_inner(spec, false)
     }
 
@@ -659,17 +620,31 @@ impl CoreCoordinator {
         start_paused: bool,
     ) -> Result<Vec<EventEnvelope>, String> {
         // 先取出 spec 再释放 Core 锁；路径解析与成品存在性检查不在锁内进行。
-        let (spec, task) = {
+        let (spec, task, identity) = {
             let core = self.lock()?;
             (
                 core.task_spec(&task_id).cloned(),
                 core.snapshot(&task_id).cloned(),
+                core.store().output_identity(&task_id)?,
             )
         };
-        let output_missing = spec
+        let output = spec
             .and_then(|spec| TaskPaths::for_task(&task_id, &spec).ok())
-            .map(|paths| !resolved_snapshot_output(task.as_ref(), &paths).is_file())
-            .unwrap_or(true);
+            .map(|paths| resolved_snapshot_output(task.as_ref(), &paths));
+        let output_missing = !output.as_ref().is_some_and(|path| path.is_file());
+        if matches!(status, "completed" | "done")
+            && output.is_some_and(|path| {
+                !output_missing && !output_available(&path, identity.as_deref())
+            })
+        {
+            // 自动重试可能按覆盖策略替换用户的新文件。
+            return self.lock()?.emit(CoreEvent::DuplicateOffered {
+                task_id,
+                action: "none".into(),
+                output_missing: true,
+                message: "原成品已被替换，请在任务列表中确认后重新下载".into(),
+            });
+        }
         let action = crate::duplicate::suggest_duplicate_action(status, output_missing);
         let (action, message) = match action {
             "resume" | "retry" | "start" if !start_paused => {
@@ -788,13 +763,10 @@ pub(super) fn spec_from_url(
     let mut spec = template.clone();
     let changed_url = url != template.url;
     spec.url = url.to_string();
-    // 已识别的同一资源保留媒体类型；导入/采集出来的新 URL 才重新分类。
+    // 已识别的同一资源保留媒体类型；导入的新 URL 才重新分类。
     if let Some(kind) = known_kind {
         spec.resource_kind = kind;
-    } else if spec.crawl_resource_key.is_empty()
-        && (changed_url || spec.resource_kind == crate::ResourceKind::File)
-    {
-        // 抓站同步按原文件镜像：清单文件也原样保存，不当成流媒体下载。
+    } else if changed_url || spec.resource_kind == crate::ResourceKind::File {
         spec.resource_kind = if !changed_url && spec.request_method.eq_ignore_ascii_case("GET") {
             match spec
                 .mime_type
@@ -829,18 +801,15 @@ pub(super) fn spec_from_url(
     if !filename.trim().is_empty() {
         spec.filename = filename.to_string();
     }
-    spec.harvest = false;
     drop_cross_origin_task_secrets(&mut spec, &template.url, url);
-    if spec.crawl_resource_key.is_empty() {
-        spec.download_dir = crate::category::resolve_category_dir(
-            &template.download_dir,
-            &spec.filename,
-            &spec.url,
-            spec.resource_kind,
-            auto,
-            dirs,
-        );
-    }
+    spec.download_dir = crate::category::resolve_category_dir(
+        &template.download_dir,
+        &spec.filename,
+        &spec.url,
+        spec.resource_kind,
+        auto,
+        dirs,
+    );
     spec
 }
 

@@ -20,18 +20,27 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
-          $assets = gh release view --json assets | ConvertFrom-Json
+          . ./scripts/validation/V7ExeExecution.ps1
+          $release = gh release view --json tagName,assets | ConvertFrom-Json
+          if ($release.tagName -notmatch '^v(\d+\.\d+\.\d+)$') { throw "Unexpected release tag: $($release.tagName)" }
+          $version = $Matches[1]
           $family = if ($env:BROWSER -eq 'edge') { 'Chromium' } else { 'Firefox' }
           $root = New-Item -ItemType Directory -Path artifacts/installed-browser -Force
-          foreach ($pattern in @('*-Windows-x64.exe', "*-$family.zip")) {
-            $asset = @($assets.assets | Where-Object name -like $pattern)
-            if ($asset.Count -ne 1) { throw "Expected one release asset matching $pattern" }
+          $installer = "HLSDownloader-$version-Windows-x64"
+          foreach ($name in @("$installer.exe", "HLSDownloader-Extension-$version-$family.zip")) {
+            $asset = @($release.assets | Where-Object name -eq $name)
+            if ($asset.Count -ne 1) { throw "Expected one release asset named $name" }
             Invoke-WebRequest $asset[0].url -OutFile "$root/$($asset[0].name)"
             $path = Join-Path $root $asset[0].name
             if ("sha256:$((Get-FileHash $path).Hash.ToLowerInvariant())" -ne $asset[0].digest) { throw 'Release digest mismatch' }
             if ($path.EndsWith('.exe')) {
-              $process = Start-Process $path -ArgumentList '/install /quiet /norestart' -Wait -PassThru
-              if ($process.ExitCode -ne 0) { throw "Install failed: $($process.ExitCode)" }
+              # Only legacy WiX releases published a matching MSI alongside the EXE.
+              if ($release.assets.name -contains "$installer.msi") {
+                $exit = (Start-Process $path -ArgumentList '/install /quiet /norestart' -Wait -PassThru).ExitCode
+              } else {
+                $exit = Invoke-V7ExeInstall $path
+              }
+              if ($exit -ne 0) { throw "Install failed: $exit" }
             } else { Expand-Archive $path "$root/extension" }
           }
           python -m pip install --disable-pip-version-check selenium websocket-client
@@ -43,4 +52,6 @@ jobs:
           $PSNativeCommandUseErrorActionPreference = $true
           $base = Join-Path $PWD artifacts/installed-browser
           if (Get-Process HLSDownloaderEngine,HLSDownloaderPresenter -ErrorAction SilentlyContinue) { throw 'Expected a cold desktop after install' }
-          python scripts/validation/check_installed_browser_launch.py $env:BROWSER "$base"
+          . ./scripts/validation/V7ExeExecution.ps1
+          $installDir = Get-ItemPropertyValue -LiteralPath $v7NativeKey -Name InstallDir
+          python scripts/validation/check_installed_browser_launch.py $env:BROWSER "$base" --install-dir "$installDir"

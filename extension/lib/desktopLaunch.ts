@@ -39,7 +39,7 @@ export interface LaunchView {
   actions: LaunchAction[]
 }
 
-export const DESKTOP_RELEASES_URL = 'https://github.com/ciaooo55/hls-downloader/releases'
+export const DESKTOP_RELEASES_URL = 'https://github.com/ciaooo55/hls-downloader/releases/latest'
 const LAUNCH_READY_TIMEOUT_MS = 15_000
 
 const FAILURE_CODES: ReadonlySet<string> = new Set<LaunchFailure>([

@@ -48,8 +48,14 @@ fn read_prefix(path: &Path) -> Option<Vec<u8>> {
 /// compared relative to the first one so a 33-bit wrap inside the segment does
 /// not pick the wrong minimum.
 fn ts_start(data: &[u8]) -> Option<u64> {
+    ts_clock_range(data).map(|(start, _)| start)
+}
+
+/// First PTS and the span of the PES timestamps in this sample, in 90 kHz ticks.
+pub(super) fn ts_clock_range(data: &[u8]) -> Option<(u64, u64)> {
     let mut first: Option<u64> = None;
     let mut earliest: i64 = 0;
+    let mut latest: i64 = 0;
     for packet in data.as_chunks::<TS_PACKET>().0 {
         if packet[0] != 0x47 || packet[1] & 0x40 == 0 {
             continue;
@@ -71,11 +77,18 @@ fn ts_start(data: &[u8]) -> Option<u64> {
         };
         match first {
             None => first = Some(pts),
-            Some(base) => earliest = earliest.min(wrapped_delta(pts, base)),
+            Some(base) => {
+                let delta = wrapped_delta(pts, base);
+                earliest = earliest.min(delta);
+                latest = latest.max(delta);
+            }
         }
     }
     let base = first?;
-    Some((base as i64 + earliest).rem_euclid(MPEGTS_MODULO as i64) as u64)
+    Some((
+        (base as i64 + earliest).rem_euclid(MPEGTS_MODULO as i64) as u64,
+        (latest - earliest) as u64,
+    ))
 }
 
 fn pes_timestamp(bytes: &[u8]) -> Option<u64> {

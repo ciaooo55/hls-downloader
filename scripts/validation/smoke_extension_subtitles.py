@@ -86,7 +86,7 @@ class FixtureCore(socketserver.ThreadingTCPServer):
             return {"type":"hello", "protocol":"hls-downloader-v7-core", "version":1, "pid":os.getpid()}
         if kind == "load_handoffs": return {"type":"handoffs", "request_id":rid, "items":[]}
         if kind == "load_settings":
-            return {"type":"settings", "request_id":rid, "takeover_enabled":True, "takeover_minimum_bytes":0, "legal_accepted":True, "speed_limit_kib":0, "harvest_minimum_bytes":0}
+            return {"type":"settings", "request_id":rid, "takeover_enabled":True, "takeover_minimum_bytes":0, "legal_accepted":True, "speed_limit_kib":0}
         if kind == "command": return {"type":"events", "request_id":rid, "events":[]}
         if kind != "subtitle": return {"type":"error", "request_id":rid, "code":"fixture", "message":"unsupported fixture request"}
         request = request["request"]

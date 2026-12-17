@@ -459,10 +459,9 @@ fn collect_mpd_files<'a>(
 }
 
 fn extract_html_urls(text: &str) -> Result<Vec<String>, String> {
-    let links = crate::harvest_html(text, "https://hls-downloader.invalid/");
+    let links = crate::harvest::file_links(text, "https://hls-downloader.invalid/");
     let urls: Vec<_> = links
         .into_iter()
-        .map(|item| item.url)
         .filter(|url| !url.to_ascii_lowercase().contains("hls-downloader.invalid"))
         .take(MAX_LINK_URLS)
         .collect();

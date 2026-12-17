@@ -105,7 +105,7 @@ def main() -> int:
         settings = send(ipc, {"type": "store_settings", "request_id": 1, "values": {
             "download_dir": str(downloads), "http_chunk_size_mb": 1, "keep_temp_files": False,
             "download_progress_window_enabled": False, "download_complete_popup_enabled": False,
-            "av_scan_enabled": False, "auto_retry_failed_max": 0}})
+            "auto_retry_failed_max": 0}})
         assert settings.get("type") != "error", settings
 
         def command(value):

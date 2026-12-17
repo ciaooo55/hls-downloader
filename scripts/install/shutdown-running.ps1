@@ -77,11 +77,12 @@ $gracefulCoreExit = "not-running"
 # 先关闭会重新连接 Core 的工作台及桥接进程，防止停机期间再次启动引擎。
 if ($RequireCheckpoint) {
     Write-ShutdownStage 'close-clients'
-    foreach ($desktop in @(Get-TargetProcesses @('HLSDownloader'))) {
+    $desktopNames = @('HLSDownloader', 'HLSDownloaderPresenter')
+    foreach ($desktop in @(Get-TargetProcesses $desktopNames)) {
         $desktop.CloseMainWindow() | Out-Null
     }
     Start-Sleep -Milliseconds 300
-    foreach ($desktop in @(Get-TargetProcesses @('HLSDownloader'))) {
+    foreach ($desktop in @(Get-TargetProcesses $desktopNames)) {
         # 不使用 /T：Core 可能是其子进程，必须先单独保存续传状态。
         $desktop | Stop-Process -Force -ErrorAction SilentlyContinue
     }
@@ -163,30 +164,39 @@ if ($RequireCheckpoint) {
 
 $gracefulDeadline = [DateTime]::UtcNow.AddSeconds([Math]::Min(4, [Math]::Max(1, $TimeoutSeconds)))
 if ($gracefulDeadline -gt $overallDeadline) { $gracefulDeadline = $overallDeadline }
+$desktopNames = @('HLSDownloader', 'HLSDownloaderPresenter')
 while ([DateTime]::UtcNow -lt $gracefulDeadline) {
-    if (-not (Get-TargetProcesses @("HLSDownloader"))) { break }
+    if (-not (Get-TargetProcesses $desktopNames)) { break }
     Start-Sleep -Milliseconds 200
 }
 
-foreach ($desktop in @(Get-TargetProcesses @("HLSDownloader"))) {
+foreach ($desktop in @(Get-TargetProcesses $desktopNames)) {
     $desktop | Stop-Process -Force -ErrorAction SilentlyContinue
 }
 Get-TargetProcesses @("HLSDownloaderCore") | Stop-Process -Force -ErrorAction SilentlyContinue
 
 if ($IncludeNativeHost) {
     # 卸载和升级预停机都必须关闭桥接进程，防止它在事务期间再次启动 Core。
-    Get-TargetProcesses @("HLSDownloaderNativeHost") | Stop-Process -Force -ErrorAction SilentlyContinue
+    Get-TargetProcesses @("HLSDownloaderNativeHost*") | Stop-Process -Force -ErrorAction SilentlyContinue
 }
 
 function Test-ApplicationFilesWritable {
     $script:lastLockedFile = ""
     $script:lastLockError = ""
-    # The Native Messaging host is deliberately excluded.  A browser can keep
-    # it alive indefinitely, and the installer now deploys it under a new
-    # versioned name rather than replacing that locked executable.
+    $targets = New-Object 'System.Collections.Generic.List[string]'
     foreach ($name in @("HLSDownloader.exe", "HLSDownloaderCore.exe", "HLSNativeShell.exe", "HLSNativeEngine.exe")) {
-        $target = Join-Path $InstallDir $name
-        if (-not (Test-Path -LiteralPath $target)) { continue }
+        $candidate = Join-Path $InstallDir $name
+        if (Test-Path -LiteralPath $candidate -PathType Leaf) { $targets.Add($candidate) }
+    }
+    $resourcesDir = Join-Path $InstallDir 'app\resources'
+    if (Test-Path -LiteralPath $resourcesDir -PathType Container) {
+        foreach ($item in @(Get-ChildItem -LiteralPath $resourcesDir -File -ErrorAction SilentlyContinue)) {
+            if ($item.Extension -notin @('.exe', '.dll')) { continue }
+            if (-not $IncludeNativeHost -and $item.Name -like 'HLSDownloaderNativeHost*.exe') { continue }
+            $targets.Add($item.FullName)
+        }
+    }
+    foreach ($target in $targets) {
         try {
             $stream = [System.IO.File]::Open(
                 $target,

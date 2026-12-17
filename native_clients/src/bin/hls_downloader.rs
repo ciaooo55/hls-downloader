@@ -59,6 +59,12 @@ fn launch() -> Result<(), String> {
         return Ok(());
     }
     hls_client::clear_user_shutdown();
+    #[cfg(windows)]
+    {
+        if try_spawn_unelevated_presenter(&presenter, &resources, &args) {
+            return Ok(());
+        }
+    }
     let mut command = Command::new(&presenter);
     command
         .current_dir(&resources)
@@ -92,6 +98,210 @@ fn launch() -> Result<(), String> {
             .map_err(|e| format!("无法启动原生界面：{e}"))?;
         Ok(())
     }
+}
+
+#[cfg(windows)]
+fn quote_windows_arg(arg: &std::ffi::OsStr) -> Vec<u16> {
+    use std::os::windows::ffi::OsStrExt;
+    let raw: Vec<u16> = arg.encode_wide().collect();
+    let needs_quotes = raw.is_empty()
+        || raw
+            .iter()
+            .any(|&c| c == u16::from(b' ') || c == u16::from(b'\t') || c == u16::from(b'"'));
+    if !needs_quotes {
+        return raw;
+    }
+    let mut out = Vec::with_capacity(raw.len() + 2);
+    out.push(u16::from(b'"'));
+    let mut backslashes = 0usize;
+    for unit in raw {
+        if unit == u16::from(b'\\') {
+            backslashes += 1;
+        } else if unit == u16::from(b'"') {
+            for _ in 0..(backslashes * 2 + 1) {
+                out.push(u16::from(b'\\'));
+            }
+            out.push(u16::from(b'"'));
+            backslashes = 0;
+        } else {
+            for _ in 0..backslashes {
+                out.push(u16::from(b'\\'));
+            }
+            backslashes = 0;
+            out.push(unit);
+        }
+    }
+    for _ in 0..(backslashes * 2) {
+        out.push(u16::from(b'\\'));
+    }
+    out.push(u16::from(b'"'));
+    out
+}
+
+#[cfg(windows)]
+fn token_is_elevated(token: windows_sys::Win32::Foundation::HANDLE) -> Option<bool> {
+    use windows_sys::Win32::Security::{GetTokenInformation, TokenElevation, TOKEN_ELEVATION};
+    let mut elevation = TOKEN_ELEVATION { TokenIsElevated: 0 };
+    let mut returned = 0u32;
+    // SAFETY: `token` is a valid queryable token handle, `elevation` is a writable
+    // `TOKEN_ELEVATION` struct of its exact size, and `returned` receives the written size.
+    let ok = unsafe {
+        GetTokenInformation(
+            token,
+            TokenElevation,
+            (&mut elevation as *mut TOKEN_ELEVATION).cast(),
+            std::mem::size_of::<TOKEN_ELEVATION>() as u32,
+            &mut returned,
+        )
+    };
+    (ok != 0).then_some(elevation.TokenIsElevated != 0)
+}
+
+#[cfg(windows)]
+fn try_spawn_unelevated_presenter(
+    presenter: &Path,
+    resources: &Path,
+    args: &[std::ffi::OsString],
+) -> bool {
+    use std::ffi::OsStr;
+    use std::os::windows::ffi::OsStrExt;
+    use std::ptr::{null, null_mut};
+    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows_sys::Win32::Security::{
+        DuplicateTokenEx, SecurityImpersonation, TokenPrimary, TOKEN_ADJUST_DEFAULT,
+        TOKEN_ADJUST_SESSIONID, TOKEN_ASSIGN_PRIMARY, TOKEN_DUPLICATE, TOKEN_QUERY,
+    };
+    use windows_sys::Win32::System::Threading::{
+        CreateProcessWithTokenW, GetCurrentProcess, OpenProcess, OpenProcessToken,
+        CREATE_NO_WINDOW, PROCESS_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION, STARTUPINFOW,
+    };
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetShellWindow, GetWindowThreadProcessId};
+
+    let mut self_token: HANDLE = null_mut();
+    // SAFETY: `GetCurrentProcess` returns the pseudo-handle for this process and `self_token`
+    // is a writable handle output slot.
+    if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut self_token) } == 0 {
+        return false;
+    }
+    let self_elevated = token_is_elevated(self_token).unwrap_or(false);
+    // SAFETY: `self_token` was opened by `OpenProcessToken` above and is closed once.
+    unsafe { CloseHandle(self_token) };
+    if !self_elevated {
+        return false;
+    }
+
+    // 提权启动（例如从提权安装向导点击启动或以管理员运行）时，借用桌面的未提权 Explorer 令牌拉起
+    // 工作台，避免下载引擎以 High Integrity 创建命名管道导致浏览器 Native Host 拒绝访问及拖拽失效。
+    // SAFETY: `GetShellWindow` takes no pointers and returns null when no interactive desktop shell exists.
+    let shell_hwnd = unsafe { GetShellWindow() };
+    if shell_hwnd.is_null() {
+        return false;
+    }
+    let mut shell_pid = 0u32;
+    // SAFETY: `shell_hwnd` is a non-null HWND returned by `GetShellWindow` and `shell_pid` is writable.
+    unsafe { GetWindowThreadProcessId(shell_hwnd, &mut shell_pid) };
+    if shell_pid == 0 {
+        return false;
+    }
+    // SAFETY: `shell_pid` is a valid process ID; `OpenProcess` returns null on failure.
+    let shell_proc = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, shell_pid) };
+    if shell_proc.is_null() {
+        return false;
+    }
+    let mut shell_token: HANDLE = null_mut();
+    // SAFETY: `shell_proc` is a valid process handle and `shell_token` is a writable output slot.
+    let opened =
+        unsafe { OpenProcessToken(shell_proc, TOKEN_DUPLICATE | TOKEN_QUERY, &mut shell_token) };
+    // SAFETY: `shell_proc` was opened by `OpenProcess` above and is closed once.
+    unsafe { CloseHandle(shell_proc) };
+    if opened == 0 {
+        return false;
+    }
+    let shell_elevated = token_is_elevated(shell_token).unwrap_or(true);
+    if shell_elevated {
+        // SAFETY: `shell_token` was opened by `OpenProcessToken` above and is closed once.
+        unsafe { CloseHandle(shell_token) };
+        return false;
+    }
+    let mut primary_token: HANDLE = null_mut();
+    // SAFETY: `shell_token` is a valid token with `TOKEN_DUPLICATE`, security attributes are null,
+    // and `primary_token` is a writable handle output slot.
+    let dup_ok = unsafe {
+        DuplicateTokenEx(
+            shell_token,
+            TOKEN_ASSIGN_PRIMARY
+                | TOKEN_DUPLICATE
+                | TOKEN_QUERY
+                | TOKEN_ADJUST_DEFAULT
+                | TOKEN_ADJUST_SESSIONID,
+            null(),
+            SecurityImpersonation,
+            TokenPrimary,
+            &mut primary_token,
+        )
+    };
+    // SAFETY: `shell_token` is no longer needed and is closed once.
+    unsafe { CloseHandle(shell_token) };
+    if dup_ok == 0 {
+        return false;
+    }
+
+    let app_name: Vec<u16> = presenter
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let work_dir: Vec<u16> = resources
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let mut cmd_line = quote_windows_arg(presenter.as_os_str());
+    for arg in args {
+        cmd_line.push(u16::from(b' '));
+        cmd_line.extend(quote_windows_arg(arg.as_os_str()));
+    }
+    cmd_line.push(u16::from(b' '));
+    cmd_line.extend(quote_windows_arg(OsStr::new("--workbench")));
+    cmd_line.push(0);
+
+    // SAFETY: `STARTUPINFOW` and `PROCESS_INFORMATION` are plain Win32 C structs where
+    // all-zero initialization is valid before setting `cb` and passing to `CreateProcessWithTokenW`.
+    let mut startup: STARTUPINFOW = unsafe { std::mem::zeroed() };
+    startup.cb = std::mem::size_of::<STARTUPINFOW>() as u32;
+    // SAFETY: `PROCESS_INFORMATION` is a plain Win32 output struct; all-zero is valid.
+    let mut process_info: PROCESS_INFORMATION = unsafe { std::mem::zeroed() };
+    // SAFETY: `primary_token` is a valid primary token; `app_name`, `cmd_line`, and `work_dir` are
+    // NUL-terminated UTF-16 buffers (`cmd_line` is mutable as required by `CreateProcessWithTokenW`);
+    // `startup` and `process_info` are properly initialized structs.
+    let created = unsafe {
+        CreateProcessWithTokenW(
+            primary_token,
+            0,
+            app_name.as_ptr(),
+            cmd_line.as_mut_ptr(),
+            CREATE_NO_WINDOW,
+            null(),
+            work_dir.as_ptr(),
+            &startup,
+            &mut process_info,
+        )
+    };
+    // SAFETY: `primary_token` was created by `DuplicateTokenEx` and is closed once.
+    unsafe { CloseHandle(primary_token) };
+    if created == 0 {
+        return false;
+    }
+    // SAFETY: On success `CreateProcessWithTokenW` populates valid process/thread handles.
+    unsafe {
+        if !process_info.hThread.is_null() {
+            CloseHandle(process_info.hThread);
+        }
+        if !process_info.hProcess.is_null() {
+            CloseHandle(process_info.hProcess);
+        }
+    }
+    true
 }
 
 fn verify_payload(resources: &Path) -> Result<std::path::PathBuf, String> {

@@ -370,7 +370,7 @@ export default defineContentScript({
       .join('\n')
     const addResource = (resource: MediaResource) => {
       const before = resourcePresentationSignature()
-      replaceResources(mergeResources([...resources.values()], resource, 240))
+      replaceResources(mergeResources([...resources.values()], resource, 240, false, location.href))
       return before !== resourcePresentationSignature()
     }
     const pageMediaTitle = () => {
@@ -2252,9 +2252,11 @@ export default defineContentScript({
       return write
     }
 
+    const audioHasPlayed = (audio: HTMLAudioElement) =>
+      audio.played.length > 0 || (!audio.paused && audio.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA)
     const markAudioPlayback = (audio: HTMLAudioElement) => {
       if (ctx.isInvalid || !audio.isConnected) return
-      if (audio.paused && audio.readyState < 1 && !audio.currentSrc) return
+      if (!audioHasPlayed(audio)) return
       const directSources = mediaElementSources(audio)
       const seenDirectSources = new Set<string>()
       directSources.forEach(source => {
@@ -2580,7 +2582,9 @@ export default defineContentScript({
     earlyResourceEvents.splice(0).forEach(event => handleResourceEvent(new CustomEvent(bridge.resource, { detail: JSON.stringify(event) })))
     earlyMseEvents.splice(0).forEach(event => handleMseEvent(new CustomEvent(bridge.mse, { detail: JSON.stringify(event) })))
     document.querySelectorAll<HTMLVideoElement | HTMLAudioElement>('video,audio').forEach(media => {
-      const confirmed = !media.paused || media.readyState >= 1 || Boolean(media.currentSrc)
+      const confirmed = media instanceof HTMLAudioElement
+        ? audioHasPlayed(media)
+        : !media.paused || media.readyState >= 1 || Boolean(media.currentSrc)
       const ev = confirmed ? ['current_src', 'playback_confirmed'] : ['current_src']
       mediaElementSources(media).forEach(source => add(source.url, source.mimeType || (media instanceof HTMLAudioElement ? 'audio/mpeg' : ''), true, ev, mediaOwner(media), 0.98))
     })

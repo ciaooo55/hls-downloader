@@ -65,25 +65,23 @@ impl CoreCoordinator {
             return true;
         }
 
-        let cur_page_host = refresh_url_host(&current.source_page_url);
-        let offer_page_host = refresh_url_host(&offer.source_page_url);
-        if let (Some(left), Some(right)) = (cur_page_host.as_deref(), offer_page_host.as_deref()) {
-            if !refresh_same_site_or_host(left, right) {
-                return false;
-            }
+        // 资源标识不同且两个来源页都已知时，同站同名不足以替换原任务。
+        let both_pages_known =
+            !current.source_page_url.trim().is_empty() && !offer.source_page_url.trim().is_empty();
+        let same_exact_page = both_pages_known
+            && crate::http_engine::http_fetch_url_allowed(&current.source_page_url)
+            // 来源页的 e、t 等参数可能标识不同剧集，不能套用下载地址的签名过滤。
+            && crate::duplicate::canonicalize_url(&current.source_page_url)
+                == crate::duplicate::canonicalize_url(&offer.source_page_url);
+        if both_pages_known && !same_exact_page {
+            return false;
         }
 
-        let cur_url_host = refresh_url_host(&current.url);
-        let offer_url_host = refresh_url_host(&offer.url);
-        let same_url_site = cur_url_host
-            .as_deref()
-            .zip(offer_url_host.as_deref())
-            .is_some_and(|(left, right)| refresh_same_site_or_host(left, right));
-        let same_page_site = cur_page_host
-            .as_deref()
-            .zip(offer_page_host.as_deref())
-            .is_some_and(|(left, right)| refresh_same_site_or_host(left, right));
-        if !same_url_site && !same_page_site {
+        if !same_exact_page
+            && !refresh_url_host(&current.url)
+                .zip(refresh_url_host(&offer.url))
+                .is_some_and(|(left, right)| refresh_same_site_or_host(&left, &right))
+        {
             return false;
         }
 
@@ -121,18 +119,8 @@ impl CoreCoordinator {
             && ((!cur_name.is_empty() && offer_name.eq_ignore_ascii_case(cur_name))
                 || (!cur_url_name.is_empty() && offer_name.eq_ignore_ascii_case(&cur_url_name)));
         if name_matches {
-            if refresh_is_generic_filename(&offer_name) {
-                let exact_url_host = cur_url_host.is_some() && cur_url_host == offer_url_host;
-                return same_page_site || (cur_page_host.is_none() && exact_url_host);
-            }
-            return true;
+            return same_exact_page || !refresh_is_generic_filename(&offer_name);
         }
-
-        let cur_page_key = crate::http_engine::canonical_url_key(&current.source_page_url);
-        let offer_page_key = crate::http_engine::canonical_url_key(&offer.source_page_url);
-        let same_exact_page = crate::http_engine::http_fetch_url_allowed(&current.source_page_url)
-            && !cur_page_key.is_empty()
-            && cur_page_key == offer_page_key;
 
         if is_stream_or_dual_track {
             let height_compatible = current.preferred_height == 0
@@ -151,23 +139,115 @@ impl CoreCoordinator {
         false
     }
 
+    pub(super) fn is_armed_refresh_for_task(&self, task_id: &str) -> bool {
+        let Ok(mut guard) = self.armed_refresh.lock() else {
+            return false;
+        };
+        match guard.as_ref() {
+            Some(armed) if Instant::now() < armed.expires_at => armed.task_id == task_id,
+            Some(_) => {
+                *guard = None;
+                false
+            }
+            None => false,
+        }
+    }
+
+    fn task_allows_armed_refresh(snapshot: &crate::TaskSnapshot) -> bool {
+        !matches!(
+            snapshot.status.as_str(),
+            "completed" | "done" | "canceled" | "cancelled"
+        ) && !is_unpausable_live_file(snapshot)
+    }
+
+    fn credential_json_has_auth_secret(value: &serde_json::Value) -> bool {
+        let Some(object) = value.as_object() else {
+            return false;
+        };
+        if object
+            .get("cookie")
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|cookie| !cookie.trim().is_empty())
+        {
+            return true;
+        }
+        let is_auth_header = |name: &str| {
+            let lower = name.to_ascii_lowercase();
+            lower == "cookie"
+                || lower == "authorization"
+                || lower == "proxy-authorization"
+                || lower.contains("token")
+                || lower.contains("api-key")
+                || lower.contains("apikey")
+                || lower.contains("secret")
+        };
+        if object
+            .get("request_headers")
+            .and_then(serde_json::Value::as_object)
+            .is_some_and(|headers| {
+                headers.iter().any(|(name, val)| {
+                    is_auth_header(name) && val.as_str().is_some_and(|text| !text.trim().is_empty())
+                })
+            })
+        {
+            return true;
+        }
+        if object
+            .get("request_contexts")
+            .and_then(serde_json::Value::as_object)
+            .is_some_and(|contexts| contexts.values().any(Self::credential_json_has_auth_secret))
+        {
+            return true;
+        }
+        false
+    }
+
+    fn stored_credential_auth_secret(core: &PersistentCore, credential_ref: &str) -> Option<bool> {
+        let blob = core.store().load_credential(credential_ref).ok()??;
+        let plain = crate::CredentialVault.unprotect(&blob).ok().unwrap_or(blob);
+        let parsed = serde_json::from_str::<serde_json::Value>(&plain).ok()?;
+        Some(Self::credential_json_has_auth_secret(&parsed))
+    }
+
     pub(super) fn build_refreshed_spec(
+        core: &PersistentCore,
         current: &TaskSpec,
         offer: &crate::ResourceOffer,
     ) -> TaskSpec {
-        let mut spec = current.clone();
-        if spec.resource_key.trim().is_empty() && spec.local_source_path.is_none() {
-            spec.resource_key = crate::http_engine::canonical_url_key(&current.url);
-        }
-        let new_url = offer.url.trim().to_string();
-        drop_cross_origin_task_secrets(&mut spec, &current.url, &new_url);
-        spec.url = new_url;
+        let mut spec = refreshed_task_url(current, &offer.url);
         if !offer.audio_url.trim().is_empty() {
             spec.audio_url = offer.audio_url.trim().to_string();
             spec.expected_size = None;
         }
-        spec.credential_ref = offer.credential_ref.clone();
-        spec.replay_context_ref = offer.replay_context_ref.clone();
+        // refreshed_task_url 已按同源规则保留或清空既有 credential_ref / replay_context_ref。
+        // 仅当新 offer 确实带来凭据且不会用空 Cookie 浏览器上下文覆盖已有同源登录凭据时替换。
+        if let Some(offer_cred) = offer
+            .credential_ref
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+        {
+            let keep_existing = spec
+                .credential_ref
+                .as_deref()
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .is_some_and(|existing_ref| {
+                    Self::stored_credential_auth_secret(core, existing_ref) == Some(true)
+                        && Self::stored_credential_auth_secret(core, offer_cred) == Some(false)
+                });
+            if !keep_existing {
+                spec.credential_ref = Some(offer_cred.to_string());
+            }
+        }
+        if let Some(offer_replay) = offer
+            .replay_context_ref
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+        {
+            spec.replay_context_ref = Some(offer_replay.to_string());
+        }
         if !offer.source_page_url.trim().is_empty() {
             spec.source_page_url = offer.source_page_url.trim().to_string();
         }
@@ -175,6 +255,40 @@ impl CoreCoordinator {
             spec.request_method = crate::http_engine::sanitize_http_method(&offer.request_method);
         }
         spec
+    }
+
+    fn pause_active_worker_before_refresh(
+        &self,
+        task_id: &str,
+    ) -> Result<Vec<EventEnvelope>, String> {
+        let mut events = Vec::new();
+        if !self.worker_is_active(task_id)? {
+            return Ok(events);
+        }
+        let (can_pause, is_terminal) = self
+            .lock()?
+            .snapshot(task_id)
+            .map(|task| {
+                let can_pause = task.available_actions.iter().any(|item| item == "pause");
+                let is_terminal = matches!(
+                    task.status.as_str(),
+                    "completed" | "done" | "failed" | "canceled" | "cancelled"
+                );
+                (can_pause, is_terminal)
+            })
+            .unwrap_or((false, false));
+        if can_pause {
+            events.extend(self.dispatch_inner(CoreCommand::TaskAction {
+                task_id: task_id.to_string(),
+                action: "pause".into(),
+            })?);
+            self.wait_for_worker_stop(task_id)?;
+        } else if is_terminal {
+            self.wait_for_worker_stop(task_id)?;
+        } else {
+            return Err("当前任务正在录制直播且不支持暂停，请先停止录制后再刷新地址".into());
+        }
+        Ok(events)
     }
 
     pub(super) fn arm_task_refresh(&self, task_id: &str) -> Result<Vec<EventEnvelope>, String> {
@@ -186,15 +300,22 @@ impl CoreCoordinator {
             return Ok(Vec::new());
         }
         let mut core = self.lock()?;
-        if core.task_spec(task_id).is_none() || core.snapshot(task_id).is_none() {
+        if core.task_spec(task_id).is_none() {
             return Err(format!("unknown task {task_id}"));
         }
-        if let Ok(mut guard) = self.armed_refresh.lock() {
-            *guard = Some(ArmedTaskRefresh {
-                task_id: task_id.to_string(),
-                expires_at: Instant::now() + ARMED_TASK_REFRESH_TTL,
-            });
+        let Some(snapshot) = core.snapshot(task_id) else {
+            return Err(format!("unknown task {task_id}"));
+        };
+        if !Self::task_allows_armed_refresh(snapshot) {
+            return Err("当前任务状态不支持浏览器辅助刷新地址".into());
         }
+        *self
+            .armed_refresh
+            .lock()
+            .map_err(|_| "armed refresh mutex poisoned".to_string())? = Some(ArmedTaskRefresh {
+            task_id: task_id.to_string(),
+            expires_at: Instant::now() + ARMED_TASK_REFRESH_TTL,
+        });
         core.emit(CoreEvent::Toast {
             level: hls_protocol::ToastLevel::Info,
             message: "已进入刷新地址模式：请在浏览器重新点击该下载链接".into(),
@@ -226,13 +347,7 @@ impl CoreCoordinator {
         if let Ok(mut map) = self.retries.lock() {
             map.remove(task_id);
         }
-        if self.worker_is_active(task_id)? {
-            events.extend(self.dispatch_inner(CoreCommand::TaskAction {
-                task_id: task_id.to_string(),
-                action: "pause".into(),
-            })?);
-            self.wait_for_worker_stop(task_id)?;
-        }
+        events.extend(self.pause_active_worker_before_refresh(task_id)?);
         let next_action = self.lock()?.snapshot(task_id).cloned().and_then(|task| {
             ["resume", "retry", "start"]
                 .into_iter()
@@ -254,57 +369,73 @@ impl CoreCoordinator {
         if !Self::offer_eligible_for_armed_refresh(offer) {
             return Ok(None);
         }
-        let committed = {
-            let mut core = self.lock()?;
-            let armed_task_id = {
-                let mut guard = self
-                    .armed_refresh
-                    .lock()
-                    .map_err(|_| "armed refresh mutex poisoned".to_string())?;
-                match guard.as_ref() {
-                    Some(armed) if Instant::now() < armed.expires_at => {
-                        let task_id = armed.task_id.clone();
-                        if core.task_spec(&task_id).is_none() || core.snapshot(&task_id).is_none() {
+        let candidate_task_id = {
+            let core = self.lock()?;
+            let mut guard = self
+                .armed_refresh
+                .lock()
+                .map_err(|_| "armed refresh mutex poisoned".to_string())?;
+            let armed_task_id = match guard.as_ref() {
+                Some(armed) if Instant::now() < armed.expires_at => {
+                    let task_id = armed.task_id.clone();
+                    match (core.task_spec(&task_id), core.snapshot(&task_id)) {
+                        (Some(current), Some(snapshot))
+                            if Self::task_allows_armed_refresh(snapshot) =>
+                        {
+                            Self::offer_matches_armed_refresh_task(current, offer)
+                                .then_some(task_id)
+                        }
+                        _ => {
                             *guard = None;
                             None
-                        } else {
-                            Some(task_id)
                         }
                     }
-                    Some(_) => {
-                        *guard = None;
-                        None
-                    }
-                    None => None,
                 }
+                Some(_) => {
+                    *guard = None;
+                    None
+                }
+                None => None,
             };
-            let Some(armed_task_id) = armed_task_id else {
+            drop(guard);
+            let Some(task_id) = armed_task_id else {
                 return Ok(None);
             };
+            let allowed_hosts = core.store().setting_string("allowed_hosts", "")?;
+            Self::validate_refresh_offer_urls(offer, &allowed_hosts)?;
+            task_id
+        };
+        let mut events = self.pause_active_worker_before_refresh(&candidate_task_id)?;
+        let committed = {
+            let mut core = self.lock()?;
+            if !self.is_armed_refresh_for_task(&candidate_task_id) {
+                return Ok(None);
+            }
+            let Some(snapshot) = core.snapshot(&candidate_task_id) else {
+                self.clear_armed_refresh_for_task(&candidate_task_id);
+                return Ok(None);
+            };
+            if !Self::task_allows_armed_refresh(snapshot) {
+                self.clear_armed_refresh_for_task(&candidate_task_id);
+                return Ok(None);
+            }
             let current = core
-                .task_spec(&armed_task_id)
+                .task_spec(&candidate_task_id)
                 .cloned()
-                .ok_or_else(|| format!("unknown task {armed_task_id}"))?;
+                .ok_or_else(|| format!("unknown task {candidate_task_id}"))?;
             if !Self::offer_matches_armed_refresh_task(&current, offer) {
                 return Ok(None);
             }
             let allowed_hosts = core.store().setting_string("allowed_hosts", "")?;
             Self::validate_refresh_offer_urls(offer, &allowed_hosts)?;
-            let spec = Self::build_refreshed_spec(&current, offer);
-            let events =
-                core.apply_armed_refresh(&armed_task_id, spec, offer.handoff_id.clone(), None)?;
-            if let Ok(mut guard) = self.armed_refresh.lock() {
-                if guard
-                    .as_ref()
-                    .is_some_and(|armed| armed.task_id == armed_task_id)
-                {
-                    *guard = None;
-                }
-            }
-            (armed_task_id, events)
+            let spec = Self::build_refreshed_spec(&core, &current, offer);
+            let refresh_events =
+                core.apply_armed_refresh(&candidate_task_id, spec, offer.handoff_id.clone(), None)?;
+            self.clear_armed_refresh_for_task(&candidate_task_id);
+            refresh_events
         };
-        let (armed_task_id, mut events) = committed;
-        if let Ok(resumed) = self.auto_resume_refreshed_task(&armed_task_id) {
+        events.extend(committed);
+        if let Ok(resumed) = self.auto_resume_refreshed_task(&candidate_task_id) {
             events.extend(resumed);
         }
         Ok(Some(events))
@@ -351,8 +482,11 @@ impl CoreCoordinator {
                     mime_type: offer.mime_type.clone(),
                     credential_ref: offer.credential_ref.clone(),
                     replay_context_ref: offer.replay_context_ref.clone(),
-                    expected_size: (offer.audio_url.trim().is_empty() && offer.size > 0)
-                        .then_some(offer.size),
+                    expected_size: if offer.local_source_path.is_some() {
+                        Some(offer.size)
+                    } else {
+                        (offer.audio_url.trim().is_empty() && offer.size > 0).then_some(offer.size)
+                    },
                     preferred_bandwidth: offer.preferred_bandwidth,
                     preferred_height: offer.preferred_height,
                     preferred_variant_id: offer.preferred_variant_id.clone(),
@@ -418,7 +552,7 @@ impl CoreCoordinator {
             return Ok(encoded);
         }
         let (armed_task_id, encoded) = {
-            let mut core = self.lock()?;
+            let core = self.lock()?;
             if !handoff.request_id.is_empty() {
                 if let Some(existing) = core
                     .store()
@@ -444,9 +578,11 @@ impl CoreCoordinator {
                     Some(armed) if Instant::now() < armed.expires_at => {
                         let task_id = armed.task_id.clone();
                         match (core.task_spec(&task_id), core.snapshot(&task_id)) {
-                            (Some(current), Some(_)) => {
+                            (Some(current), Some(snapshot))
+                                if Self::task_allows_armed_refresh(snapshot) =>
+                            {
                                 Self::offer_matches_armed_refresh_task(current, &original.offer)
-                                    .then_some((task_id, current.clone()))
+                                    .then_some(task_id)
                             }
                             _ => {
                                 *guard = None;
@@ -463,7 +599,7 @@ impl CoreCoordinator {
             } else {
                 None
             };
-            let Some((armed_task_id, current)) = armed_task_id else {
+            let Some(armed_task_id) = armed_task_id else {
                 drop(core);
                 let quick_policy = match self.prepare_quick_handoff_spec(&original.offer)? {
                     Some((spec, ep)) => {
@@ -481,7 +617,55 @@ impl CoreCoordinator {
             };
             let allowed_hosts = core.store().setting_string("allowed_hosts", "")?;
             Self::validate_refresh_offer_urls(&original.offer, &allowed_hosts)?;
-            let spec = Self::build_refreshed_spec(&current, &original.offer);
+            drop(core);
+            self.pause_active_worker_before_refresh(&armed_task_id)?;
+            let mut core = self.lock()?;
+            if !handoff.request_id.is_empty() {
+                if let Some(existing) = core
+                    .store()
+                    .query_handoffs(None, Some(&handoff.request_id), false)?
+                    .pop()
+                {
+                    return Ok(existing);
+                }
+            }
+            if !core
+                .store()
+                .query_handoffs(Some(&handoff.id), None, false)?
+                .is_empty()
+            {
+                return Err("交接编号已属于另一请求".into());
+            }
+            let still_eligible = self.is_armed_refresh_for_task(&armed_task_id)
+                && core
+                    .snapshot(&armed_task_id)
+                    .is_some_and(Self::task_allows_armed_refresh)
+                && core.task_spec(&armed_task_id).is_some_and(|current| {
+                    Self::offer_matches_armed_refresh_task(current, &original.offer)
+                });
+            if !still_eligible {
+                drop(core);
+                let quick_policy = match self.prepare_quick_handoff_spec(&original.offer)? {
+                    Some((spec, ep)) => {
+                        crate::core_service::QuickHandoffPolicy::Prepared(Box::new(spec), ep)
+                    }
+                    None => crate::core_service::QuickHandoffPolicy::Disabled,
+                };
+                let (encoded, quick_task_id) = self
+                    .lock()?
+                    .admit_handoff_with_quick_spec(handoff_json, quick_policy)?;
+                if quick_task_id.is_some() {
+                    let _ = self.start_next_queued(false);
+                }
+                return Ok(encoded);
+            }
+            let current = core
+                .task_spec(&armed_task_id)
+                .cloned()
+                .ok_or_else(|| format!("unknown task {armed_task_id}"))?;
+            let allowed_hosts = core.store().setting_string("allowed_hosts", "")?;
+            Self::validate_refresh_offer_urls(&original.offer, &allowed_hosts)?;
+            let spec = Self::build_refreshed_spec(&core, &current, &original.offer);
             original.status = "accepted".into();
             original.task_id = Some(armed_task_id.clone());
             handoff.status = "accepted".into();
@@ -489,14 +673,7 @@ impl CoreCoordinator {
             let encoded = serde_json::to_string(&handoff)
                 .map_err(|error| format!("encode browser handoff: {error}"))?;
             core.apply_armed_refresh(&armed_task_id, spec, handoff.id.clone(), Some(original))?;
-            if let Ok(mut guard) = self.armed_refresh.lock() {
-                if guard
-                    .as_ref()
-                    .is_some_and(|armed| armed.task_id == armed_task_id)
-                {
-                    *guard = None;
-                }
-            }
+            self.clear_armed_refresh_for_task(&armed_task_id);
             (armed_task_id, encoded)
         };
         if let Err(error) = self.auto_resume_refreshed_task(&armed_task_id) {
@@ -590,8 +767,11 @@ impl CoreCoordinator {
             mime_type: offer.mime_type.clone(),
             credential_ref: offer.credential_ref.clone(),
             replay_context_ref: offer.replay_context_ref.clone(),
-            expected_size: (offer.audio_url.trim().is_empty() && offer.size > 0)
-                .then_some(offer.size),
+            expected_size: if offer.local_source_path.is_some() {
+                Some(offer.size)
+            } else {
+                (offer.audio_url.trim().is_empty() && offer.size > 0).then_some(offer.size)
+            },
             preferred_bandwidth: offer.preferred_bandwidth,
             preferred_height: offer.preferred_height,
             preferred_variant_id: offer.preferred_variant_id.clone(),
@@ -819,24 +999,11 @@ impl CoreCoordinator {
             .lock()?
             .pending_handoff(handoff_id)
             .ok_or_else(|| "接管请求不存在或已过期".to_string())?;
-        let host = offer
-            .source_page_url
-            .split_once("://")
-            .map(|(_, tail)| tail)
-            .unwrap_or(&offer.source_page_url)
-            .split(['/', '?', '#'])
-            .next()
-            .unwrap_or("")
-            .rsplit('@')
-            .next()
-            .unwrap_or("")
-            .split(':')
-            .next()
-            .unwrap_or("")
-            .trim()
-            .to_ascii_lowercase();
-        if host.is_empty() {
-            return Err("来源网页地址无效，不能保存站点提示规则".into());
+        let mut host = refresh_url_host(&offer.source_page_url)
+            .ok_or("来源网页地址无效，不能保存站点提示规则")?;
+        if let Ok(address) = host.parse::<std::net::Ipv6Addr>() {
+            // 与浏览器 URL.hostname 的 IPv6 格式保持一致。
+            host = format!("[{address}]");
         }
         let kind = serde_json::to_value(offer.resource_kind)
             .ok()

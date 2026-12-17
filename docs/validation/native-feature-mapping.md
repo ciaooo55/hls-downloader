@@ -2,9 +2,9 @@
 
 > **当前版本状态**：最新已发布正式版为 [11.0.2](../releases/v11.0.2.md)（提交 `4e523c24bfa12f392dd228e314e424f34d70d133`）。同源成品身份与验收范围以该发布的 `ARTIFACT-MANIFEST.json`、`RELEASE-EVIDENCE.json` 及 [当前验证表](current-evidence.json) 为准。下文 7.0.6 说明及逐项表为 7.0.x 迁移阶段的历史记录。
 
-源清单：`config/release/feature-parity.json`。11.0.0 移除 BitTorrent／Magnet 后，当前规范清单为 32 项（`architecture.single_core` 至 `http.active_tail_split`）。下表是迁移阶段的历史记录，共 35 行：当时的 33 项规范功能（含已移除的 `torrent.multi_file_selection`）加 2 项传输专项追踪（`http.coordinated_range_stop`、`http.ipv6_download`）。历史正式版 [v7.0.6](https://github.com/ciaooo55/hls-downloader/releases/tag/v7.0.6) 的受测源码为 `1c1dc06b7dc63e9c728ae75e5dcff9772781cd7d`；当前成品范围、组件身份及限制以对应版本的发布附件和 [当前验证表](current-evidence.json) 为准。之后的源码修复单独记录，不能据此声称已发布安装包包含新改动。
+源清单：`config/release/feature-parity.json`。当前规范清单为 30 项（`architecture.single_core` 至 `http.active_tail_split`）。下表是迁移阶段的历史记录，共 35 行：当时的 33 项规范功能（含已移除的 `torrent.multi_file_selection`、`free.crawl_sync` 和 `free.zip_preview`）加 2 项传输专项追踪（`http.coordinated_range_stop`、`http.ipv6_download`）。历史正式版 [v7.0.6](https://github.com/ciaooo55/hls-downloader/releases/tag/v7.0.6) 的受测源码为 `1c1dc06b7dc63e9c728ae75e5dcff9772781cd7d`；当前成品范围、组件身份及限制以对应版本的发布附件和 [当前验证表](current-evidence.json) 为准。之后的源码修复单独记录，不能据此声称已发布安装包包含新改动。
 
-以下逐项表保留迁移过程中的阶段记录；其中“待验收”描述记录当时的状态，当前结论以顶部正式发布记录、发布附件 `FEATURE-PARITY.json` 和 `RELEASE-EVIDENCE.json` 为准。真实投屏/TVBox、付费云字幕质量仍按用户决定排除；Firefox 交付待签名包，软件缩放测试不代表物理多显示器切换验收。
+以下逐项表保留迁移过程中的阶段记录；其中“待验收”描述记录当时的状态，当前结论以顶部正式发布记录、发布附件 `FEATURE-PARITY.json` 和 `RELEASE-EVIDENCE.json` 为准。真实投屏/TVBox、付费云字幕质量仍按用户决定排除；Firefox 扩展从 Mozilla 附加组件网站安装，软件缩放测试不代表物理多显示器切换验收。
 
 7.0.6 正式包包含 HTTP 重定向与临时响应、FTP/SFTP 续传、重复任务裁决和浏览器请求身份修复。其同源候选 `43598766137` 通过 7.0.5→7.0.6 实际 MSI 升级与故障回滚、EXE 安装启动、17 项协议与异常恢复、HLS/DASH/直播/音轨恢复及完整 Edge/Firefox 验收。1804.781 秒负载完成 157 次下载，重启保留 1000 个任务；1000 任务重绘 1204 帧，p95 为 16.1326 ms，四档软件缩放通过。正式工作流 `43604710167` 复用已验收组件和插件，独立安装正式 EXE 后发布；正式包的 manifest、程序及附件哈希单独登记。此前 `c2889635` 与 `e05ef78b` 候选保留各自验收身份。
 

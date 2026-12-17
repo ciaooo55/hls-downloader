@@ -10,7 +10,6 @@ import ctypes
 from ctypes import wintypes
 import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-import io
 import json
 import os
 from pathlib import Path
@@ -19,7 +18,6 @@ import threading
 import time
 import traceback
 import uuid
-import zipfile
 
 from smoke_v7_resource_boundaries import Core, wait as wait_until
 from validation_workspace import test_tmp
@@ -57,13 +55,6 @@ def main():
     args.report.parent.mkdir(parents=True, exist_ok=True)
     ui = None
     payload = b'native workbench download fixture\n'*32768
-    archive = io.BytesIO()
-    with zipfile.ZipFile(archive, 'w', zipfile.ZIP_DEFLATED) as output:
-        output.writestr('docs/readme.txt', 'Native ZIP fixture')
-        output.writestr('media/notes.txt', 'Archive metadata fixture')
-    files = {'/bundle.zip': (archive.getvalue(), 'application/zip'),
-             '/index.html': (b'<a href="/crawl.bin">crawl.bin</a>', 'text/html')}
-
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *_):
             pass
@@ -75,7 +66,7 @@ def main():
             self.reply(True)
 
         def reply(self, body):
-            data, content_type = files.get(self.path, (payload, 'application/octet-stream'))
+            data, content_type = payload, 'application/octet-stream'
             start, end = 0, len(data)-1
             value = self.headers.get('Range')
             if value:
@@ -235,30 +226,6 @@ def main():
             report['queue_profile'] = profiles[0]
             press(queues, '取消')
             report['checks'].append({'name': 'create_named_queue_via_ui', 'passed': True})
-            menu_item(main_window, 'ZIP 预览…').invoke()
-            resources = window('ZIP 内容预览')
-            control(resources, '资源来源', 'Edit').set_edit_text(f'http://127.0.0.1:{server.server_port}/bundle.zip')
-            press(resources, '读取 / 发现')
-            wait(lambda: any(e.element_info.name == 'docs/readme.txt' for e in resources.descendants()))
-            report['zip_tree'] = tree(resources)
-            press(resources, '关闭')
-            report['checks'].append({'name': 'remote_zip_preview_via_ui', 'passed': True})
-            menu_item(main_window, '抓站项目…').invoke()
-            crawl = window('抓站与同步项目')
-            control(crawl, '资源来源', 'Edit').set_edit_text(f'http://127.0.0.1:{server.server_port}/index.html')
-            press(crawl, '读取 / 发现')
-            wait(lambda: any('crawl.bin' in e.element_info.name for e in crawl.descendants()), 30)
-            press(crawl, '全选')
-            press(crawl, '刷新')
-            wait(lambda: control(crawl, '下载所选', 'Button').is_enabled())
-            checkboxes = [e for e in crawl.descendants(control_type='CheckBox')
-                          if '/crawl.bin' in e.element_info.name]
-            assert len(checkboxes) == 1 and checkboxes[0].get_toggle_state() == 1, tree(crawl)
-            press(crawl, '下载所选')
-            wait(lambda: any(t['url'].endswith('/crawl.bin') and t['status'] == 'completed'
-                             for t in core.snapshot()['tasks']), 30)
-            press(crawl, '关闭')
-            report['checks'].append({'name': 'crawl_create_discover_enqueue_via_ui', 'passed': True})
             menu_item(main_window, '批量添加').invoke()
             batch = window('批量添加')
             type_field(batch, '下载地址', '\n'.join(
@@ -273,12 +240,12 @@ def main():
             report['checks'].append({'name': 'batch_create_via_ui', 'passed': True})
             main_window.set_focus()
             rows = sorted(main_window.descendants(control_type='ListItem'), key=lambda r: r.rectangle().top)
-            assert len(rows) == 4, tree(main_window)
+            assert len(rows) == 3, tree(main_window)
             rows[0].click_input()
             send_keys('+{DOWN}')
             wait(lambda: any(e.element_info.name == '已选 2 项' for e in main_window.descendants()))
             send_keys('^a')
-            wait(lambda: any(e.element_info.name == '已选 4 项' for e in main_window.descendants()))
+            wait(lambda: any(e.element_info.name == '已选 3 项' for e in main_window.descendants()))
             send_keys('{ESC}')
             report['checks'].append({'name': 'keyboard_shift_range_and_multi_select', 'passed': True})
             # Rows carry a drag handle only in the wide table layout, which is wider than the hosted
@@ -292,7 +259,7 @@ def main():
             def first_row_drag_handle():
                 # Queue order exposes a handle on every row, even before hover.
                 rows = sorted(main_window.descendants(control_type='ListItem'), key=lambda r: r.rectangle().top)
-                if len(rows) != 4:
+                if len(rows) != 3:
                     return None
                 first = rows[0].rectangle()
                 handle = visible_button(main_window, '拖动调整队列顺序', first)
@@ -315,7 +282,7 @@ def main():
             mouse.release(coords=(start[0], start[1]+row_height))
             report['drag_reorder'] = {'handle': [r.left, r.top, r.right, r.bottom], 'row_height': row_height,
                                       'screen_width': screen_width}
-            expected = [before[1], before[0], before[2], before[3]]
+            expected = [before[1], before[0], *before[2:]]
             wait(lambda: [t['task_id'] for t in sorted(core.snapshot()['tasks'],
                 key=lambda t: (t['queue_index'], t['task_id']))] == expected)
             report['checks'].append({'name': 'drag_queue_order_via_ui', 'passed': True, 'order': expected})

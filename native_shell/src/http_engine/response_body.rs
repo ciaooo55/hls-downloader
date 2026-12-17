@@ -502,7 +502,7 @@ pub(crate) fn with_media_response<R>(
     check_job_control(&job).map_err(|e| e.to_string())?;
     // curl 的文件型回退会先缓存整部媒体，不适合局域网流式播放。
     let response =
-        fetch_follow_restricted(&job, range, None, Some(request_url)).map_err(|e| e.to_string())?;
+        fetch_follow_restricted(&job, range, Some(request_url)).map_err(|e| e.to_string())?;
     if response.content_encoding {
         return Err("媒体服务器未返回 identity 编码".into());
     }

@@ -83,12 +83,7 @@ def main():
                     check = {'name': name, 'passed': False}
                     report['checks'].append(check)
                     try:
-                        if name == 'av_scan::tests::scanner_timeout_fixture':
-                            # This is a child-process fixture, not an untested scanner feature.
-                            parent = 'av_scan::tests::timeout_terminates_scanner_process'
-                            output, elapsed = execute([str(binary), parent, '--exact'], f'{package}-{index}')
-                            check['classification'] = 'helper exercised by real scanner-timeout regression'
-                        elif name == 'subtitle_audio_source::tests::decode_disguised_hls_audio':
+                        if name == 'subtitle_audio_source::tests::decode_disguised_hls_audio':
                             # The existing fixture owns its HTTP server and real media generation.
                             started = time.monotonic()
                             fixture_report = report_path.parent / 'component-subtitle-audio.json'

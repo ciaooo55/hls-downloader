@@ -11,6 +11,10 @@ CREATE TABLE IF NOT EXISTS tasks (
   updated_at_ms INTEGER NOT NULL,
   event_sequence INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS task_outputs (
+  task_id TEXT PRIMARY KEY REFERENCES tasks(task_id) ON DELETE CASCADE,
+  file_identity TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS task_specs (
   task_id TEXT PRIMARY KEY,
   spec_json TEXT NOT NULL,

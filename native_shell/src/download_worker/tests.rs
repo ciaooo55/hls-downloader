@@ -282,6 +282,7 @@ fn download_cast_segment_cache_is_released_after_stop_or_replacement() {
             "task-1",
             &paths,
             &paths.final_output,
+            fs::File::open(&paths.final_output).ok(),
             &spec,
             false,
         )
@@ -383,6 +384,7 @@ fn deleting_task_releases_only_its_cast_source() {
                 "task-1",
                 &paths,
                 &paths.final_output,
+                fs::File::open(&paths.final_output).ok(),
                 &spec,
                 false,
             )
@@ -944,32 +946,6 @@ fn spec() -> TaskSpec {
     }
 }
 
-fn serve_harvest_response(response: String) -> (String, std::sync::mpsc::Receiver<String>) {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let address = listener.local_addr().unwrap();
-    let (sender, receiver) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        if let Ok((stream, _)) = listener.accept() {
-            let mut reader = BufReader::new(stream.try_clone().unwrap());
-            let mut request = String::new();
-            loop {
-                let mut line = String::new();
-                if reader.read_line(&mut line).is_err() || line.is_empty() {
-                    break;
-                }
-                request.push_str(&line);
-                if line == "\r\n" {
-                    break;
-                }
-            }
-            let _ = sender.send(request);
-            let mut stream = reader.into_inner();
-            let _ = stream.write_all(response.as_bytes());
-        }
-    });
-    (format!("http://{address}"), receiver)
-}
-
 #[test]
 fn core_completion_probe_uses_draft_headers_and_saved_credentials() {
     let body = "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=800000,RESOLUTION=1280x720\nvideo.m3u8\n";
@@ -1034,90 +1010,6 @@ fn core_completion_probe_uses_draft_headers_and_saved_credentials() {
         );
     }
     assert!(coordinator.tasks().unwrap().is_empty());
-}
-
-#[test]
-fn harvest_page_sends_referer_and_returns_resource_metadata() {
-    let body = r#"<!doctype html><a href="/media/movie.mp4">Movie</a>"#;
-    let response = format!(
-        "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-        body.len(),
-        body
-    );
-    let (origin, request) = serve_harvest_response(response);
-    let coordinator = CoreCoordinator::new(PersistentCore::in_memory().unwrap());
-    let events = coordinator
-        .dispatch(CoreCommand::HarvestPage {
-            url: format!("{origin}/watch"),
-            referer: "https://site.test/watch/42".into(),
-            probe_urls: Vec::new(),
-        })
-        .unwrap();
-    let links = events
-        .iter()
-        .find_map(|event| match &event.event {
-            CoreEvent::HarvestResult { links, .. } => Some(links),
-            _ => None,
-        })
-        .expect("harvest result");
-    assert_eq!(links.len(), 1);
-    assert_eq!(links[0].filename, "movie.mp4");
-    assert_eq!(links[0].extension, "mp4");
-    let request = request.recv_timeout(Duration::from_secs(2)).unwrap();
-    assert!(
-        request
-            .to_ascii_lowercase()
-            .contains("referer: https://site.test/watch/42\r\n"),
-        "request did not preserve Referer: {request:?}"
-    );
-}
-
-#[test]
-fn harvest_size_probe_is_bounded_and_skips_invalid_candidates() {
-    let response = concat!(
-        "HTTP/1.1 206 Partial Content\r\n",
-        "Content-Range: bytes 0-0/4096\r\n",
-        "Content-Length: 1\r\n",
-        "Accept-Ranges: bytes\r\n",
-        "Connection: close\r\n\r\n",
-        "x"
-    )
-    .to_string();
-    let (origin, request) = serve_harvest_response(response);
-    let coordinator = CoreCoordinator::new(PersistentCore::in_memory().unwrap());
-    let candidate = format!("{origin}/movie.mp4");
-    let events = coordinator
-        .dispatch(CoreCommand::HarvestPage {
-            url: format!("{origin}/watch"),
-            referer: format!("{origin}/watch"),
-            probe_urls: vec![candidate.clone(), "javascript:alert(1)".into()],
-        })
-        .unwrap();
-    let links = events
-        .iter()
-        .find_map(|event| match &event.event {
-            CoreEvent::HarvestProbeResult { links, .. } => Some(links),
-            _ => None,
-        })
-        .expect("harvest probe result");
-    assert_eq!(links.len(), 1);
-    assert_eq!(links[0].url, candidate);
-    assert_eq!(links[0].size, 4096);
-    let request = request.recv_timeout(Duration::from_secs(2)).unwrap();
-    let lower = request.to_ascii_lowercase();
-    assert!(lower.contains("range: bytes=0-0\r\n"));
-    assert!(lower.contains(&format!("referer: {origin}/watch\r\n").to_ascii_lowercase()));
-
-    let error = coordinator
-        .dispatch(CoreCommand::HarvestPage {
-            url: format!("{origin}/watch"),
-            referer: String::new(),
-            probe_urls: (0..101)
-                .map(|index| format!("https://cdn.test/{index}.bin"))
-                .collect(),
-        })
-        .unwrap_err();
-    assert!(error.contains("100"));
 }
 
 #[test]
@@ -1438,13 +1330,26 @@ fn start_like_actions_wait_then_keep_future_tasks_queued() {
 
 #[test]
 fn paused_or_canceled_control_blocks_publish() {
-    let control =
-        std::env::temp_dir().join(format!("hls-v7-publish-control-{}", std::process::id()));
+    let root = lifecycle_test_root("publish-control");
+    fs::create_dir_all(&root).unwrap();
+    let control = root.join("control");
+    let source = root.join("payload");
+    let dest = root.join("output");
+    fs::write(&source, b"download").unwrap();
+    fs::write(&dest, b"original").unwrap();
     for (value, expected) in [("pause", "paused"), ("cancel", "canceled")] {
-        fs::write(&control, value).unwrap();
-        assert_eq!(ensure_publish_allowed(&control).unwrap_err(), expected);
+        fs::write(&control, "run").unwrap();
+        let result =
+            crate::output_path::publish_tracked(&source, &dest, "overwrite", true, None, &|| {
+                fs::write(&control, value).unwrap();
+                ensure_publish_allowed(&control)
+            });
+        assert_eq!(result.unwrap_err(), expected);
+        assert_eq!(fs::read(&dest).unwrap(), b"original");
+        assert_eq!(fs::read(&source).unwrap(), b"download");
+        assert_eq!(fs::read_dir(&root).unwrap().count(), 3);
     }
-    let _ = fs::remove_file(control);
+    fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
@@ -1547,6 +1452,7 @@ fn start_in_a_disabled_queue_stays_queued_without_resetting_control() {
             spec: TaskSpec {
                 url: "https://cdn.test/disabled.bin".into(),
                 filename: "disabled.bin".into(),
+                download_dir: root.to_string_lossy().into_owned(),
                 ..Default::default()
             },
         })
@@ -2404,118 +2310,6 @@ fn coordinator_runs_http_task_and_atomically_publishes_output() {
     let _ = fs::remove_dir_all(download_dir);
 }
 
-/// AV 门禁的 fail-closed 回归：扫描引擎根本起不来时（命令合法但 exe 不
-/// 存在、引擎崩溃/超时同理），任务必须失败、不得发布。以前这种情况返回
-/// skipped，发布路径只看 state == "threat"，于是"用户开了扫描"和"产品
-/// 根本没扫"被当成同一件事。
-/// 这里故意把 av_scan_fail_on_threat 关掉：扫描没跑起来不是扫描结果，
-/// 不该受"发现威胁才阻止"这个开关豁免。
-#[test]
-fn a_scan_that_cannot_run_never_publishes_the_download() {
-    let body: &'static [u8] = b"v6-core-http-fixture";
-    let address = serve_http_fixture(body);
-
-    let download_dir = std::env::temp_dir().join(format!(
-        "hls-v6-av-gate-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
-    fs::create_dir_all(&download_dir).unwrap();
-    fs::write(download_dir.join("fixture.bin"), b"existing").unwrap();
-    let coordinator = CoreCoordinator::new(PersistentCore::in_memory().unwrap());
-    direct_transport_off_windows(&coordinator);
-    coordinator
-        .set_setting("legal_terms_accepted", serde_json::json!(true))
-        .unwrap();
-    coordinator
-        .set_setting(
-            "download_dir",
-            serde_json::json!(download_dir.to_string_lossy()),
-        )
-        .unwrap();
-    coordinator
-        .set_setting("av_scan_enabled", serde_json::json!(true))
-        .unwrap();
-    // 命令本身合法（不在解释器黑名单、带 {file}），但 exe 不存在：
-    // spawn 失败 = 扫描没跑起来。被解释器黑名单拒绝的命令根本存不进来
-    // （set_setting 有 reject_scan_shell，见对抗用例），那条路在
-    // av_scan.rs 的单测里单独钉住。
-    coordinator
-        .set_setting(
-            "av_scan_command",
-            serde_json::json!(r"C:\hls-av-scan-no-such-engine.exe {file}"),
-        )
-        .unwrap();
-    coordinator
-        .set_setting("av_scan_fail_on_threat", serde_json::json!(false))
-        .unwrap();
-    coordinator
-        .dispatch(CoreCommand::CreateTask {
-            spec: TaskSpec {
-                url: format!("http://{address}/fixture.bin"),
-                resource_kind: crate::ResourceKind::File,
-                title: "Fixture".into(),
-                filename: "fixture.bin".into(),
-                download_dir: download_dir.to_string_lossy().into_owned(),
-                request_method: "GET".into(),
-                credential_ref: None,
-                replay_context_ref: None,
-                concurrency: 1,
-                checksum: None,
-                expected_size: Some(body.len() as u64),
-                etag: String::new(),
-                last_modified: String::new(),
-                ..Default::default()
-            },
-        })
-        .unwrap();
-    coordinator
-        .dispatch(CoreCommand::TaskAction {
-            task_id: "task-1".into(),
-            action: "start".into(),
-        })
-        .unwrap();
-
-    let deadline = std::time::Instant::now() + Duration::from_secs(10);
-    let failure = loop {
-        let task = coordinator
-            .tasks()
-            .unwrap()
-            .into_iter()
-            .find(|task| task.task_id == "task-1")
-            .unwrap();
-        if task.status == "failed" {
-            break task;
-        }
-        assert_ne!(task.status, "completed", "扫描没跑起来却发布了 payload");
-        assert!(
-            std::time::Instant::now() < deadline,
-            "task neither failed nor completed: {task:?}"
-        );
-        std::thread::sleep(Duration::from_millis(25));
-    };
-    let message = failure.error_message.clone().unwrap_or_default();
-    assert!(
-        message.contains("av_scan_error"),
-        "失败原因应点名扫描没跑起来，实际 {message:?}"
-    );
-    assert_eq!(
-        fs::read(download_dir.join("fixture.bin")).unwrap(),
-        b"existing",
-        "payload 不得离开下载目录"
-    );
-    // 发布名不得出现。暂存 payload 与校验失败等其它失败路径一致留在下载
-    // 目录里（那是用户数据，不是垃圾）。
-    assert!(
-        !download_dir.join("fixture_1.bin").exists(),
-        "不得出现已发布的产物"
-    );
-    let _ = fs::remove_dir_all(download_dir);
-}
-
 #[test]
 fn automatic_http_retry_respects_permanent_failure_and_keeps_queue_running() {
     // 后续任务完成证明前一任务已走完整个收尾/重排队过程，不能只观察短暂的 failed 状态。
@@ -2941,7 +2735,7 @@ fn spec_from_url_drops_cross_origin_cookies() {
 }
 
 #[test]
-fn spec_from_url_keeps_crawl_manifests_as_plain_files() {
+fn spec_from_url_recognizes_manifest_files() {
     let mut template = spec();
     template.url = "https://site.test/live/master.m3u8".into();
     template.resource_kind = crate::ResourceKind::File;
@@ -2949,9 +2743,6 @@ fn spec_from_url_keeps_crawl_manifests_as_plain_files() {
     let url = template.url.clone();
     let manual = spec_from_url(&template, &url, "master.m3u8", false, &dirs, None);
     assert_eq!(manual.resource_kind, crate::ResourceKind::Hls);
-    template.crawl_resource_key = "project:resource".into();
-    let mirrored = spec_from_url(&template, &url, "master.m3u8", false, &dirs, None);
-    assert_eq!(mirrored.resource_kind, crate::ResourceKind::File);
 }
 
 #[test]
@@ -3252,6 +3043,7 @@ fn player_session_reports_play_pause_speed_and_stop() {
         task_id,
         &paths,
         &paths.final_output,
+        fs::File::open(&paths.final_output).ok(),
         &spec,
         false,
     )
@@ -3273,6 +3065,30 @@ fn player_session_reports_play_pause_speed_and_stop() {
         .available_actions
         .iter()
         .any(|action| action == "open"));
+    let moved = dir.join("original.mp4");
+    std::fs::rename(&paths.final_output, &moved).unwrap();
+    std::fs::write(&paths.final_output, b"replacement").unwrap();
+    assert!(completed_output(&coordinator, task_id).is_err());
+    assert!(mount_task_url(&coordinator, task_id, shared_local_media().unwrap()).is_err());
+    assert!(coordinator.task_page(None, 128).unwrap().tasks[0].output_missing);
+    assert!(coordinator.tasks().unwrap()[0].output_missing);
+    let duplicate = coordinator
+        .reuse_duplicate(task_id.into(), "completed", false)
+        .unwrap();
+    assert!(duplicate
+        .iter()
+        .any(|e| matches!(&e.event, CoreEvent::DuplicateOffered {
+        action, output_missing: true, ..
+    } if action == "none")));
+    assert_eq!(std::fs::read(&paths.final_output).unwrap(), b"replacement");
+    std::fs::remove_file(&paths.final_output).unwrap();
+    std::fs::rename(&moved, &paths.final_output).unwrap();
+    std::fs::write(&paths.final_output, b"edited original").unwrap();
+    assert_eq!(
+        completed_output(&coordinator, task_id).unwrap(),
+        paths.final_output
+    );
+    assert!(!coordinator.tasks().unwrap()[0].output_missing);
     std::fs::remove_file(&paths.final_output).unwrap();
     let page = coordinator.task_page(None, 128).unwrap();
     assert!(page.tasks[0].output_missing);
@@ -4072,6 +3888,7 @@ fn only_explicit_desktop_copy_bypasses_handoff_deduplication() {
         .dispatch_created(TaskSpec {
             url: url.into(),
             filename: "same.bin".into(),
+            download_dir: coordinator.settings().unwrap().download_dir,
             start_paused: true,
             ..Default::default()
         })
@@ -4373,45 +4190,181 @@ fn presenter_lease_blocks_workbench_and_owner_can_release() {
 
 #[test]
 fn rejected_handoff_can_persist_source_site_kind_suppression() {
-    let coordinator = CoreCoordinator::new(PersistentCore::in_memory().unwrap());
-    let offer = crate::ResourceOffer {
-        url: "https://cdn.test/movie.m3u8".into(),
-        resource_kind: ResourceKind::Hls,
-        source_page_url: "https://Video.Example.Test/watch/42".into(),
-        handoff_id: "handoff-suppress".into(),
-        filename: "movie.m3u8".into(),
+    for (page, host) in [
+        ("https://Video.Example.Test/watch/42", "video.example.test"),
+        ("http://[2001:db8::1]:8080/watch/42", "[2001:db8::1]"),
+    ] {
+        let coordinator = CoreCoordinator::new(PersistentCore::in_memory().unwrap());
+        let offer = crate::ResourceOffer {
+            url: "https://cdn.test/movie.m3u8".into(),
+            resource_kind: ResourceKind::Hls,
+            source_page_url: page.into(),
+            handoff_id: "handoff-suppress".into(),
+            filename: "movie.m3u8".into(),
+            ..Default::default()
+        };
+        let encoded = serde_json::json!({
+            "id": "handoff-suppress",
+            "offer": offer,
+            "filename": "movie.m3u8",
+            "title": "Movie",
+            "mime_type": "application/vnd.apple.mpegurl",
+            "size": 0,
+            "status": "pending",
+            "presentation": "presented",
+            "task_id": null,
+            "created_at_ms": 1,
+            "request_id": ""
+        })
+        .to_string();
+        coordinator
+            .save_handoff("handoff-suppress", &encoded, "pending", None, 1)
+            .unwrap();
+        coordinator
+            .dispatch(CoreCommand::OfferResource { offer })
+            .unwrap();
+        coordinator
+            .dispatch(CoreCommand::RejectHandoff {
+                handoff_id: "handoff-suppress".into(),
+                suppress_site_kind: true,
+            })
+            .unwrap();
+        let rows = coordinator.load_handoffs().unwrap();
+        assert!(rows.iter().any(|row| {
+            row.contains(&format!("\"host\":\"{host}\"")) && row.contains("\"kind\":\"hls\"")
+        }));
+    }
+}
+
+#[test]
+fn publication_checks_effective_media_name_and_keeps_non_media_files() {
+    let root = audit_test_root("media-payload");
+    fs::create_dir_all(&root).unwrap();
+    let spec = TaskSpec {
+        url: "https://example.test/content".into(),
+        download_dir: root.to_string_lossy().into_owned(),
         ..Default::default()
     };
-    let encoded = serde_json::json!({
-        "id": "handoff-suppress",
-        "offer": offer,
-        "filename": "movie.m3u8",
-        "title": "Movie",
-        "mime_type": "application/vnd.apple.mpegurl",
-        "size": 0,
-        "status": "pending",
-        "presentation": "presented",
-        "task_id": null,
-        "created_at_ms": 1,
-        "request_id": ""
+    let core = CoreCoordinator::new(PersistentCore::in_memory().unwrap());
+    let id = lifecycle_task(&core, &root, "downloading");
+    let mut paths = TaskPaths::for_task(&id, &spec).unwrap();
+    paths.prepare().unwrap();
+    for (name, data) in [
+        (
+            "server.mp4",
+            b"<!-- login -->\n<!--notice--><html>login".as_slice(),
+        ),
+        ("track.m4s", b"<html>expired"),
+        ("zero.mp4", b""),
+    ] {
+        paths.final_output = root.join(name);
+        fs::write(&paths.output, data).unwrap();
+        assert!(
+            complete_payload(&core.core, &id, &paths, &paths.output, &spec).is_err(),
+            "{name}"
+        );
+        assert!(!paths.final_output.exists());
+    }
+    paths.final_output = root.join("empty.txt");
+    complete_payload(&core.core, &id, &paths, &paths.output, &spec).unwrap();
+    assert_eq!(fs::metadata(&paths.final_output).unwrap().len(), 0);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn retry_preserves_replacement_and_snapshots_agree_on_missing_output() {
+    let root = audit_test_root("retry-output");
+    fs::create_dir_all(&root).unwrap();
+    let core = CoreCoordinator::new(PersistentCore::in_memory().unwrap());
+    core.set_setting("existing_file_policy", serde_json::json!("overwrite"))
+        .unwrap();
+    let id = lifecycle_task(&core, &root, "downloading");
+    let spec = task_spec_for(&core.core, &id);
+    let paths = TaskPaths::for_task(&id, &spec).unwrap();
+    paths.prepare().unwrap();
+    fs::write(&paths.output, b"original").unwrap();
+    complete_payload(&core.core, &id, &paths, &paths.output, &spec).unwrap();
+    let dest = completed_output(&core, &id).unwrap();
+    fs::rename(&dest, root.join("moved.bin")).unwrap();
+    fs::write(&dest, b"new data").unwrap();
+    let snapshot = core.snapshot_state().unwrap().0;
+    assert!(snapshot[0].output_missing);
+    assert_eq!(snapshot, core.task_page(None, 10).unwrap().tasks);
+    paths.prepare_start().unwrap();
+    fs::write(&paths.output, b"retry").unwrap();
+    complete_payload(&core.core, &id, &paths, &paths.output, &spec).unwrap();
+    assert_eq!(fs::read(&dest).unwrap(), b"new data");
+    assert_eq!(
+        fs::read(completed_output(&core, &id).unwrap()).unwrap(),
+        b"retry"
+    );
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn skip_checks_the_detected_destination_for_generic_names() {
+    let root = lifecycle_test_root("skip-detected-name");
+    fs::create_dir_all(&root).unwrap();
+    let core = direct_http_coordinator(&root);
+    core.set_setting("existing_file_policy", serde_json::json!("skip"))
+        .unwrap();
+    let body = b"%PDF-1.7\nreport";
+    let addr = serve_http_fixture(body);
+    fs::write(root.join("report.bin"), b"unrelated").unwrap();
+    core.dispatch(CoreCommand::CreateTask {
+        spec: TaskSpec {
+            url: format!("http://{addr}/report.bin"),
+            filename: "report.bin".into(),
+            download_dir: root.to_string_lossy().into_owned(),
+            ..Default::default()
+        },
     })
-    .to_string();
-    coordinator
-        .save_handoff("handoff-suppress", &encoded, "pending", None, 1)
+    .unwrap();
+    let task = wait_for_task_status(&core, "completed");
+    core.wait_for_worker_stop(&task.task_id).unwrap();
+    assert_eq!(fs::read(root.join("report.pdf")).unwrap(), body);
+    assert_eq!(fs::read(root.join("report.bin")).unwrap(), b"unrelated");
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn skip_existing_does_not_transfer_or_claim_the_file() {
+    let root = audit_test_root("skip-existing");
+    fs::create_dir_all(&root).unwrap();
+    let spec = TaskSpec {
+        url: "http://127.0.0.1:1/movie.mp4".into(),
+        filename: "movie.mp4".into(),
+        download_dir: root.to_string_lossy().into_owned(),
+        ..Default::default()
+    };
+    let mut core = PersistentCore::in_memory().unwrap();
+    core.store_mut()
+        .set_setting("existing_file_policy", "skip")
         .unwrap();
-    coordinator
-        .dispatch(CoreCommand::OfferResource { offer })
+    core.handle(CoreCommand::CreateTask { spec: spec.clone() })
         .unwrap();
-    coordinator
-        .dispatch(CoreCommand::RejectHandoff {
-            handoff_id: "handoff-suppress".into(),
-            suppress_site_kind: true,
-        })
-        .unwrap();
-    let rows = coordinator.load_handoffs().unwrap();
-    assert!(rows.iter().any(|row| {
-        row.contains("\"host\":\"video.example.test\"") && row.contains("\"kind\":\"hls\"")
-    }));
+    let id = core.tasks()[0].task_id.clone();
+    let coordinator = CoreCoordinator::new(core);
+    let paths = TaskPaths::for_task(&id, &spec).unwrap();
+    fs::write(&paths.final_output, b"user file").unwrap();
+    run_task_with_throttle(
+        Arc::clone(&coordinator.core),
+        &id,
+        spec.clone(),
+        String::new(),
+    )
+    .unwrap();
+    assert!(!paths.output.exists());
+    assert_eq!(
+        coordinator.lock().unwrap().tasks()[0].stage,
+        "skipped_existing"
+    );
+    paths.prepare().unwrap();
+    fs::write(&paths.output, b"concurrent download").unwrap();
+    complete_payload(&coordinator.core, &id, &paths, &paths.output, &spec).unwrap();
+    coordinator.delete_task_files(&id).unwrap();
+    assert_eq!(fs::read(&paths.final_output).unwrap(), b"user file");
+    fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
@@ -4447,8 +4400,35 @@ fn deleting_task_files_preserves_other_same_named_outputs() {
     remember_published(&paths, &renamed);
     assert_ne!(renamed, paths.final_output);
     assert_eq!(resolved_snapshot_output(None, &paths), renamed);
+    // 旧任务只有路径。没有发布时的文件标识，不能认领现有文件。
+    assert!(coordinator.delete_task_files(&task_id).is_err());
+    let identity = file_identity(&fs::File::open(&renamed).unwrap()).unwrap();
+    coordinator
+        .lock()
+        .unwrap()
+        .store()
+        .save_output_identity(&task_id, &identity)
+        .unwrap();
+    let moved = dir.join("moved.bin");
+    fs::rename(&renamed, &moved).unwrap();
+    fs::write(&renamed, b"another file").unwrap();
+    assert_eq!(
+        fs::metadata(&moved).unwrap().len(),
+        fs::metadata(&renamed).unwrap().len()
+    );
+    assert!(coordinator.delete_task_files(&task_id).is_err());
+    assert_eq!(fs::read(&renamed).unwrap(), b"another file");
+    fs::remove_file(&renamed).unwrap();
+    fs::rename(&moved, &renamed).unwrap();
     coordinator.delete_task_files(&task_id).unwrap();
     assert!(!renamed.exists());
+    paths.prepare().unwrap();
+    remember_published(&paths, &renamed);
+    fs::create_dir(&renamed).unwrap();
+    fs::write(renamed.join("user.txt"), b"keep").unwrap();
+    assert!(coordinator.delete_task_files(&task_id).is_err());
+    assert_eq!(fs::read(renamed.join("user.txt")).unwrap(), b"keep");
+    fs::remove_dir_all(&renamed).unwrap();
     assert_eq!(
         fs::read(&paths.final_output).unwrap(),
         b"existing user file"
@@ -4502,7 +4482,16 @@ fn completed_snapshot_keeps_its_saved_output_when_marker_is_unreadable_or_remove
     fs::rename(&published, &renamed).unwrap();
     let task_id = core.lock().unwrap().tasks()[0].task_id.clone();
     let spec = task_spec_for(&core, &task_id);
-    finish_published_task(&core, &task_id, &paths, &renamed, &spec, false).unwrap();
+    finish_published_task(
+        &core,
+        &task_id,
+        &paths,
+        &renamed,
+        fs::File::open(&renamed).ok(),
+        &spec,
+        false,
+    )
+    .unwrap();
     let snapshot = core.lock().unwrap().snapshot(&task_id).unwrap().clone();
     let marker = paths.task_dir().join("published.path");
     // 无效 UTF-8 模拟读取 marker 失败，不依靠随机删除时序复现。
@@ -4724,35 +4713,8 @@ fn adversarial_rejects_script_data_blob_and_refresh() {
 }
 
 #[test]
-fn adversarial_rejects_helper_and_scan_interpreters() {
+fn adversarial_rejects_helper_interpreters() {
     let coordinator = CoreCoordinator::new(PersistentCore::in_memory().unwrap());
-    assert!(coordinator
-        .set_setting(
-            "av_scan_command",
-            serde_json::json!("powershell -Command Start-Process calc")
-        )
-        .is_err());
-    assert!(coordinator
-        .set_setting("av_scan_command", serde_json::json!("cmd /c calc {file}"))
-        .is_err());
-    assert!(coordinator
-        .set_setting(
-            "av_scan_command",
-            serde_json::json!(r"C:\Windows\System32\mshta.exe {file}")
-        )
-        .is_err());
-    assert!(coordinator
-        .set_setting(
-            "av_scan_command",
-            serde_json::json!(r"C:\Windows\explorer.exe {file}")
-        )
-        .is_err());
-    assert!(coordinator
-        .set_setting(
-            "av_scan_command",
-            serde_json::json!("MpCmdRun.exe -Scan -File {file}")
-        )
-        .is_ok());
     assert!(coordinator
         .set_setting(
             "ffmpeg_path",
@@ -5613,18 +5575,6 @@ fn failure_diagnostics_classify_local_output_failures_without_false_http_codes()
     assert_eq!(failure.code, "DISK_FULL");
     assert_eq!(failure.http_status, None);
     assert!(failure.hint.contains("空间"));
-    for error in [
-        "av_scan_error: scanner timeout",
-        "av_scan_error: 扫描命令未通过校验",
-        "av_scan_error: virus engine access denied",
-    ] {
-        let stage = failure_stage("checking", error);
-        let failure = task_failure_from_error(error, &stage, "https://cdn.test/file", 1, false);
-        assert_eq!(failure.code, "AV_SCAN_FAILED");
-        assert_eq!(failure.stage, "av_scan");
-        assert!(!is_auto_retryable_task_failure(&failure.code, error));
-        assert!(failure.hint.contains("扫描器配置"));
-    }
 }
 
 #[test]
@@ -5780,7 +5730,7 @@ fn published_task_fixture(
 }
 
 #[test]
-fn crawl_sync_output_moved_into_the_project_dir_still_belongs_to_the_task() {
+fn legacy_mirrored_output_still_belongs_to_the_task() {
     let project = audit_test_root("crawl-sync-output");
     let spec = TaskSpec {
         url: "https://site.test/one.mp4".into(),
@@ -5790,9 +5740,6 @@ fn crawl_sync_output_moved_into_the_project_dir_still_belongs_to_the_task() {
             .join("abc")
             .to_string_lossy()
             .into_owned(),
-        crawl_resource_key: "crawl-1
-https://site.test/one.mp4"
-            .into(),
         ..Default::default()
     };
     let paths = TaskPaths::for_task("task-1", &spec).unwrap();
@@ -5812,6 +5759,59 @@ https://site.test/one.mp4"
         &paths
     ));
     let _ = fs::remove_dir_all(project);
+}
+
+#[test]
+#[ignore = "runs a one-minute loopback FLV recording"]
+fn flv_live_limit_finishes_without_a_manual_stop() {
+    let (core, _, _, root) = published_task_fixture("flv-limit");
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let id = core.lock().unwrap().tasks()[0].task_id.clone();
+    let spec = TaskSpec {
+        url: format!("http://{}/channel", listener.local_addr().unwrap()),
+        filename: "channel.flv".into(),
+        download_dir: root.to_string_lossy().into_owned(),
+        expected_size: None,
+        concurrency: 1,
+        ..task_spec_for(&core, &id)
+    };
+    core.lock()
+        .unwrap()
+        .replace_spec(&id, spec.clone())
+        .unwrap();
+    core.lock()
+        .unwrap()
+        .store_mut()
+        .set_setting("live_record_max_minutes", 1)
+        .unwrap();
+    let server = thread::spawn(move || {
+        let (mut socket, _) = listener.accept().unwrap();
+        let mut reader = BufReader::new(socket.try_clone().unwrap());
+        let mut line = String::new();
+        while !line.ends_with("\r\n\r\n") {
+            assert_ne!(reader.read_line(&mut line).unwrap(), 0);
+        }
+        socket
+            .write_all(b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\nFLV\x01\x05\0\0\0\x09\0\0\0\0")
+            .unwrap();
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(75) {
+            if socket
+                .write_all(b"\x09\0\0\x02\0\0\0\0\0\0\0\x17\x01\0\0\0\x0d")
+                .is_err()
+            {
+                break;
+            }
+            thread::sleep(Duration::from_millis(100));
+        }
+    });
+    let start = Instant::now();
+    run_http_file(core.clone(), &id, spec, String::new()).unwrap();
+    assert!((60..75).contains(&start.elapsed().as_secs()));
+    server.join().unwrap();
+    assert_eq!(core.lock().unwrap().tasks()[0].status, "completed");
+    assert!(root.join("channel.flv").is_file());
+    fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
@@ -5878,7 +5878,16 @@ fn completed_cache_cleanup_releases_player_after_recording_the_output() {
             observed.store(true, std::sync::atomic::Ordering::SeqCst);
         }));
     });
-    finish_published_task(&core, &task_id, &paths, &published, &spec, false).unwrap();
+    finish_published_task(
+        &core,
+        &task_id,
+        &paths,
+        &published,
+        fs::File::open(&published).ok(),
+        &spec,
+        false,
+    )
+    .unwrap();
     assert!(reached_cleanup.load(std::sync::atomic::Ordering::SeqCst));
     assert!(!root.join("segments").exists());
     assert_eq!(fs::read(&published).unwrap(), b"a complete payload");
@@ -5890,7 +5899,16 @@ fn a_published_payload_is_recorded_not_failed() {
     let (core, paths, published, root) = published_task_fixture("recorded");
     let task_id = core.lock().unwrap().tasks()[0].task_id.clone();
     let spec = task_spec_for(&core, &task_id);
-    finish_published_task(&core, &task_id, &paths, &published, &spec, false).unwrap();
+    finish_published_task(
+        &core,
+        &task_id,
+        &paths,
+        &published,
+        fs::File::open(&published).ok(),
+        &spec,
+        false,
+    )
+    .unwrap();
 
     let snapshot = core
         .lock()
@@ -6018,7 +6036,16 @@ fn completion_persists_renamed_output_before_removing_all_cache_metadata() {
         .unwrap();
         let published = paths.publish_with("rename", keep_temp).unwrap();
         remember_published(&paths, &published);
-        finish_published_task(&coordinator.core, &id, &paths, &published, &spec, false).unwrap();
+        finish_published_task(
+            &coordinator.core,
+            &id,
+            &paths,
+            &published,
+            fs::File::open(&published).ok(),
+            &spec,
+            false,
+        )
+        .unwrap();
         assert_eq!(paths.task_dir().exists(), keep_temp);
         assert_eq!(
             coordinator.tasks().unwrap()[0].output_path,
@@ -6154,6 +6181,24 @@ fn completed_media_cleans_segments_and_keeps_published_files() {
 }
 
 #[test]
+fn publishing_subtitles_preserves_user_edits_and_does_not_repeat_on_cast_release() {
+    let (_, _, published, root) = published_task_fixture("subtitle-conflict");
+    fs::create_dir(root.join("subs")).unwrap();
+    fs::write(root.join("subs/zh.srt"), b"downloaded").unwrap();
+    fs::write(root.join("movie.zh.srt"), b"edited").unwrap();
+    for _ in 0..2 {
+        publish_subtitle_sidecars(&root, &published, false).unwrap();
+    }
+    assert_eq!(fs::read(root.join("movie.zh.srt")).unwrap(), b"edited");
+    assert_eq!(
+        fs::read(root.join("movie.zh_1.srt")).unwrap(),
+        b"downloaded"
+    );
+    assert!(!root.join("movie.zh_2.srt").exists());
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn completed_media_retains_opted_in_temps_and_failed_subtitle_copies() {
     for keep_temp in [false, true] {
         let (core, paths, published, root) = published_task_fixture("media-preserve");
@@ -6172,7 +6217,16 @@ fn completed_media_retains_opted_in_temps_and_failed_subtitle_copies() {
         // 目标是目录，模拟字幕复制失败；成品仍应完成，字幕源不能被清理。
         fs::create_dir_all(root.join("movie.zh.srt")).unwrap();
 
-        finish_published_task(&core, &task_id, &paths, &published, &spec, true).unwrap();
+        finish_published_task(
+            &core,
+            &task_id,
+            &paths,
+            &published,
+            fs::File::open(&published).ok(),
+            &spec,
+            true,
+        )
+        .unwrap();
 
         assert_eq!(core.lock().unwrap().tasks()[0].status, "completed");
         assert_eq!(
@@ -6252,7 +6306,16 @@ fn a_published_payload_never_fails_the_task() {
     assert!(core.lock().is_err(), "the mutex must be poisoned");
 
     assert!(
-        finish_published_task(&core, &task_id, &paths, &published, &spec, false).is_ok(),
+        finish_published_task(
+            &core,
+            &task_id,
+            &paths,
+            &published,
+            fs::File::open(&published).ok(),
+            &spec,
+            false
+        )
+        .is_ok(),
         "a payload that is already on disk must not fail its task"
     );
     assert!(!core.is_poisoned());
@@ -6324,6 +6387,45 @@ fn lifecycle_task(coordinator: &CoreCoordinator, root: &Path, status: &str) -> S
         .unwrap();
     }
     task_id
+}
+
+#[test]
+fn deleting_running_task_waits_for_worker_and_accepts_repeated_delete() {
+    let root = tempfile::tempdir().unwrap();
+    let coordinator = direct_http_coordinator(root.path());
+    let task_id = lifecycle_task(&coordinator, root.path(), "downloading");
+    let paths = {
+        let core = coordinator.lock().unwrap();
+        TaskPaths::for_task(&task_id, core.task_spec(&task_id).unwrap()).unwrap()
+    };
+    paths.prepare().unwrap();
+    fs::write(&paths.output, b"partial").unwrap();
+    coordinator.active.lock().unwrap().insert(task_id.clone());
+    let (tx, rx) = std::sync::mpsc::channel();
+    *coordinator.worker_wait_started.lock().unwrap() = Some(tx);
+    let runner = coordinator.clone();
+    let command = CoreCommand::TaskAction {
+        task_id: task_id.clone(),
+        action: "delete".into(),
+    };
+    let deleting = thread::spawn(move || runner.dispatch(command));
+    rx.recv_timeout(Duration::from_secs(2)).unwrap();
+    assert!(paths.output.exists());
+    assert_eq!(fs::read_to_string(&paths.control).unwrap(), "cancel");
+    coordinator.active.lock().unwrap().remove(&task_id);
+    let events = deleting.join().unwrap().unwrap();
+    assert!(events.iter().any(|ev| matches!(&ev.event,
+        CoreEvent::TaskDeleted { task_id: id } if id == &task_id)));
+    assert!(!paths.task_dir().exists());
+    for action in ["delete", "delete_files"] {
+        let events = coordinator
+            .dispatch(CoreCommand::TaskAction {
+                task_id: task_id.clone(),
+                action: action.into(),
+            })
+            .unwrap();
+        assert!(events.is_empty());
+    }
 }
 
 #[test]
@@ -6637,6 +6739,86 @@ fn schedule_stop_dispatches_pause_control_without_touching_queued_tasks() {
     );
     coordinator.active.lock().unwrap().remove(&live_hls_id);
     coordinator.active.lock().unwrap().remove(&live_flv_id);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn startup_and_clipboard_require_the_original_published_file() {
+    let root = lifecycle_test_root("published-identity");
+    fs::create_dir_all(&root).unwrap();
+    let db = root.join("core.sqlite3");
+    let coordinator = CoreCoordinator::new(PersistentCore::open(&db).unwrap());
+    coordinator
+        .set_setting("resume_interrupted_on_startup", serde_json::json!(true))
+        .unwrap();
+    let mut ids = Vec::new();
+    for case in ["first", "second", "replaced", "legacy"] {
+        let id = lifecycle_task(&coordinator, &root, "checking");
+        let paths = TaskPaths::for_task(&id, &task_spec_for(&coordinator.core, &id)).unwrap();
+        paths.prepare().unwrap();
+        let output = if case == "legacy" {
+            paths.final_output.clone()
+        } else {
+            root.join(case)
+        };
+        fs::write(&output, b"original").unwrap();
+        if case != "legacy" {
+            let identity = file_identity(&fs::File::open(&output).unwrap()).unwrap();
+            coordinator
+                .lock()
+                .unwrap()
+                .store()
+                .save_output_identity(&id, &identity)
+                .unwrap();
+        }
+        remember_published(&paths, &output);
+        if case == "replaced" {
+            fs::rename(&output, root.join("moved")).unwrap();
+            fs::write(&output, b"new data").unwrap();
+        }
+        ids.push(id);
+    }
+    drop(coordinator);
+    let restarted = CoreCoordinator::new(PersistentCore::open(&db).unwrap());
+    restarted.recover_startup().unwrap();
+    for (id, expected) in ids
+        .iter()
+        .zip(["completed", "completed", "paused", "paused"])
+    {
+        assert_eq!(
+            restarted.lock().unwrap().snapshot(id).unwrap().status,
+            expected
+        );
+    }
+    let selected = vec![ids[1].clone(), ids[0].clone(), ids[1].clone()];
+    assert_eq!(
+        completed_outputs(&restarted, &selected).unwrap(),
+        [root.join("second"), root.join("first")]
+    );
+    fs::rename(root.join("first"), root.join("original")).unwrap();
+    fs::write(root.join("first"), b"new data").unwrap();
+    assert!(restarted
+        .dispatch(CoreCommand::CopyTaskFiles { task_ids: selected })
+        .is_err());
+    let paths = TaskPaths::for_task(&ids[1], &task_spec_for(&restarted.core, &ids[1])).unwrap();
+    paths.prepare_start().unwrap();
+    assert!(!paths.task_dir().join("published.path").exists());
+    assert!(root.join("second").is_file());
+    restarted
+        .set_setting("existing_file_policy", serde_json::json!("overwrite"))
+        .unwrap();
+    let legacy = &ids[3];
+    let spec = task_spec_for(&restarted.core, legacy);
+    let paths = TaskPaths::for_task(legacy, &spec).unwrap();
+    paths.prepare_start().unwrap();
+    fs::write(&paths.output, b"download").unwrap();
+    complete_payload(&restarted.core, legacy, &paths, &paths.output, &spec).unwrap();
+    assert_eq!(fs::read(&paths.final_output).unwrap(), b"original");
+    assert_eq!(
+        fs::read(completed_output(&restarted, legacy).unwrap()).unwrap(),
+        b"download"
+    );
+    drop(restarted);
     fs::remove_dir_all(root).unwrap();
 }
 
@@ -7010,7 +7192,6 @@ fn scheduler_ticks_do_not_refresh_missing_output_flags_or_emit_updates() {
 fn settings_reject_non_string_values_and_invalid_schedule_or_policy() {
     let string_keys = [
         "ffmpeg_path",
-        "av_scan_command",
         "download_dir",
         "temp_dir",
         "proxy_url",
@@ -7788,7 +7969,8 @@ fn arm_task_refresh_updates_existing_task_via_offer_resource_without_duplicate()
         .unwrap();
 
     // Create a paused task and simulate a prior expired-URL failure on it.
-    let expired_url = format!("http://{addr}/expired.bin?sig=old");
+    // A rotated signature still identifies the same download, even from a different page.
+    let expired_url = format!("http://{addr}/fresh.bin?sig=old");
     let created_events = coordinator
         .dispatch(CoreCommand::CreateTask {
             spec: TaskSpec {
@@ -8042,6 +8224,103 @@ fn arm_task_refresh_consumes_durable_admit_handoff_and_marks_row_accepted() {
 }
 
 #[test]
+fn manual_refresh_releases_pending_browser_handoff() {
+    let root = lifecycle_test_root("manual-handoff");
+    let coordinator = direct_http_coordinator(&root);
+    let url = "http://127.0.0.1:1/movie.mp4";
+    coordinator
+        .dispatch(CoreCommand::CreateTask {
+            spec: TaskSpec {
+                url: url.into(),
+                filename: "movie.mp4".into(),
+                start_paused: true,
+                ..Default::default()
+            },
+        })
+        .unwrap();
+    let task_id = coordinator.tasks().unwrap()[0].task_id.clone();
+    coordinator
+        .dispatch(CoreCommand::ArmTaskRefresh {
+            task_id: task_id.clone(),
+        })
+        .unwrap();
+    let manual = format!("{url}?id=manual");
+    coordinator
+        .dispatch(CoreCommand::RefreshTaskRequest {
+            task_id: task_id.clone(),
+            url: manual.clone(),
+            cookie: String::new(),
+            auto_resume: false,
+        })
+        .unwrap();
+    let events = coordinator
+        .dispatch(CoreCommand::OfferResource {
+            offer: crate::ResourceOffer {
+                url: format!("{url}?id=other"),
+                resource_kind: ResourceKind::File,
+                handoff_id: "another-movie".into(),
+                filename: "movie.mp4".into(),
+                ..Default::default()
+            },
+        })
+        .unwrap();
+    assert!(events
+        .iter()
+        .any(|event| matches!(event.event, CoreEvent::HandoffOffered { .. })));
+    assert_eq!(task_spec_for(&coordinator.core, &task_id).url, manual);
+    if root.exists() {
+        fs::remove_dir_all(root).unwrap();
+    }
+}
+
+#[test]
+fn refreshed_playback_only_uses_ranges_for_the_selected_resource() {
+    let root = lifecycle_test_root("refresh-playback");
+    let coordinator = direct_http_coordinator(&root);
+    let url = "https://example.test/movie.mp4?id=77&token=old&expires=100000";
+    coordinator
+        .dispatch(CoreCommand::CreateTask {
+            spec: TaskSpec {
+                url: url.into(),
+                filename: "movie.mp4".into(),
+                start_paused: true,
+                ..Default::default()
+            },
+        })
+        .unwrap();
+    let id = coordinator.tasks().unwrap()[0].task_id.clone();
+    let paths = TaskPaths::for_task(&id, &task_spec_for(&coordinator.core, &id)).unwrap();
+    paths.prepare().unwrap();
+    fs::write(&paths.output, b"old!0000").unwrap();
+    fs::write(paths.task_dir().join(crate::range_cache::FILE_NAME),
+        serde_json::json!({"version":2, "total":8, "resource_key":crate::http_engine::transfer_url_key(url), "ranges":[[0,3]]}).to_string()
+    ).unwrap();
+    let server = crate::playback::MediaServer::start_local().unwrap();
+    for (resource, playable) in [(77, true), (78, false)] {
+        coordinator
+            .dispatch(CoreCommand::RefreshTaskRequest {
+                task_id: id.clone(),
+                url: format!(
+                    "https://example.test/movie.mp4?id={resource}&token=new&expires=999999"
+                ),
+                cookie: String::new(),
+                auto_resume: false,
+            })
+            .unwrap();
+        assert_eq!(
+            coordinator.snapshot_state().unwrap().0[0].playback_ready,
+            playable
+        );
+        let result = mount_task_url(&coordinator, &id, &server);
+        assert_eq!(result.is_ok(), playable);
+        if let Ok(url) = result {
+            server.unmount(&media_token_from_url(&url).unwrap());
+        }
+    }
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn arm_task_refresh_expired_or_disarmed_falls_back_to_normal_handoff() {
     let coordinator = CoreCoordinator::new(PersistentCore::in_memory().unwrap());
     coordinator
@@ -8219,15 +8498,20 @@ fn dual_track_audio_url_downloads_both_streams_and_muxes_to_mp4() {
     let video_bytes = Arc::new(fs::read(&video_fixture).unwrap());
     let audio_bytes = Arc::new(fs::read(&audio_fixture).unwrap());
     let audio_headers_seen = Arc::new(Mutex::new(Vec::<String>::new()));
+    let out_dir = root.join("downloads");
+    fs::create_dir_all(&out_dir).unwrap();
+    let final_mp4 = out_dir.join("30280.mp4");
 
     let spawn_range_server =
         |payload: Arc<Vec<u8>>, record_headers: Option<Arc<Mutex<Vec<String>>>>| {
             let listener = TcpListener::bind("127.0.0.1:0").unwrap();
             let addr = listener.local_addr().unwrap();
+            let collision = final_mp4.clone();
             std::thread::spawn(move || {
                 while let Ok((stream, _)) = listener.accept() {
                     let payload = Arc::clone(&payload);
                     let record_headers = record_headers.clone();
+                    let collision = collision.clone();
                     std::thread::spawn(move || {
                         let mut reader = BufReader::new(stream.try_clone().unwrap());
                         let mut headers_raw = String::new();
@@ -8249,7 +8533,12 @@ fn dual_track_audio_url_downloads_both_streams_and_muxes_to_mp4() {
                             return;
                         }
                         if let Some(log) = record_headers {
-                            log.lock().unwrap().push(headers_raw.clone());
+                            let mut log = log.lock().unwrap();
+                            if log.is_empty() {
+                                // 下载开始后才出现同名文件，触发合并完成时的跳过分支。
+                                fs::write(collision, b"original").unwrap();
+                            }
+                            log.push(headers_raw.clone());
                         }
                         let mut out = reader.into_inner();
                         if let Some((start, end)) = range_hdr.and_then(|r| {
@@ -8290,10 +8579,10 @@ fn dual_track_audio_url_downloads_both_streams_and_muxes_to_mp4() {
         Some(Arc::clone(&audio_headers_seen)),
     );
 
-    let out_dir = root.join("downloads");
-    fs::create_dir_all(&out_dir).unwrap();
-
     let coordinator = CoreCoordinator::new(PersistentCore::in_memory().unwrap());
+    coordinator
+        .set_setting("existing_file_policy", serde_json::json!("skip"))
+        .unwrap();
     coordinator
         .set_setting("legal_terms_accepted", serde_json::json!(true))
         .unwrap();
@@ -8355,7 +8644,7 @@ fn dual_track_audio_url_downloads_both_streams_and_muxes_to_mp4() {
             handoff_id: "handoff-dual-1".into(),
             filename: String::new(),
             download_dir: out_dir.to_string_lossy().into_owned(),
-            allow_duplicate: true,
+            allow_duplicate: false,
             trusted_ui: true,
             start_paused: false,
             queue_id: String::new(),
@@ -8371,12 +8660,31 @@ fn dual_track_audio_url_downloads_both_streams_and_muxes_to_mp4() {
         })
         .expect("TaskCreated event");
 
+    let skipped = wait_for_task_status(&coordinator, "paused");
+    coordinator.wait_for_worker_stop(&task_id).unwrap();
+    assert_eq!(skipped.stage, "skipped_existing");
+    assert_eq!(fs::read(&final_mp4).unwrap(), b"original");
+    let task_work_dir = out_dir.join(".hls-tasks").join(&task_id);
+    for track in ["video", "audio"] {
+        assert!(task_work_dir.join(format!("{track}.part.m4s")).is_file());
+        assert!(task_work_dir
+            .join(format!("{track}_state/track.sha256"))
+            .is_file());
+    }
+    let audio_requests = audio_headers_seen.lock().unwrap().len();
+    fs::remove_file(&final_mp4).unwrap();
+    coordinator
+        .dispatch(CoreCommand::TaskAction {
+            task_id: task_id.clone(),
+            action: "resume".into(),
+        })
+        .unwrap();
     let completed = wait_for_task_status(&coordinator, "completed");
     assert_eq!(completed.task_id, task_id);
     assert_eq!(completed.filename, "30280.mp4");
     coordinator.wait_for_worker_stop(&task_id).unwrap();
 
-    let final_mp4 = out_dir.join("30280.mp4");
+    assert_eq!(audio_headers_seen.lock().unwrap().len(), audio_requests);
     assert!(
         final_mp4.is_file(),
         "expected muxed output at {}",
@@ -8384,7 +8692,6 @@ fn dual_track_audio_url_downloads_both_streams_and_muxes_to_mp4() {
     );
 
     // Verify task-scoped video.part.m4s and audio.part.m4s were cleaned up.
-    let task_work_dir = out_dir.join(".hls-tasks").join(&task_id);
     assert!(!task_work_dir.join("video.part.m4s").exists());
     assert!(!task_work_dir.join("audio.part.m4s").exists());
 
@@ -8434,7 +8741,23 @@ fn dual_track_audio_url_downloads_both_streams_and_muxes_to_mp4() {
 
 #[test]
 fn refresh_task_url_preserves_halfway_checkpoint_without_redownloading_completed_ranges() {
-    let root = lifecycle_test_root("refresh-preserves-checkpoint");
+    check_halfway_refresh(None);
+}
+
+#[test]
+fn manual_refresh_of_same_size_different_resource_discards_old_ranges() {
+    for key in ["id", "key", "token", "e", "t", "ts", "sp", "sig", "nonce"] {
+        check_halfway_refresh(Some(key));
+    }
+}
+
+fn check_halfway_refresh(changed_key: Option<&str>) {
+    let change_resource = changed_key.is_some();
+    let root = lifecycle_test_root(if change_resource {
+        "refresh-changed-resource"
+    } else {
+        "refresh-preserves-checkpoint"
+    });
     let out_dir = root.join("downloads");
     fs::create_dir_all(&out_dir).unwrap();
 
@@ -8468,8 +8791,8 @@ fn refresh_task_url_preserves_halfway_checkpoint_without_redownloading_completed
                     }
                 }
                 let mut out = reader.into_inner();
-                let is_old_token = req_line.contains("token=old_sig");
-                let is_new_token = req_line.contains("token=new_sig");
+                let is_old_token = req_line.contains("=old_sig");
+                let is_new_token = req_line.contains("=new_sig");
                 if !is_old_token && !is_new_token {
                     let _ = out.write_all(
                         b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
@@ -8505,7 +8828,12 @@ fn refresh_task_url_preserves_halfway_checkpoint_without_redownloading_completed
                     } else {
                         req_end.min(half_len - 1)
                     };
-                    let slice = &payload[start..=end];
+                    let old = vec![0xff; end - start + 1];
+                    let slice = if change_resource {
+                        old.as_slice()
+                    } else {
+                        &payload[start..=end]
+                    };
                     // Intentionally omit both ETag and Last-Modified to simulate signed CDN streams.
                     let header = format!(
                         "HTTP/1.1 206 Partial Content\r\nAccept-Ranges: bytes\r\nContent-Range: bytes {start}-{end}/{}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
@@ -8543,7 +8871,10 @@ fn refresh_task_url_preserves_halfway_checkpoint_without_redownloading_completed
         )
         .unwrap();
 
-    let old_url = format!("http://{addr}/signed/archive.bin?id=77&token=old_sig&expires=100000");
+    let old_url = match changed_key {
+        Some(key) => format!("http://{addr}/signed/archive.bin?{key}=old_sig"),
+        None => format!("http://{addr}/signed/archive.bin?id=77&token=old_sig&expires=100000"),
+    };
     let created = coordinator
         .dispatch(CoreCommand::CreateTask {
             spec: TaskSpec {
@@ -8573,11 +8904,30 @@ fn refresh_task_url_preserves_halfway_checkpoint_without_redownloading_completed
         .unwrap()
         .resource_key
         .clone();
+    if let Some(key) = changed_key {
+        coordinator
+            .dispatch(CoreCommand::RefreshTaskRequest {
+                task_id: task_id.clone(),
+                url: format!("http://{addr}/signed/archive.bin?{key}=new_sig"),
+                cookie: String::new(),
+                auto_resume: true,
+            })
+            .unwrap();
+        let completed = wait_for_task_status(&coordinator, "completed");
+        assert_eq!(completed.task_id, task_id);
+        let bytes = fs::read(out_dir.join("archive.bin")).unwrap();
+        assert!(
+            bytes == *payload,
+            "refreshed {key} contains bytes from the old resource"
+        );
+        drop(coordinator);
+        let _ = fs::remove_dir_all(root);
+        return;
+    }
     assert_eq!(
         saved_key_before,
         format!("http://{addr}/signed/archive.bin?id=77")
     );
-
     // Refresh task URL with rotated `?token=new_sig&expires=999999` via ArmTaskRefresh + OfferResource.
     coordinator
         .dispatch(CoreCommand::ArmTaskRefresh {
@@ -8725,6 +9075,28 @@ fn arm_task_refresh_ignores_unrelated_tab_downloads_and_validates_audio_url_on_b
         "https://cdn.example.test/releases/app-installer.zip?sig=expired"
     );
 
+    // Same site and filename, but both the source page and the resource differ.
+    let mut other_page = unrelated_handoff.clone();
+    other_page.request_id = "req-other-page".into();
+    other_page.id = "handoff-other-page".into();
+    other_page.offer.handoff_id = other_page.id.clone();
+    other_page.offer.url = "https://cdn.example.test/other/app-installer.zip?sig=1".into();
+    other_page.offer.source_page_url = "https://site-a.example.test/other".into();
+    other_page.filename = "app-installer.zip".into();
+    other_page.offer.filename = other_page.filename.clone();
+    let receipt: crate::contract::BrowserHandoff = serde_json::from_str(
+        &coordinator
+            .admit_handoff(&serde_json::to_string(&other_page).unwrap())
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(receipt.status, "pending");
+    assert!(receipt.task_id.is_none());
+    assert_eq!(
+        coordinator.lock().unwrap().task_spec(&task_id).unwrap().url,
+        "https://cdn.example.test/releases/app-installer.zip?sig=expired"
+    );
+
     // Armed refresh is STILL active -> a matching refresh offer now updates `task_id`!
     let matching_handoff = crate::contract::BrowserHandoff {
         id: "handoff-matching-refresh".into(),
@@ -8867,6 +9239,37 @@ fn dual_track_single_stream_failure_preserves_completed_track_until_real_user_ca
 
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
+    let coordinator = direct_http_coordinator(&out_dir);
+    let spec = TaskSpec {
+        url: format!("http://{addr}/video.m4s"),
+        audio_url: format!("http://{addr}/audio.m4s"),
+        filename: "dual-preserve.mp4".into(),
+        download_dir: out_dir.to_string_lossy().into_owned(),
+        concurrency: 1,
+        ..Default::default()
+    };
+    let created = coordinator
+        .dispatch(CoreCommand::CreateTask { spec: spec.clone() })
+        .unwrap();
+    let task_id = created
+        .iter()
+        .find_map(|envelope| match &envelope.event {
+            CoreEvent::TaskCreated { snapshot } => Some(snapshot.task_id.clone()),
+            _ => None,
+        })
+        .unwrap();
+
+    let paths = TaskPaths::for_task(&task_id, &spec).unwrap();
+    let task_dir = paths.task_dir();
+    let video_tmp = task_dir.join("video.part.m4s");
+    let video_state_dir = task_dir.join("video_state");
+    let audio_state_dir = task_dir.join("audio_state");
+
+    let video_ready = (
+        video_tmp.clone(),
+        video_state_dir.join("progress.json"),
+        spec.url.clone(),
+    );
     let v_hits_srv = Arc::clone(&video_hits);
     let stall_srv = Arc::clone(&stall_audio);
     let stalled_tx_srv = Arc::clone(&stalled_tx);
@@ -8879,6 +9282,7 @@ fn dual_track_single_stream_failure_preserves_completed_track_until_real_user_ca
             let stalled_tx = Arc::clone(&stalled_tx_srv);
             let release_rx = Arc::clone(&release_rx_srv);
             let payload = v_payload.clone();
+            let (video, progress, url) = video_ready.clone();
             std::thread::spawn(move || {
                 let mut reader = BufReader::new(&mut stream);
                 let mut req_line = String::new();
@@ -8908,8 +9312,13 @@ fn dual_track_single_stream_failure_preserves_completed_track_until_real_user_ca
                         let _ = rx.recv_timeout(Duration::from_secs(5));
                     }
                 } else if req_line.contains("/audio.m4s") {
-                    // Delay slightly so video finishes first, then fail with 403 Forbidden.
-                    std::thread::sleep(Duration::from_millis(80));
+                    // 等待视频完成标记，避免音轨失败抢先中止尚未落盘的视频。
+                    let deadline = Instant::now() + Duration::from_secs(5);
+                    while !dual_track_part_complete(&video, &progress, &url)
+                        && Instant::now() < deadline
+                    {
+                        thread::sleep(Duration::from_millis(10));
+                    }
                     let _ = stream.write_all(
                         b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
                     );
@@ -8922,34 +9331,8 @@ fn dual_track_single_stream_failure_preserves_completed_track_until_real_user_ca
         }
     });
 
-    let coordinator = direct_http_coordinator(&out_dir);
-    let spec = TaskSpec {
-        url: format!("http://{addr}/video.m4s"),
-        audio_url: format!("http://{addr}/audio.m4s"),
-        filename: "dual-preserve.mp4".into(),
-        download_dir: out_dir.to_string_lossy().into_owned(),
-        concurrency: 1,
-        ..Default::default()
-    };
-    let created = coordinator
-        .dispatch(CoreCommand::CreateTask { spec: spec.clone() })
-        .unwrap();
-    let task_id = created
-        .iter()
-        .find_map(|envelope| match &envelope.event {
-            CoreEvent::TaskCreated { snapshot } => Some(snapshot.task_id.clone()),
-            _ => None,
-        })
-        .unwrap();
-
     let failed = wait_for_task_status(&coordinator, "failed");
     assert_eq!(failed.task_id, task_id);
-
-    let paths = TaskPaths::for_task(&task_id, &spec).unwrap();
-    let task_dir = paths.task_dir();
-    let video_tmp = task_dir.join("video.part.m4s");
-    let video_state_dir = task_dir.join("video_state");
-    let audio_state_dir = task_dir.join("audio_state");
 
     assert!(
         video_tmp.is_file(),
@@ -8968,9 +9351,18 @@ fn dual_track_single_stream_failure_preserves_completed_track_until_real_user_ca
         "shared control file must not be polluted with cancel on track error"
     );
     assert!(
-        dual_track_part_complete(&video_tmp, &video_state_dir.join("progress.json")),
+        dual_track_part_complete(
+            &video_tmp,
+            &video_state_dir.join("progress.json"),
+            &spec.url
+        ),
         "completed video track must be recognized as reusable for retry/refresh"
     );
+    assert!(!dual_track_part_complete(
+        &video_tmp,
+        &video_state_dir.join("progress.json"),
+        &format!("http://{addr}/other.m4s")
+    ));
     let hits_after_first_attempt = video_hits.load(Ordering::SeqCst);
     assert!(hits_after_first_attempt >= 1);
 
@@ -9005,6 +9397,38 @@ fn dual_track_single_stream_failure_preserves_completed_track_until_real_user_ca
 
     drop(coordinator);
     let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+fn armed_refresh_does_not_consume_unrelated_generic_names() {
+    let mut task = TaskSpec {
+        url: "https://cdn.example.test/a/download.zip".into(),
+        filename: "download.zip".into(),
+        source_page_url: "https://site.example.test/view?id=1".into(),
+        ..Default::default()
+    };
+    let mut offer = crate::ResourceOffer {
+        url: "https://cdn.example.test/b/download.zip".into(),
+        filename: "download.zip".into(),
+        source_page_url: "https://site.example.test/view?id=2".into(),
+        ..Default::default()
+    };
+    assert!(!CoreCoordinator::offer_matches_armed_refresh_task(
+        &task, &offer
+    ));
+    task.source_page_url = "https://site.example.test/watch?e=1".into();
+    offer.source_page_url = "https://site.example.test/watch?e=2".into();
+    assert!(!CoreCoordinator::offer_matches_armed_refresh_task(
+        &task, &offer
+    ));
+    offer.source_page_url = format!("{}#player", task.source_page_url);
+    assert!(CoreCoordinator::offer_matches_armed_refresh_task(
+        &task, &offer
+    ));
+    task.source_page_url.clear();
+    assert!(!CoreCoordinator::offer_matches_armed_refresh_task(
+        &task, &offer
+    ));
 }
 
 #[test]
@@ -10796,14 +11220,6 @@ fn local_link_file_expands_under_allowed_hosts_and_recomputes_child_resource_key
         .unwrap_err();
     assert!(err.contains("白名单") || err.contains("域名范围"), "{err}");
 
-    let harvest_err = coordinator
-        .dispatch(CoreCommand::HarvestPage {
-            url: "https://evil.blocked.test/index.html".into(),
-            referer: String::new(),
-            probe_urls: Vec::new(),
-        })
-        .unwrap_err();
-    assert!(harvest_err.contains("域名范围"), "{harvest_err}");
     let _ = fs::remove_dir_all(root);
 }
 
@@ -11327,7 +11743,8 @@ fn g1_1_spawn_reverts_early_exits_and_start_waits_for_retiring_worker_and_auto_r
             }
         }
     });
-    let retry_coord = direct_http_coordinator(&root);
+    let retry_dir = root.join("retry");
+    let retry_coord = direct_http_coordinator(&retry_dir);
     retry_coord
         .set_setting("auto_retry_failed_max", serde_json::json!(2))
         .unwrap();
@@ -11344,7 +11761,7 @@ fn g1_1_spawn_reverts_early_exits_and_start_waits_for_retiring_worker_and_auto_r
     let completed = wait_for_task_status(&retry_coord, "completed");
     assert_eq!(completed.filename, "flaky.bin");
     assert_eq!(
-        fs::read(root.join("flaky.bin")).unwrap(),
+        fs::read(retry_dir.join("flaky.bin")).unwrap(),
         b"auto-retried-ok"
     );
     let _ = retry_server.join();
@@ -12428,7 +12845,7 @@ fn t2_r1_end_to_end_coordinator_enforces_redirect_allowed_hosts_across_all_worke
         "DASH segment redirect must fail: {snap5:?}"
     );
 
-    // 6. ProbeUrl & HarvestPage
+    // 6. ProbeUrl
     let probe_ev = coordinator
         .dispatch(CoreCommand::ProbeUrl {
             url: format!("http://{allowed_addr}/probe-redir"),
@@ -12441,68 +12858,8 @@ fn t2_r1_end_to_end_coordinator_enforces_redirect_allowed_hosts_across_all_worke
             .any(|e| matches!(&e.event, CoreEvent::Error { code, .. } if code == "probe_failed")),
         "ProbeUrl redirect to non-whitelisted host must emit probe_failed: {probe_ev:?}"
     );
-    assert!(
-        coordinator
-            .dispatch(CoreCommand::HarvestPage {
-                url: format!("http://{allowed_addr}/harvest-redir"),
-                referer: String::new(),
-                probe_urls: Vec::new(),
-            })
-            .is_err(),
-        "HarvestPage redirect to non-whitelisted host must fail"
-    );
-    let harvest_probe_ev = coordinator
-        .dispatch(CoreCommand::HarvestPage {
-            url: format!("http://{allowed_addr}/ok-video.mp4"),
-            referer: String::new(),
-            probe_urls: vec![format!("http://{allowed_addr}/harvest-size-redir")],
-        })
-        .unwrap();
-    assert!(
-        matches!(
-            &harvest_probe_ev[0].event,
-            CoreEvent::HarvestProbeResult { links, .. } if links.len() == 1 && links[0].size == 0
-        ),
-        "HarvestPage probe_urls redirect must be blocked (size == 0): {harvest_probe_ev:?}"
-    );
 
-    // 7. Crawl (`crawl::dispatch` + `crawl::spawn` background worker + `scope.spawn` page workers)
-    let created_crawl = crate::crawl::dispatch(
-        &coordinator,
-        crate::CrawlRequest::Create {
-            spec: crate::CrawlSpec {
-                entry_url: format!("http://{allowed_addr}/crawl-redir"),
-                same_origin: false,
-                max_pages: 5,
-                page_concurrency: 1,
-                ..Default::default()
-            },
-        },
-    )
-    .unwrap();
-    let crawl_id = created_crawl[0].id.clone();
-    let crawl_stop = Arc::new(AtomicBool::new(false));
-    crate::crawl::spawn(coordinator.clone(), Arc::clone(&crawl_stop));
-    let crawl_deadline = Instant::now() + Duration::from_secs(10);
-    loop {
-        let listed = crate::crawl::dispatch(&coordinator, crate::CrawlRequest::List).unwrap();
-        let proj = listed.iter().find(|p| p.id == crawl_id).unwrap();
-        if proj.status == "paused" {
-            assert!(
-                proj.reason.contains("allowed_hosts") || !proj.reason.is_empty(),
-                "crawl project must pause with error on disallowed redirect: {proj:?}"
-            );
-            break;
-        }
-        assert!(
-            Instant::now() < crawl_deadline,
-            "crawl did not fail/pause: {proj:?}"
-        );
-        thread::sleep(Duration::from_millis(30));
-    }
-    crawl_stop.store(true, Ordering::SeqCst);
-
-    // 8. ShareMedia / MediaProxy (`MediaServer` worker thread serving proxied stream)
+    // 7. ShareMedia / MediaProxy (`MediaServer` worker thread serving proxied stream)
     {
         let _cast_guard = TEST_CAST_LOCK
             .lock()
@@ -13217,6 +13574,233 @@ fn auto_retry_governance_skips_permanent_failures_while_retrying_transient_error
 
     let _ = drm_server.join();
     let _ = flaky_server.join();
+    drop(coord);
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+fn retiring_completed_worker_delete_and_zero_byte_local_offer_and_armed_refresh_guards() {
+    let root = std::env::temp_dir().join(format!(
+        "hls-audit-regressions-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let dl = root.join("downloads");
+    fs::create_dir_all(&dl).unwrap();
+    let coord = CoreCoordinator::new(PersistentCore::in_memory().unwrap());
+    coord
+        .set_setting("legal_terms_accepted", serde_json::json!(true))
+        .unwrap();
+    coord
+        .set_setting("download_dir", serde_json::json!(dl.to_string_lossy()))
+        .unwrap();
+
+    // 1. 0-byte local file offer is quick-accept eligible AND accepted cleanly via AcceptHandoff.
+    let empty_local = root.join("empty-export.csv");
+    fs::write(&empty_local, b"").unwrap();
+    let zero_offer = crate::ResourceOffer {
+        url: "blob:https://app.example.test/00000000-0000-0000-0000-000000000000".into(),
+        resource_kind: crate::ResourceKind::File,
+        local_source_path: Some(empty_local.to_string_lossy().into_owned()),
+        filename: "empty-export.csv".into(),
+        size: 0,
+        handoff_id: "handoff-zero-local".into(),
+        ..Default::default()
+    };
+    assert!(
+        PersistentCore::offer_eligible_for_quick_accept(&zero_offer),
+        "0-byte local_source_path offer must pass quick-accept validation"
+    );
+    coord
+        .dispatch(CoreCommand::OfferResource {
+            offer: zero_offer.clone(),
+        })
+        .unwrap();
+    let accepted = coord
+        .dispatch(CoreCommand::AcceptHandoff {
+            handoff_id: "handoff-zero-local".into(),
+            filename: "empty-export.csv".into(),
+            download_dir: dl.to_string_lossy().into_owned(),
+            trusted_ui: true,
+            allow_duplicate: false,
+            start_paused: true,
+            queue_id: crate::DEFAULT_QUEUE_ID.into(),
+            spec_override: None,
+        })
+        .unwrap();
+    let zero_task_id = created_task_id(&accepted);
+    assert_eq!(
+        coord
+            .lock()
+            .unwrap()
+            .task_spec(&zero_task_id)
+            .unwrap()
+            .expected_size,
+        Some(0)
+    );
+
+    // 2. Retiring completed worker: cancel_and_wait must NOT write control or emit illegal_task_action.
+    let completed_ev = coord
+        .dispatch(CoreCommand::CreateTask {
+            spec: TaskSpec {
+                url: "https://cdn.example.test/done.bin".into(),
+                filename: "done.bin".into(),
+                download_dir: dl.to_string_lossy().into_owned(),
+                start_paused: true,
+                ..Default::default()
+            },
+        })
+        .unwrap();
+    let done_id = created_task_id(&completed_ev);
+    coord
+        .lock()
+        .unwrap()
+        .settle_progress(&done_id, 10, Some(10), "finished", "completed")
+        .unwrap();
+    // Simulate worker still in `active` registry after `.hls-tasks/<done_id>` was removed.
+    coord.active.lock().unwrap().insert(done_id.clone());
+    let retire_coord = coord.clone();
+    let retire_id = done_id.clone();
+    let retirer = thread::spawn(move || {
+        thread::sleep(Duration::from_millis(60));
+        retire_coord.active.lock().unwrap().remove(&retire_id);
+    });
+    let seq_before = coord.latest_sequence().unwrap();
+    coord
+        .dispatch(CoreCommand::TaskAction {
+            task_id: done_id.clone(),
+            action: "delete".into(),
+        })
+        .unwrap();
+    retirer.join().unwrap();
+    let post_events = coord.lock().unwrap().events_after(seq_before, 128);
+    assert!(
+        !post_events.iter().any(
+            |ev| matches!(&ev.event, CoreEvent::Error { code, .. } if code == "illegal_task_action")
+        ),
+        "deleting a retiring completed task must not emit illegal_task_action"
+    );
+
+    // 3. Unpausable live HTTP-FLV task fails fast on RefreshTaskRequest and ArmTaskRefresh (no 30s hang).
+    let live_ev = coord
+        .dispatch(CoreCommand::CreateTask {
+            spec: TaskSpec {
+                url: "https://live.example.test/stream.flv".into(),
+                resource_kind: crate::ResourceKind::File,
+                filename: "stream.flv".into(),
+                download_dir: dl.to_string_lossy().into_owned(),
+                start_paused: true,
+                ..Default::default()
+            },
+        })
+        .unwrap();
+    let live_id = created_task_id(&live_ev);
+    {
+        let mut core = coord.lock().unwrap();
+        core.settle_progress(&live_id, 0, None, "queued", "queued")
+            .unwrap();
+        core.settle_progress(&live_id, 0, None, "recording", "recording")
+            .unwrap();
+    }
+    coord.active.lock().unwrap().insert(live_id.clone());
+    let t0 = Instant::now();
+    let refresh_err = coord
+        .dispatch(CoreCommand::RefreshTaskRequest {
+            task_id: live_id.clone(),
+            url: "https://live.example.test/stream2.flv".into(),
+            cookie: String::new(),
+            auto_resume: false,
+        })
+        .unwrap_err();
+    assert!(
+        t0.elapsed() < Duration::from_secs(2),
+        "unpausable live refresh must fail fast, took {:?}",
+        t0.elapsed()
+    );
+    assert!(refresh_err.contains("不支持暂停"), "{refresh_err}");
+    assert!(coord
+        .dispatch(CoreCommand::ArmTaskRefresh {
+            task_id: live_id.clone(),
+        })
+        .is_err());
+    coord.active.lock().unwrap().remove(&live_id);
+
+    // 4. ArmTaskRefresh exposes refresh_armed on GetTask, preserves same-origin auth credentials
+    //    when offer carries an empty-cookie browser replay context, and rejects completed tasks.
+    let auth_ref = "cred-site-auth".to_string();
+    let auth_blob = serde_json::json!({"cookie": "sid=keepme"}).to_string();
+    let auth_stored = if cfg!(windows) {
+        crate::CredentialVault.protect(&auth_blob).unwrap()
+    } else {
+        auth_blob
+    };
+    coord
+        .store_credential(&auth_ref, &auth_stored, "site_rule")
+        .unwrap();
+    let empty_browser_ref = "cred-browser-nocookie".to_string();
+    let empty_blob =
+        serde_json::json!({"cookie": "", "referer": "https://origin.test/"}).to_string();
+    let empty_stored = if cfg!(windows) {
+        crate::CredentialVault.protect(&empty_blob).unwrap()
+    } else {
+        empty_blob
+    };
+    coord
+        .store_credential(&empty_browser_ref, &empty_stored, "browser_replay")
+        .unwrap();
+    let cred_ev = coord
+        .dispatch(CoreCommand::CreateTask {
+            spec: TaskSpec {
+                url: "https://cdn.example.test/protected.bin?sig=1".into(),
+                filename: "protected.bin".into(),
+                download_dir: dl.to_string_lossy().into_owned(),
+                start_paused: true,
+                credential_ref: Some(auth_ref.clone()),
+                ..Default::default()
+            },
+        })
+        .unwrap();
+    let cred_id = created_task_id(&cred_ev);
+    coord
+        .dispatch(CoreCommand::ArmTaskRefresh {
+            task_id: cred_id.clone(),
+        })
+        .unwrap();
+    let get_events = coord
+        .dispatch(CoreCommand::GetTask {
+            task_id: cred_id.clone(),
+        })
+        .unwrap();
+    assert!(get_events.iter().any(|ev| matches!(
+        &ev.event,
+        CoreEvent::TaskUpdated { snapshot } if snapshot.task_id == cred_id && snapshot.refresh_armed
+    )));
+    coord
+        .dispatch(CoreCommand::OfferResource {
+            offer: crate::ResourceOffer {
+                url: "https://cdn.example.test/protected.bin?sig=2".into(),
+                filename: "protected.bin".into(),
+                credential_ref: Some(empty_browser_ref),
+                handoff_id: "handoff-keep-auth".into(),
+                ..Default::default()
+            },
+        })
+        .unwrap();
+    assert_eq!(
+        coord
+            .lock()
+            .unwrap()
+            .task_spec(&cred_id)
+            .unwrap()
+            .credential_ref
+            .as_deref(),
+        Some(auth_ref.as_str()),
+        "same-origin empty-cookie browser context must not wipe existing auth credential"
+    );
+
     drop(coord);
     let _ = fs::remove_dir_all(root);
 }

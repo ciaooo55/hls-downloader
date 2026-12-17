@@ -4,7 +4,7 @@ use super::*;
 
 impl CoreCoordinator {
     pub(super) fn delete_task_files(&self, task_id: &str) -> Result<(), String> {
-        let (spec, published) = {
+        let (spec, published, identity) = {
             let core = self.lock()?;
             let spec = core
                 .task_spec(task_id)
@@ -14,13 +14,13 @@ impl CoreCoordinator {
                 .snapshot(task_id)
                 .is_some_and(|task| matches!(task.status.as_str(), "completed" | "done"));
             let paths = TaskPaths::for_task(task_id, &spec)?;
-            validate_owned_task_directory(&paths)?;
+            validate_owned_task_directory(&paths.task_dir())?;
             let published = if completed || paths.task_dir().join("published.path").is_file() {
                 Some(resolved_task_output(&core, task_id, &paths))
             } else {
                 None
             };
-            (spec, published)
+            (spec, published, core.store().output_identity(task_id)?)
         };
         let paths = TaskPaths::for_task(task_id, &spec)?;
         // 改名后的产物属于此任务，原始同名文件属于其他任务；未发布的任务没有成品可删。
@@ -30,7 +30,7 @@ impl CoreCoordinator {
             if !published_path_allowed(&published, &paths) {
                 return Err("拒绝删除任务输出根目录".into());
             }
-            remove_task_artifact(&published)?;
+            remove_published_file(&published, identity.as_deref())?;
         }
         remove_owned_task_directory(&paths, None)
     }
@@ -59,6 +59,64 @@ impl CoreCoordinator {
     }
 }
 
+pub(super) fn output_available(path: &Path, expected: Option<&str>) -> bool {
+    let Some(expected) = expected.filter(|id| !id.is_empty()) else {
+        return path.is_file();
+    };
+    // 读取允许原文件被编辑，删除才需要同时核对长度和修改时间。
+    let Some(id) = expected.rsplitn(3, ':').nth(2) else {
+        return false;
+    };
+    fs::File::open(path)
+        .ok()
+        .and_then(|file| file_identity(&file))
+        .is_some_and(|current| current.rsplitn(3, ':').nth(2) == Some(id))
+}
+
+fn remove_published_file(path: &Path, expected: Option<&str>) -> Result<(), String> {
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::*;
+        options
+            .access_mode(DELETE | FILE_READ_ATTRIBUTES)
+            .share_mode(FILE_SHARE_READ)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    let file = match options.open(path) {
+        Ok(file) => file,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(format!("无法确认成品，已保留文件：{e}")),
+    };
+    if expected.is_none() || file_identity(&file).as_deref() != expected {
+        return Err("成品已更改或缺少归属记录，已保留文件。可选择“删除任务”只移除记录。".into());
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::Storage::FileSystem::*;
+        // 在已核对的句柄上删除，避免校验后按路径重新查找时删到另一个文件。
+        let disposition = FILE_DISPOSITION_INFO { DeleteFile: 1 };
+        // SAFETY: file 在调用期间持有有效的 DELETE 句柄，缓冲区类型和长度与 FileDispositionInfo 一致。
+        if unsafe {
+            SetFileInformationByHandle(
+                file.as_raw_handle(),
+                FileDispositionInfo,
+                std::ptr::from_ref(&disposition).cast(),
+                std::mem::size_of_val(&disposition) as u32,
+            )
+        } == 0
+        {
+            return Err(std::io::Error::last_os_error().to_string());
+        }
+    }
+    #[cfg(unix)]
+    fs::remove_file(path).map_err(|error| error.to_string())?;
+    Ok(())
+}
+
 pub(super) fn output_policy(core: &Arc<Mutex<PersistentCore>>) -> (String, bool) {
     let Ok(guard) = core.lock() else {
         return ("rename".into(), true);
@@ -72,55 +130,13 @@ pub(super) fn output_policy(core: &Arc<Mutex<PersistentCore>>) -> (String, bool)
     )
 }
 
-pub(super) fn scan_payloads(
+pub(super) fn skip_existing_output(
     core: &Arc<Mutex<PersistentCore>>,
     task_id: &str,
-    paths: &TaskPaths,
-    payloads: &[PathBuf],
-    actual: u64,
 ) -> Result<(), String> {
-    let (enabled, template, fail_on_threat) = {
-        let guard = core
-            .lock()
-            .map_err(|_| "v7 Core mutex poisoned".to_string())?;
-        let store = guard.store();
-        (
-            store.setting_bool("av_scan_enabled", false)?,
-            store.setting_string("av_scan_command", "")?,
-            store.setting_bool("av_scan_fail_on_threat", true)?,
-        )
-    };
-    if !enabled {
-        return Ok(());
-    }
-    mark_progress(core, task_id, actual, Some(actual), "av_scan", "checking")?;
-    let mut threat_seen = false;
-    for payload in payloads {
-        ensure_publish_allowed(&paths.control)?;
-        let result = crate::av_scan::scan_file(payload, &template);
-        // A later clean file must not hide a threat the user chose to allow.
-        if !threat_seen || result.state == "error" {
-            core.lock()
-                .map_err(|_| "v7 Core mutex poisoned".to_string())?
-                .set_av_scan_result(
-                    task_id,
-                    AvScanStatus {
-                        state: result.state.clone(),
-                        engine: result.engine.clone(),
-                        detail: result.detail.clone(),
-                    },
-                )?;
-        }
-        // Scanner failure is unknown safety, independent of the threat policy.
-        if result.state == "error" {
-            return Err(format!("av_scan_error: {}", result.detail));
-        }
-        if result.state == "threat" && fail_on_threat {
-            return Err(format!("av_threat: {}", result.detail));
-        }
-        threat_seen |= result.state == "threat";
-    }
-    Ok(())
+    // 不把已有文件登记为此任务的成品，否则删除任务时可能误删用户文件。
+    let (bytes, total) = current_progress(core, task_id);
+    mark_progress(core, task_id, bytes, total, "skipped_existing", "paused")
 }
 
 pub(super) fn complete_payload(
@@ -131,7 +147,32 @@ pub(super) fn complete_payload(
     spec: &TaskSpec,
 ) -> Result<(), String> {
     ensure_publish_allowed(&paths.control)?;
-    reject_html_media_payload(payload, spec)?;
+    let metadata = fs::read(paths.progress.with_extension("response.json"))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+        .unwrap_or_default();
+    let destination = crate::output_path::typed_output_path(
+        payload,
+        &paths.final_output,
+        metadata
+            .get("content_type")
+            .and_then(Value::as_str)
+            .unwrap_or(&spec.mime_type),
+        metadata
+            .get("content_disposition")
+            .and_then(Value::as_str)
+            .unwrap_or(""),
+    )?;
+    validate_media_payload(
+        payload,
+        spec,
+        &paths.final_output,
+        &destination,
+        metadata
+            .get("content_type")
+            .and_then(Value::as_str)
+            .unwrap_or_default(),
+    )?;
     let actual = fs::metadata(payload)
         .map_err(|error| error.to_string())?
         .len();
@@ -179,12 +220,17 @@ pub(super) fn complete_payload(
             }
         }
     }
-    scan_payloads(core, task_id, paths, &[payload.to_path_buf()], actual)?;
     let (policy, keep_temp) = output_policy(core);
+    // 首次下载遵循全局策略。重新下载只覆盖仍属于本任务且未被修改的成品。
     let policy = if spec.preserve_existing_output {
         "rename"
     } else {
         &policy
+    };
+    let expected = if policy == "overwrite" {
+        lock_core(core)?.store().output_identity(task_id)?
+    } else {
+        None
     };
     let download_subtitles = core
         .lock()
@@ -197,55 +243,56 @@ pub(super) fn complete_payload(
     // re-queue it, downloading a file the user already has while the on-disk state
     // contradicts the reported status. finish_published_task logs instead.
     ensure_publish_allowed(&paths.control)?;
-    let metadata = fs::read(paths.progress.with_extension("response.json"))
-        .ok()
-        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
-        .unwrap_or_default();
-    let destination = crate::output_path::typed_output_path(
+    let (published, handle) = match crate::output_path::publish_tracked(
         payload,
-        &paths.final_output,
-        metadata
-            .get("content_type")
-            .and_then(Value::as_str)
-            .unwrap_or(&spec.mime_type),
-        metadata
-            .get("content_disposition")
-            .and_then(Value::as_str)
-            .unwrap_or(""),
-    )?;
-    let published = crate::output_path::publish_file(payload, &destination, policy, keep_temp)?;
-    remember_published(paths, &published);
+        &destination,
+        policy,
+        keep_temp,
+        expected.as_deref(),
+        &|| ensure_publish_allowed(&paths.control),
+    ) {
+        Err(error) if policy == "skip" && error.starts_with("target already exists:") => {
+            return skip_existing_output(core, task_id);
+        }
+        result => result?,
+    };
     // Returns Ok by construction; the signature keeps the "must never fail" contract
     // visible and lets the regression test assert it directly.
-    finish_published_task(core, task_id, paths, &published, spec, download_subtitles)
+    finish_published_task(
+        core,
+        task_id,
+        paths,
+        &published,
+        handle,
+        spec,
+        download_subtitles,
+    )
 }
 
-pub(super) fn reject_html_media_payload(payload: &Path, spec: &TaskSpec) -> Result<(), String> {
-    let mime = spec.mime_type.to_ascii_lowercase();
-    let extension = Path::new(&spec.filename)
-        .extension()
-        .and_then(|value| value.to_str())
-        .unwrap_or("")
-        .to_ascii_lowercase();
-    if !mime.starts_with("video/")
-        && !mime.starts_with("audio/")
-        && !matches!(
-            extension.as_str(),
-            "mp4"
-                | "m4v"
-                | "mkv"
-                | "webm"
-                | "mov"
-                | "avi"
-                | "ts"
-                | "mp3"
-                | "m4a"
-                | "aac"
-                | "ogg"
-                | "opus"
-                | "flac"
-                | "wav"
-        )
+fn validate_media_payload(
+    payload: &Path,
+    spec: &TaskSpec,
+    requested: &Path,
+    destination: &Path,
+    content_type: &str,
+) -> Result<(), String> {
+    let media_name = |path: &Path| {
+        let ext = path
+            .extension()
+            .and_then(|v| v.to_str())
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        hls_client::media_ext::MEDIA_PLAYABLE_EXTENSIONS.contains(&ext.as_str()) || ext == "m4s"
+    };
+    let media_mime = |value: &str| {
+        let value = value.trim().to_ascii_lowercase();
+        value.starts_with("video/") || value.starts_with("audio/")
+    };
+    if !media_name(requested)
+        && !media_name(destination)
+        && !media_name(Path::new(&spec.filename))
+        && !media_mime(&spec.mime_type)
+        && !media_mime(content_type)
     {
         return Ok(());
     }
@@ -254,21 +301,35 @@ pub(super) fn reject_html_media_payload(payload: &Path, spec: &TaskSpec) -> Resu
     let size = fs::File::open(payload)
         .and_then(|mut file| file.read(&mut prefix))
         .map_err(|error| format!("读取媒体文件头失败: {error}"))?;
+    if size == 0 {
+        return Err("服务器返回空媒体文件，未保存为成品，请检查下载地址后重试".into());
+    }
     let text = String::from_utf8_lossy(&prefix[..size]);
     let text = text
         .trim_start_matches('\u{feff}')
         .trim_start()
         .to_ascii_lowercase();
-    if [
-        "<!doctype html",
-        "<html",
-        "<head",
-        "<body",
-        "<script",
-        "<form",
-    ]
-    .iter()
-    .any(|tag| text.starts_with(tag))
+    let mut text = text.as_str();
+    while let Some(comment) = text.strip_prefix("<!--") {
+        let Some((_, rest)) = comment.split_once("-->") else {
+            break;
+        };
+        text = rest.trim_start();
+    }
+    let html_type = content_type.split(';').next().unwrap_or_default().trim();
+    if (text.starts_with('<')
+        && (html_type.eq_ignore_ascii_case("text/html")
+            || html_type.eq_ignore_ascii_case("application/xhtml+xml")))
+        || [
+            "<!doctype html",
+            "<html",
+            "<head",
+            "<body",
+            "<script",
+            "<form",
+        ]
+        .iter()
+        .any(|tag| text.starts_with(tag))
     {
         return Err(
             "服务器返回了 HTML 登录页或错误页，未保存为媒体；请登录原网页并重新识别链接后重试"
@@ -291,14 +352,32 @@ pub(super) fn finish_published_task(
     task_id: &str,
     paths: &TaskPaths,
     published: &Path,
+    handle: Option<fs::File>,
     spec: &TaskSpec,
     download_subtitles: bool,
 ) -> Result<(), String> {
-    let total = fs::metadata(published).ok().map(|meta| meta.len());
     crate::motw::mark_downloaded_file(published, &spec.url);
+    let total = handle
+        .as_ref()
+        .and_then(|file| file.metadata().ok())
+        .map(|meta| meta.len());
+    let identity = handle.as_ref().and_then(file_identity).unwrap_or_default();
+    drop(handle);
+    // 发布标记用于异常退出恢复。必须先记录发布时句柄的身份，不能在重启后按路径补认。
+    let identity_saved = match lock_core(core)
+        .and_then(|guard| guard.store().save_output_identity(task_id, &identity))
+    {
+        Ok(()) => true,
+        Err(error) => {
+            let _ = writeln!(std::io::stderr(), "保存成品归属失败: {error}");
+            false
+        }
+    };
+    remember_published(paths, published);
+    let keep_temp = keep_temp_files(core);
     let mut keep_subtitles = false;
     if download_subtitles {
-        if let Err(error) = copy_subtitle_sidecars(&paths.task_dir(), published) {
+        if let Err(error) = publish_subtitle_sidecars(&paths.task_dir(), published, keep_temp) {
             keep_subtitles = true;
             let _ = writeln!(
                 std::io::stderr(),
@@ -342,7 +421,7 @@ pub(super) fn finish_published_task(
             }
             let completed =
                 guard.settle_progress(task_id, total.unwrap_or(0), total, "finished", "completed");
-            recorded = saved.is_ok() && completed.is_ok();
+            recorded = identity_saved && saved.is_ok() && completed.is_ok();
             if let Some(server) = SHARED_CAST_MEDIA.get() {
                 cast_cache_retained = server.complete_download(&paths.task_dir(), published);
             }
@@ -364,7 +443,6 @@ pub(super) fn finish_published_task(
     // 递归清理可能被慢盘或杀毒扫描拖住，不能继续占用所有播放控制共用的锁。
     drop(player_state);
     drop(thumbnail_guard);
-    let keep_temp = keep_temp_files(core);
     if !keep_temp {
         let cleanup = playback_released.and_then(|_| {
             if !recorded {
@@ -409,18 +487,6 @@ pub(super) fn finish_published_task(
         );
     }
     Ok(())
-}
-
-pub(super) fn is_link_metadata(metadata: &fs::Metadata) -> bool {
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        metadata.file_attributes() & 0x400 != 0
-    }
-    #[cfg(not(windows))]
-    {
-        metadata.file_type().is_symlink()
-    }
 }
 
 pub(super) fn cleanup_task_metadata(paths: &TaskPaths) -> Result<(), String> {
@@ -481,8 +547,7 @@ pub(super) fn remove_task_artifact(path: &Path) -> Result<(), String> {
     .map_err(|error| format!("{}: {error}", path.display()))
 }
 
-pub(super) fn validate_owned_task_directory(paths: &TaskPaths) -> Result<(), String> {
-    let dir = paths.task_dir();
+pub(super) fn validate_owned_task_directory(dir: &Path) -> Result<(), String> {
     let parent = dir.parent().ok_or("任务缓存目录没有父目录")?;
     if !matches!(
         parent.file_name().and_then(|name| name.to_str()),
@@ -490,7 +555,7 @@ pub(super) fn validate_owned_task_directory(paths: &TaskPaths) -> Result<(), Str
     ) {
         return Err("拒绝清理非任务缓存目录".into());
     }
-    for path in [parent, dir.as_path()] {
+    for path in [parent, dir] {
         match fs::symlink_metadata(path) {
             Ok(meta) if is_link_metadata(&meta) => {
                 return Err(format!("拒绝清理重解析路径: {}", path.display()))
@@ -507,8 +572,8 @@ pub(super) fn remove_owned_task_directory(
     paths: &TaskPaths,
     published: Option<&Path>,
 ) -> Result<(), String> {
-    validate_owned_task_directory(paths)?;
     let dir = paths.task_dir();
+    validate_owned_task_directory(&dir)?;
     let parent = dir.parent().ok_or("任务缓存目录没有父目录")?;
     if published.is_some_and(|path| logical_canonical(path).starts_with(logical_canonical(&dir))) {
         return Err("成品位于任务缓存目录内，请先将成品移出后再删除任务".into());
@@ -518,6 +583,77 @@ pub(super) fn remove_owned_task_directory(
     // 仅尝试移除空的任务容器；有其他任务时不会递归删除。
     let _ = fs::remove_dir(parent);
     Ok(())
+}
+
+pub(super) fn is_generated_artifact(name: &str) -> bool {
+    matches!(
+        name,
+        "segments"
+            | "audio"
+            | "subs"
+            | "live-subtitles"
+            | "payload.downloading"
+            | "merged.mp4"
+            | "merged.mkv"
+            | "merged.ts"
+            | "merged.remux.log"
+            | "muxed.mp4"
+            | "muxed.mkv"
+            | "init.mp4"
+            | "local.m3u8"
+            | "preview.m3u8"
+            | "preview-video.m3u8"
+            | "playback-ready"
+            | "playback-priority"
+            | ".playback-priority.tmp"
+            | "playback-byte-priority"
+            | ".playback-byte-priority.tmp"
+            | "vod_segments.json"
+            | "dash_vod_segments.json"
+            | ".vod_segments.json.tmp"
+            | ".dash_vod_segments.json.tmp"
+            | "live_state.json"
+            | "live_dash_state.json"
+            | "live_subtitles.json"
+            | "audio.control"
+            | "request-body.bin"
+            | "native-engine.ranges.json"
+            | "native-engine.active.json"
+            | "native-engine.ranges.json.tmp"
+            | "native-engine.active.json.tmp"
+            | "progress.response.json"
+            | "payload.progress.json"
+            | "payload.progress.response.json"
+            | "init.progress.json"
+            | "init.progress.response.json"
+            | "sftp-resume.json"
+            | "ffmpeg-merge.log"
+            | "muxed.ffmpeg.log"
+            | "merged.ffmpeg.log"
+            | "video.part.m4s"
+            | "audio.part.m4s"
+            | "video_state"
+            | "audio_state"
+            | ".local.m3u8.tmp"
+            | ".preview.m3u8.tmp"
+            | ".preview-video.m3u8.tmp"
+            | ".live_state.json.tmp"
+            | ".live_dash_state.json.tmp"
+    ) || name
+        .strip_prefix("seg-")
+        .and_then(|name| name.split_once('.'))
+        .is_some_and(|(index, suffix)| {
+            let digits = index
+                .strip_suffix("-init")
+                .or_else(|| index.strip_suffix("-period"))
+                .unwrap_or(index);
+            !digits.is_empty()
+                && digits.bytes().all(|ch| ch.is_ascii_digit())
+                && matches!(
+                    suffix,
+                    "m4s" | "mp4" | "progress.json" | "progress.response.json"
+                )
+        })
 }
 
 pub(super) fn cleanup_completed_media(
@@ -560,74 +696,7 @@ pub(super) fn cleanup_completed_media(
             let name = entry.file_name();
             let name = name.to_string_lossy();
             // 只删媒体引擎生成的内容；保留成品定位、进度统计和未知文件。
-            let temporary = matches!(
-                name.as_ref(),
-                "segments"
-                    | "audio"
-                    | "subs"
-                    | "live-subtitles"
-                    | "payload.downloading"
-                    | "merged.mp4"
-                    | "merged.mkv"
-                    | "merged.ts"
-                    | "merged.remux.log"
-                    | "muxed.mp4"
-                    | "muxed.mkv"
-                    | "init.mp4"
-                    | "local.m3u8"
-                    | "preview.m3u8"
-                    | "preview-video.m3u8"
-                    | "playback-ready"
-                    | "playback-priority"
-                    | ".playback-priority.tmp"
-                    | "playback-byte-priority"
-                    | ".playback-byte-priority.tmp"
-                    | "vod_segments.json"
-                    | "dash_vod_segments.json"
-                    | ".vod_segments.json.tmp"
-                    | ".dash_vod_segments.json.tmp"
-                    | "live_state.json"
-                    | "live_dash_state.json"
-                    | "live_subtitles.json"
-                    | "audio.control"
-                    | "request-body.bin"
-                    | "native-engine.ranges.json"
-                    | "native-engine.active.json"
-                    | "native-engine.ranges.json.tmp"
-                    | "native-engine.active.json.tmp"
-                    | "progress.response.json"
-                    | "payload.progress.json"
-                    | "payload.progress.response.json"
-                    | "init.progress.json"
-                    | "init.progress.response.json"
-                    | "sftp-resume.json"
-                    | "ffmpeg-merge.log"
-                    | "muxed.ffmpeg.log"
-                    | "merged.ffmpeg.log"
-                    | "video.part.m4s"
-                    | "audio.part.m4s"
-                    | "video_state"
-                    | "audio_state"
-                    | ".local.m3u8.tmp"
-                    | ".preview.m3u8.tmp"
-                    | ".preview-video.m3u8.tmp"
-                    | ".live_state.json.tmp"
-                    | ".live_dash_state.json.tmp"
-            ) || name
-                .strip_prefix("seg-")
-                .and_then(|name| name.split_once('.'))
-                .is_some_and(|(index, suffix)| {
-                    let digits = index
-                        .strip_suffix("-init")
-                        .or_else(|| index.strip_suffix("-period"))
-                        .unwrap_or(index);
-                    !digits.is_empty()
-                        && digits.bytes().all(|ch| ch.is_ascii_digit())
-                        && matches!(
-                            suffix,
-                            "m4s" | "mp4" | "progress.json" | "progress.response.json"
-                        )
-                });
+            let temporary = is_generated_artifact(&name);
             if !temporary || (keep_subtitles && name == "subs") {
                 return Ok(());
             }
@@ -667,13 +736,14 @@ pub(super) fn remember_published(paths: &TaskPaths, published: &Path) {
     );
 }
 
-/// The finished payload recorded by `remember_published`, if it is still on disk.
-/// Its presence means publication succeeded even when the completion never reached
-/// the store, so startup recovery completes the task instead of downloading again.
-pub(super) fn published_output_on_disk(paths: &TaskPaths) -> Option<PathBuf> {
+pub(super) fn published_output_on_disk(paths: &TaskPaths, expected: &str) -> Option<PathBuf> {
     let text = fs::read_to_string(paths.task_dir().join("published.path")).ok()?;
     let candidate = PathBuf::from(text.trim());
-    (published_path_allowed(&candidate, paths) && candidate.is_file()).then_some(candidate)
+    if expected.is_empty() || !published_path_allowed(&candidate, paths) {
+        return None;
+    }
+    let file = fs::File::open(&candidate).ok()?;
+    (file_identity(&file)?.as_str() == expected).then_some(candidate)
 }
 
 pub(super) fn resolved_task_output(
@@ -684,20 +754,36 @@ pub(super) fn resolved_task_output(
     resolved_snapshot_output(core.snapshot(task_id), paths)
 }
 
+// 旧版同步任务的成品已从 <项目目录>/.updates/<hash> 移到项目目录。
+fn legacy_project_dir(download_dir: &Path) -> Option<&Path> {
+    let staging = download_dir.parent()?;
+    (staging.file_name()? == ".updates")
+        .then(|| staging.parent())
+        .flatten()
+}
+
 pub(super) fn resolved_snapshot_output(
     task: Option<&crate::TaskSnapshot>,
     paths: &TaskPaths,
 ) -> PathBuf {
-    // 清理线程可在快照读取期间删除 marker；一次读取失败后仍须使用已持久化的成品路径。
+    let completed = task.filter(|task| matches!(task.status.as_str(), "completed" | "done"));
     let marker = fs::read_to_string(paths.task_dir().join("published.path"));
     if let Ok(text) = &marker {
         let candidate = PathBuf::from(text.trim());
+        // 抓站同步已将文件移入项目目录时，保留缓存的标记仍指向暂存路径。
+        let moved_to_project = paths
+            .final_output
+            .parent()
+            .and_then(legacy_project_dir)
+            .is_some_and(|project| {
+                completed.is_some_and(|task| Path::new(&task.output_path).parent() == Some(project))
+            });
         // 成品丢失时也保留原路径，不能改指向其他任务的同名文件。
-        if published_path_allowed(&candidate, paths) {
+        if !moved_to_project && published_path_allowed(&candidate, paths) {
             return candidate;
         }
     }
-    if let Some(task) = task.filter(|task| matches!(task.status.as_str(), "completed" | "done")) {
+    if let Some(task) = completed {
         let saved = PathBuf::from(&task.output_path);
         if !task.output_path.is_empty() && published_path_allowed(&saved, paths) {
             return saved;
@@ -712,27 +798,57 @@ pub(super) fn resolved_snapshot_output(
     }
 }
 
-pub(super) fn enrich_task_snapshots(
-    tasks: &mut [crate::TaskSnapshot],
-    specs: &HashMap<String, TaskSpec>,
-) {
-    for task in tasks {
-        let Some(spec) = specs.get(&task.task_id) else {
-            continue;
+impl CoreCoordinator {
+    pub(super) fn enrich_task_snapshots(
+        &self,
+        tasks: &mut [crate::TaskSnapshot],
+        persist: bool,
+    ) -> Result<(), String> {
+        // 只为当前页取任务配置，文件系统操作在核心锁外完成。
+        let sources = {
+            let core = self.lock()?;
+            let mut sources = Vec::with_capacity(tasks.len());
+            for task in tasks.iter() {
+                let identity = if matches!(task.status.as_str(), "completed" | "done") {
+                    core.store().output_identity(&task.task_id)?
+                } else {
+                    None
+                };
+                sources.push((core.task_spec(&task.task_id).cloned(), identity));
+            }
+            sources
         };
-        let Ok(paths) = TaskPaths::for_task(&task.task_id, spec) else {
-            continue;
-        };
-        task.output_path = resolved_snapshot_output(Some(task), &paths)
-            .to_string_lossy()
-            .into_owned();
-        task.playback_ready = if matches!(task.status.as_str(), "completed" | "done") {
-            task.output_missing = !Path::new(&task.output_path).is_file();
-            task.available_actions = crate::core_runtime::legal_actions(task);
-            !task.output_missing
-        } else {
-            playable_task_playlist(&paths).is_some() || playable_http_total(&paths, spec).is_some()
-        };
+        for (task, (spec, identity)) in tasks.iter_mut().zip(sources) {
+            let Some(spec) = spec.as_ref() else {
+                continue;
+            };
+            let Ok(paths) = TaskPaths::for_task(&task.task_id, spec) else {
+                continue;
+            };
+            let output = resolved_snapshot_output(Some(task), &paths);
+            task.playback_ready = if matches!(task.status.as_str(), "completed" | "done") {
+                let missing = !output_available(&output, identity.as_deref());
+                if persist && missing != task.output_missing {
+                    let mut core = self.lock()?;
+                    if core.snapshot(&task.task_id).is_some_and(|current| {
+                        current.status == task.status && current.output_path == task.output_path
+                    }) && core.task_spec(&task.task_id) == Some(spec)
+                        && core.store().output_identity(&task.task_id)? == identity
+                    {
+                        core.mark_output_missing(&task.task_id, missing)?;
+                    }
+                }
+                task.output_missing = missing;
+                task.available_actions = crate::core_runtime::legal_actions(task);
+                !missing
+            } else {
+                playable_task_playlist(&paths).is_some()
+                    || playable_http_total(&paths, spec).is_some()
+            };
+            task.output_path = output.to_string_lossy().into_owned();
+            task.refresh_armed = self.is_armed_refresh_for_task(&task.task_id);
+        }
+        Ok(())
     }
 }
 
@@ -742,7 +858,7 @@ pub(super) fn published_path_allowed(candidate: &Path, paths: &TaskPaths) -> boo
     if let Some(parent) = paths.final_output.parent() {
         roots.push(logical_canonical(parent));
         // 抓站同步的成品在校验后移入项目目录，仍属于该任务。
-        if let Some(project) = crate::crawl::sync_project_dir(parent) {
+        if let Some(project) = legacy_project_dir(parent) {
             roots.push(logical_canonical(project));
         }
     }
@@ -751,7 +867,11 @@ pub(super) fn published_path_allowed(candidate: &Path, paths: &TaskPaths) -> boo
         .any(|root| canon != *root && canon.starts_with(root))
 }
 
-pub(super) fn copy_subtitle_sidecars(task_dir: &Path, published: &Path) -> Result<(), String> {
+pub(super) fn publish_subtitle_sidecars(
+    task_dir: &Path,
+    published: &Path,
+    keep_temp: bool,
+) -> Result<(), String> {
     let subs = task_dir.join("subs");
     let entries = match fs::read_dir(subs) {
         Ok(entries) => entries,
@@ -790,8 +910,16 @@ pub(super) fn copy_subtitle_sidecars(task_dir: &Path, published: &Path) -> Resul
                 dest.display()
             ));
         }
-        fs::copy(&path, &dest)
-            .map_err(|error| format!("copy subtitle {}: {error}", path.display()))?;
+        if !entry
+            .file_type()
+            .map_err(|error| error.to_string())?
+            .is_file()
+            || dest.is_dir()
+        {
+            return Err(format!("字幕路径不是普通文件: {}", dest.display()));
+        }
+        // 外挂字幕可能由用户编辑过，即便视频允许覆盖也始终保留已有字幕。
+        crate::output_path::publish_file(&path, &dest, "rename", keep_temp)?;
     }
     Ok(())
 }

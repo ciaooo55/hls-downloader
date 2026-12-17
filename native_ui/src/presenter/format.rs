@@ -168,17 +168,12 @@ pub(crate) fn status_eq(status: &str, expected: hls_client::TaskStatus) -> bool 
     hls_client::TaskStatus::parse(status) == Some(expected)
 }
 
-/// Crawl files use hashed disk names; early failures may have only a title.
+/// Early failures may have only a title.
 pub(crate) fn task_display_name(task: &TaskSnapshot) -> &str {
-    [
-        &task.crawl_source_name,
-        &task.filename,
-        &task.title,
-        &task.task_id,
-    ]
-    .into_iter()
-    .find(|name| !name.is_empty())
-    .map_or("", String::as_str)
+    [&task.filename, &task.title, &task.task_id]
+        .into_iter()
+        .find(|name| !name.is_empty())
+        .map_or("", String::as_str)
 }
 
 pub(crate) fn task_status_label(status: &str) -> &str {

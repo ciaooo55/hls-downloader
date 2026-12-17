@@ -16,6 +16,7 @@ pub(super) struct LiveDashTrack {
     /// try them again while the window still lists them.
     pub(super) skipped: HashSet<(String, Option<ByteRange>)>,
     pub(super) consecutive_skips: usize,
+    pub(super) remaining: Option<f64>,
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -240,7 +241,12 @@ pub(super) fn save_live_dash_state(
     let json = serde_json::to_string(&state).map_err(|error| error.to_string())?;
     let path = live_dash_state_path(task_dir);
     let tmp = task_dir.join(".live_dash_state.json.tmp");
-    fs::write(&tmp, json.as_bytes()).map_err(|error| error.to_string())?;
+    crate::atomic_replace::write_staged(
+        &tmp,
+        json.as_bytes(),
+        fs::OpenOptions::new().create(true).truncate(true),
+    )
+    .map_err(|error| error.to_string())?;
     crate::atomic_replace::replace_file(&tmp, &path).map_err(|error| error.to_string())
 }
 
@@ -431,6 +437,9 @@ impl LiveDashTrack {
                 "finish" => break,
                 _ => return Err(control_stop_error(control)),
             }
+            if self.remaining.is_some_and(|seconds| seconds <= 0.0) {
+                break;
+            }
             let range = track.media_ranges[media_index];
             let seen_key = (live_dash_url_key(url), range);
             if !pending_period_reset
@@ -478,6 +487,9 @@ impl LiveDashTrack {
                     }
                     return Err(error);
                 }
+            }
+            if let Some(seconds) = &mut self.remaining {
+                *seconds -= duration.max(0.0);
             }
             if pending_period_reset {
                 self.seen.clear();
@@ -680,6 +692,7 @@ pub(super) fn download_live_dash(
     preferred_variant_id: &str,
     download_subtitles: bool,
     preferred_audio: &str,
+    live_max_minutes: u64,
     vod: &mut DashCheckpoint,
 ) -> Result<PathBuf, String> {
     let audio_dir = task_dir.join("audio");
@@ -704,6 +717,28 @@ pub(super) fn download_live_dash(
             Vec::new(),
         )
     });
+    // 每次保存取当前状态，不让长生命周期的闭包占用录制中的可变借用。
+    macro_rules! checkpoint {
+        () => {
+            save_live_dash_state(
+                task_dir,
+                &primary_active,
+                &audio_active,
+                &first_period,
+                &cursors,
+                &choices,
+                (&primary, &audio),
+                &subtitles,
+            )
+            .map_err(|error| format!("DASH 直播断点保存失败：{error}"))?
+        };
+    }
+    if live_max_minutes > 0 {
+        for track in [&mut primary, &mut audio] {
+            track.remaining =
+                Some(live_max_minutes as f64 * 60.0 - track.durations.iter().sum::<f64>());
+        }
+    }
     let clock_offset = manifest.clock_offset;
     if !cursors.is_empty() {
         if let Ok(mut anchored) = parse_mpd_for_recording(
@@ -722,25 +757,25 @@ pub(super) fn download_live_dash(
         match read_control(control).as_str() {
             "cancel" => return Err("canceled".into()),
             "pause" => {
-                let _ = save_live_dash_state(
-                    task_dir,
-                    &primary_active,
-                    &audio_active,
-                    &first_period,
-                    &cursors,
-                    &choices,
-                    (&primary, &audio),
-                    &subtitles,
-                );
+                checkpoint!();
                 return Err("paused".into());
             }
             "finish" => break,
             _ => {}
         }
-        let primary_start = live_period_begin(&manifest.periods, primary_active.as_ref())?;
+        // 主轨先写入断点，达到时限时音轨仍可能因暂停或请求失败而没有录完。
+        // 恢复时只补当前清单中截至主轨最后一个 Period 的音频，不等待直播刷新。
+        let primary_capped = primary.remaining.is_some_and(|seconds| seconds <= 0.0);
         let has_secondary = choices.as_ref().is_some_and(|(_, sec)| sec.is_some());
+        if primary_capped && (!has_secondary || audio.remaining.is_some_and(|s| s <= 0.0)) {
+            break;
+        }
+        let primary_start = live_period_begin(&manifest.periods, primary_active.as_ref())?;
         let audio_start = if has_secondary {
-            live_period_begin(&manifest.periods, audio_active.as_ref())?
+            live_period_begin(
+                &manifest.periods,
+                audio_active.as_ref().or(first_period.as_ref()),
+            )?
         } else {
             primary_start
         };
@@ -751,16 +786,7 @@ pub(super) fn download_live_dash(
             match read_control(control).as_str() {
                 "cancel" => return Err("canceled".into()),
                 "pause" => {
-                    let _ = save_live_dash_state(
-                        task_dir,
-                        &primary_active,
-                        &audio_active,
-                        &first_period,
-                        &cursors,
-                        &choices,
-                        (&primary, &audio),
-                        &subtitles,
-                    );
+                    checkpoint!();
                     return Err("paused".into());
                 }
                 "finish" => break,
@@ -769,6 +795,9 @@ pub(super) fn download_live_dash(
             let primary_same_period = primary_active
                 .as_ref()
                 .is_some_and(|old| period.same_as(old));
+            if primary_capped && index >= primary_start && !primary_same_period {
+                break;
+            }
             let audio_same_period = audio_active.as_ref().is_some_and(|old| period.same_as(old));
             if manifest.expired_periods.contains(&index)
                 || (manifest.before_start_window_periods.contains(&index)
@@ -778,7 +807,7 @@ pub(super) fn download_live_dash(
                 continue;
             }
             let current_has_secondary = choices.as_ref().is_some_and(|(_, sec)| sec.is_some());
-            let do_primary = index >= primary_start;
+            let do_primary = !primary_capped && index >= primary_start;
             let do_audio = !audio_blocked
                 && (choices.is_none() || (current_has_secondary && index >= audio_start));
             if !do_primary && !do_audio {
@@ -873,30 +902,12 @@ pub(super) fn download_live_dash(
                         return Err("canceled".into());
                     }
                     if error == "paused" || read_control(control) == "pause" {
-                        let _ = save_live_dash_state(
-                            task_dir,
-                            &primary_active,
-                            &audio_active,
-                            &first_period,
-                            &cursors,
-                            &choices,
-                            (&primary, &audio),
-                            &subtitles,
-                        );
+                        checkpoint!();
                         return Err("paused".into());
                     }
                     if !primary.files.is_empty() || !audio.files.is_empty() || !subtitles.is_empty()
                     {
-                        let _ = save_live_dash_state(
-                            task_dir,
-                            &primary_active,
-                            &audio_active,
-                            &first_period,
-                            &cursors,
-                            &choices,
-                            (&primary, &audio),
-                            &subtitles,
-                        );
+                        checkpoint!();
                     }
                     return Err(error);
                 }
@@ -910,30 +921,12 @@ pub(super) fn download_live_dash(
                         return Err("canceled".into());
                     }
                     if error == "paused" || read_control(control) == "pause" {
-                        let _ = save_live_dash_state(
-                            task_dir,
-                            &primary_active,
-                            &audio_active,
-                            &first_period,
-                            &cursors,
-                            &choices,
-                            (&primary, &audio),
-                            &subtitles,
-                        );
+                        checkpoint!();
                         return Err("paused".into());
                     }
                     if !primary.files.is_empty() || !audio.files.is_empty() || !subtitles.is_empty()
                     {
-                        let _ = save_live_dash_state(
-                            task_dir,
-                            &primary_active,
-                            &audio_active,
-                            &first_period,
-                            &cursors,
-                            &choices,
-                            (&primary, &audio),
-                            &subtitles,
-                        );
+                        checkpoint!();
                     }
                     return Err(error);
                 }
@@ -1034,16 +1027,7 @@ pub(super) fn download_live_dash(
                             return Err("canceled".into());
                         }
                         if error == "paused" || read_control(control) == "pause" {
-                            let _ = save_live_dash_state(
-                                task_dir,
-                                &primary_active,
-                                &audio_active,
-                                &first_period,
-                                &cursors,
-                                &choices,
-                                (&primary, &audio),
-                                &subtitles,
-                            );
+                            checkpoint!();
                             return Err("paused".into());
                         }
                         if read_control(control) == "finish" {
@@ -1054,16 +1038,7 @@ pub(super) fn download_live_dash(
                             || !audio.files.is_empty()
                             || !subtitles.is_empty()
                         {
-                            let _ = save_live_dash_state(
-                                task_dir,
-                                &primary_active,
-                                &audio_active,
-                                &first_period,
-                                &cursors,
-                                &choices,
-                                (&primary, &audio),
-                                &subtitles,
-                            );
+                            checkpoint!();
                         }
                         return Err(error);
                     }
@@ -1134,16 +1109,7 @@ pub(super) fn download_live_dash(
                                 return Err("canceled".into());
                             }
                             if error == "paused" || read_control(control) == "pause" {
-                                let _ = save_live_dash_state(
-                                    task_dir,
-                                    &primary_active,
-                                    &audio_active,
-                                    &first_period,
-                                    &cursors,
-                                    &choices,
-                                    (&primary, &audio),
-                                    &subtitles,
-                                );
+                                checkpoint!();
                                 return Err("paused".into());
                             }
                             if read_control(control) == "finish" {
@@ -1154,16 +1120,7 @@ pub(super) fn download_live_dash(
                                 || !audio.files.is_empty()
                                 || !subtitles.is_empty()
                             {
-                                let _ = save_live_dash_state(
-                                    task_dir,
-                                    &primary_active,
-                                    &audio_active,
-                                    &first_period,
-                                    &cursors,
-                                    &choices,
-                                    (&primary, &audio),
-                                    &subtitles,
-                                );
+                                checkpoint!();
                             }
                             return Err(error);
                         }
@@ -1208,37 +1165,24 @@ pub(super) fn download_live_dash(
                 }
             }
             if appended_any || subtitles_changed {
-                let _ = save_live_dash_state(
-                    task_dir,
-                    &primary_active,
-                    &audio_active,
-                    &first_period,
-                    &cursors,
-                    &choices,
-                    (&primary, &audio),
-                    &subtitles,
-                );
+                checkpoint!();
+            }
+            if primary.remaining.is_some_and(|seconds| seconds <= 0.0)
+                && (index >= primary_start || audio.remaining.is_some_and(|s| s <= 0.0))
+            {
+                break;
             }
         }
         match read_control(control).as_str() {
             "cancel" => return Err("canceled".into()),
             "pause" => {
-                let _ = save_live_dash_state(
-                    task_dir,
-                    &primary_active,
-                    &audio_active,
-                    &first_period,
-                    &cursors,
-                    &choices,
-                    (&primary, &audio),
-                    &subtitles,
-                );
+                checkpoint!();
                 return Err("paused".into());
             }
             "finish" => break,
             _ => {}
         }
-        if !manifest.dynamic {
+        if !manifest.dynamic || primary.remaining.is_some_and(|seconds| seconds <= 0.0) {
             break;
         }
         let wait = minimum_update_period(&xml).unwrap_or(3.0).clamp(0.4, 8.0);
@@ -1249,16 +1193,7 @@ pub(super) fn download_live_dash(
                 "run" => {}
                 "cancel" => return Err("canceled".into()),
                 "pause" => {
-                    let _ = save_live_dash_state(
-                        task_dir,
-                        &primary_active,
-                        &audio_active,
-                        &first_period,
-                        &cursors,
-                        &choices,
-                        (&primary, &audio),
-                        &subtitles,
-                    );
+                    checkpoint!();
                     return Err("paused".into());
                 }
                 "finish" => {
@@ -1280,16 +1215,7 @@ pub(super) fn download_live_dash(
             "run" => {}
             "cancel" => return Err("canceled".into()),
             "pause" => {
-                let _ = save_live_dash_state(
-                    task_dir,
-                    &primary_active,
-                    &audio_active,
-                    &first_period,
-                    &cursors,
-                    &choices,
-                    (&primary, &audio),
-                    &subtitles,
-                );
+                checkpoint!();
                 return Err("paused".into());
             }
             "finish" => break,
@@ -1312,29 +1238,11 @@ pub(super) fn download_live_dash(
                     return Err("canceled".into());
                 }
                 if error == "paused" || read_control(control) == "pause" {
-                    let _ = save_live_dash_state(
-                        task_dir,
-                        &primary_active,
-                        &audio_active,
-                        &first_period,
-                        &cursors,
-                        &choices,
-                        (&primary, &audio),
-                        &subtitles,
-                    );
+                    checkpoint!();
                     return Err("paused".into());
                 }
                 if !primary.files.is_empty() || !audio.files.is_empty() || !subtitles.is_empty() {
-                    let _ = save_live_dash_state(
-                        task_dir,
-                        &primary_active,
-                        &audio_active,
-                        &first_period,
-                        &cursors,
-                        &choices,
-                        (&primary, &audio),
-                        &subtitles,
-                    );
+                    checkpoint!();
                 }
                 return Err(error);
             }
@@ -1353,19 +1261,29 @@ pub(super) fn download_live_dash(
     if primary.durations.is_empty() {
         return Err("DASH representation produced no segments".into());
     }
+    if primary.remaining.is_some_and(|seconds| seconds <= 0.0)
+        && choices.as_ref().is_some_and(|(_, sec)| sec.is_some())
+        && audio.durations.is_empty()
+        && read_control(control) != "finish"
+    {
+        return Err("DASH 直播已达到录制时限，但未获取到选定音轨，请重试".into());
+    }
     primary.write_playlist(task_dir)?;
+    let mut matroska = choices.as_ref().is_some_and(|(track, _)| is_webm(track));
     let merged_audio = if audio.durations.is_empty() {
         None
     } else {
         audio.write_playlist(&audio_dir)?;
-        crate::http_engine::write_media_merging(&task_dir.join("progress.json"));
-        let output = audio_dir.join("merged.m4a");
-        crate::media::merge::merge_with_ffmpeg_opts(&audio_dir, &output, control, false)?;
-        Some(output)
+        let webm = choices
+            .as_ref()
+            .and_then(|(_, track)| track.as_ref())
+            .is_some_and(is_webm);
+        matroska |= webm;
+        Some(merge_dash_audio(task_dir, control, webm)?)
     };
     finish_dash(
         task_dir,
-        false,
+        matroska,
         merged_audio.map(|path| (path, live_av_offset(&primary, &audio))),
         subtitles,
         headers,

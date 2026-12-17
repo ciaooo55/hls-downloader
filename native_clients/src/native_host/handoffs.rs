@@ -18,19 +18,17 @@ impl<B: HostBackend> NativeHostSession<B> {
         if !request_id.is_empty() {
             if let Some(existing) = self
                 .core
-                .query_handoffs(None, Some(request_id), false)?
+                .query_handoffs(None, Some(request_id), false)
+                .map_err(precommit_transport_error)?
                 .into_iter()
                 .filter_map(|encoded| serde_json::from_str::<Handoff>(&encoded).ok())
                 .next_back()
             {
                 self.ensure_presenter_for_handoff(&existing)?;
-                let task = existing.task_id.as_deref().and_then(|task_id| {
-                    self.core
-                        .snapshot_tasks()
-                        .ok()?
-                        .into_iter()
-                        .find(|item| item.task_id == task_id)
-                });
+                let task = existing
+                    .task_id
+                    .as_deref()
+                    .and_then(|task_id| self.core.get_task(task_id).ok().flatten());
                 return Ok(
                     json!({"ok": true, "handoff": public_handoff(&existing, task.as_ref())}),
                 );
@@ -38,7 +36,9 @@ impl<B: HostBackend> NativeHostSession<B> {
         } else {
             // Confirm the Core pipe is still live before admitting or launching UI,
             // so a stale session after tray Shutdown cannot spawn an orphan UI.
-            self.core.confirm_live()?;
+            self.core
+                .confirm_live()
+                .map_err(precommit_transport_error)?;
         }
 
         let owned_credential_ref = self.persist_browser_context(payload)?;
@@ -102,13 +102,10 @@ impl<B: HostBackend> NativeHostSession<B> {
             }
         }
         self.ensure_presenter_for_handoff(&admitted)?;
-        let task = admitted.task_id.as_deref().and_then(|task_id| {
-            self.core
-                .snapshot_tasks()
-                .ok()?
-                .into_iter()
-                .find(|item| item.task_id == task_id)
-        });
+        let task = admitted
+            .task_id
+            .as_deref()
+            .and_then(|task_id| self.core.get_task(task_id).ok().flatten());
         let response = public_handoff(&admitted, task.as_ref());
         Ok(json!({"ok": true, "handoff": response}))
     }
@@ -116,6 +113,9 @@ impl<B: HostBackend> NativeHostSession<B> {
     pub(super) fn download(&mut self, message: &Value) -> Result<Value, String> {
         let payload = resource_payload(message)?;
         let offer = parse_offer(payload, false)?;
+        self.core
+            .confirm_live()
+            .map_err(precommit_transport_error)?;
         let owned_credential_ref = self.persist_browser_context(payload)?;
         let filename = filename(payload, &offer.url);
         let snapshot = self.create_download_task(
@@ -264,11 +264,7 @@ impl<B: HostBackend> NativeHostSession<B> {
             self.handoff(id)?
         };
         let task = match handoff.task_id.as_deref() {
-            Some(task_id) => self
-                .core
-                .snapshot_tasks()?
-                .into_iter()
-                .find(|item| item.task_id == task_id),
+            Some(task_id) => self.core.get_task(task_id)?,
             None => None,
         };
         Ok(json!({"ok": true, "handoff": public_handoff(&handoff, task.as_ref())}))

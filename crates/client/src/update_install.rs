@@ -1,4 +1,4 @@
-//! Verified MSI execution and result reporting, independent of download engines.
+//! Verified EXE execution and result reporting, independent of download engines.
 use serde::{Deserialize, Serialize};
 #[cfg(windows)]
 use std::ffi::OsStr;
@@ -40,21 +40,21 @@ fn verify_package_identity(
         || !path
             .to_string_lossy()
             .to_ascii_lowercase()
-            .ends_with(".msi")
+            .ends_with(".exe")
     {
-        return Err("升级安装包不是有效的 MSI 文件".into());
+        return Err("升级安装包不是有效的 EXE 文件".into());
     }
     #[cfg(windows)]
     {
         verify_installer_authenticode(path, package)?;
-        let identity = read_msi_identity(path)?;
+        let identity = read_exe_identity(path)?;
         validate_installer_identity_fields(&identity, expected_version)?;
         Ok(identity)
     }
     #[cfg(not(windows))]
     {
         let _ = (expected_version, package);
-        Err("MSI 身份校验只适用于 Windows".into())
+        Err("EXE 身份校验只适用于 Windows".into())
     }
 }
 
@@ -70,9 +70,9 @@ pub fn launch_update_helper(
     if !identity.per_user {
         return Err("升级包不是当前产品使用的每用户安装方式".into());
     }
-    let source = locate_updater_executable()?;
-    let mut source =
-        std::fs::File::open(source).map_err(|error| format!("打开独立更新助手失败: {error}"))?;
+    let source_path = locate_updater_executable()?;
+    let mut source = std::fs::File::open(&source_path)
+        .map_err(|error| format!("打开独立更新助手失败: {error}"))?;
     let mut attempt = 0u32;
     let (helper_path, mut copy) = loop {
         let candidate = path.with_file_name(format!(
@@ -94,6 +94,14 @@ pub fn launch_update_helper(
         let _ = std::fs::remove_file(&helper_path);
         return Err(format!("准备独立更新助手失败: {error}"));
     }
+    // 即使在开发或旧构建中使用动态 CRT，也把同目录的 vcruntime140.dll 一并复制到临时目录兜底。
+    if let Some(source_dir) = source_path.parent() {
+        let runtime_src = source_dir.join("vcruntime140.dll");
+        if runtime_src.is_file() {
+            let runtime_dst = helper_path.with_file_name("vcruntime140.dll");
+            let _ = std::fs::copy(&runtime_src, &runtime_dst);
+        }
+    }
     let log_path = path.with_extension("install.log");
     let result_path = update_root().join("last-install-result.json");
     let install_root = std::env::current_exe()
@@ -109,7 +117,7 @@ pub fn launch_update_helper(
         .unwrap_or_default();
     let mut command = std::process::Command::new(&helper_path);
     command
-        .arg("--msi")
+        .arg("--installer")
         .arg(path)
         .arg("--version")
         .arg(expected_version)
@@ -142,18 +150,6 @@ pub fn launch_update_helper(
         log_path,
         result_path,
     })
-}
-
-fn msiexec_args(path: &Path, log_path: &Path) -> Vec<std::ffi::OsString> {
-    vec![
-        "/i".into(),
-        path.as_os_str().to_owned(),
-        "/passive".into(),
-        "/norestart".into(),
-        "REBOOT=ReallySuppress".into(),
-        "/L*v".into(),
-        log_path.as_os_str().to_owned(),
-    ]
 }
 
 fn locate_updater_executable() -> Result<PathBuf, String> {
@@ -503,126 +499,61 @@ mod signer_policy {
 }
 
 #[cfg(windows)]
-fn read_msi_identity(path: &Path) -> Result<InstallerIdentity, String> {
-    Ok(InstallerIdentity {
-        product_name: read_msi_property(path, "ProductName")?,
-        product_version: read_msi_property(path, "ProductVersion")?,
-        upgrade_code: read_msi_property(path, "UpgradeCode")?,
-        per_user: msi_is_per_user(path)?,
-    })
-}
-
-#[cfg(windows)]
-fn read_msi_property(path: &Path, property: &str) -> Result<String, String> {
-    read_optional_msi_property(path, property)?.ok_or_else(|| format!("MSI 缺少 {property}"))
-}
-
-#[cfg(windows)]
-fn read_optional_msi_property(path: &Path, property: &str) -> Result<Option<String>, String> {
+fn read_exe_identity(path: &Path) -> Result<InstallerIdentity, String> {
     use std::os::windows::ffi::OsStrExt;
-    use windows_sys::Win32::System::ApplicationInstallationAndServicing::{
-        MsiCloseHandle, MsiDatabaseOpenViewW, MsiOpenDatabaseW, MsiRecordGetStringW,
-        MsiViewExecute, MsiViewFetch, MSIHANDLE,
+    use windows_sys::Win32::Storage::FileSystem::{
+        GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW,
     };
-    const ERROR_SUCCESS: u32 = 0;
-    const ERROR_MORE_DATA: u32 = 234;
-
-    if property.contains('\0') {
-        return Err("MSI 属性名包含无效空字符".into());
+    let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+    // SAFETY: wide is a NUL-terminated path. The handle output is unused.
+    let size = unsafe { GetFileVersionInfoSizeW(wide.as_ptr(), std::ptr::null_mut()) };
+    if size == 0 || size > 1024 * 1024 {
+        return Err("安装包缺少有效的版本资源".into());
     }
-    let path_wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
-    if path_wide[..path_wide.len() - 1].contains(&0) {
-        return Err("MSI 路径包含无效空字符".into());
+    let mut data = vec![0u32; (size as usize).div_ceil(4)];
+    // SAFETY: data is DWORD aligned and contains at least size writable bytes.
+    if unsafe { GetFileVersionInfoW(wide.as_ptr(), 0, size, data.as_mut_ptr().cast()) } == 0 {
+        return Err("无法读取安装包版本资源".into());
     }
-    let mut database: MSIHANDLE = 0;
-    // SAFETY: `path_wide` is a valid NUL-terminated UTF-16 path with no interior NULs, `null()` is
-    // the Win32 `MSIDBOPEN_READONLY` (`(LPCWSTR)0`) persistence constant, and `&mut database`
-    // receives an `MSIHANDLE` closed unconditionally at the end of this function.
-    let opened = unsafe { MsiOpenDatabaseW(path_wide.as_ptr(), std::ptr::null(), &mut database) };
-    if opened != ERROR_SUCCESS {
-        return Err(format!("无法读取 MSI 数据库（错误 {opened}）"));
-    }
-    let query = format!(
-        "SELECT `Value` FROM `Property` WHERE `Property`='{}'",
-        property.replace('\'', "''")
-    );
-    let query_wide: Vec<u16> = OsStr::new(&query).encode_wide().chain(Some(0)).collect();
-    let mut view: MSIHANDLE = 0;
-    let result = (|| {
-        // SAFETY: `database` is an open read-only `MSIHANDLE`, `query_wide` is a NUL-terminated
-        // UTF-16 SQL query without interior NULs, and `&mut view` receives an `MSIHANDLE` closed below.
-        let status = unsafe { MsiDatabaseOpenViewW(database, query_wide.as_ptr(), &mut view) };
-        if status != ERROR_SUCCESS {
-            return Err(format!("无法读取 MSI {property}（错误 {status}）"));
+    let query = |key: &str, binary: bool| -> Result<&[u16], String> {
+        let name: Vec<u16> = OsStr::new(key).encode_wide().chain(Some(0)).collect();
+        let mut value = std::ptr::null_mut();
+        let mut len = 0;
+        // SAFETY: data remains alive for the entire query and both outputs are writable.
+        let ok =
+            unsafe { VerQueryValueW(data.as_ptr().cast(), name.as_ptr(), &mut value, &mut len) };
+        // Translation is sized in bytes. String values are sized in UTF-16 units.
+        let count = if binary { len / 2 } else { len } as usize;
+        let start = value as usize;
+        let end = data.as_ptr() as usize + size as usize;
+        if ok == 0
+            || start < data.as_ptr() as usize
+            || start % 2 != 0
+            || count == 0
+            || count > end.saturating_sub(start) / 2
+        {
+            return Err(format!("安装包缺少有效的 {key}"));
         }
-        // SAFETY: `view` is the open `MSIHANDLE` returned by `MsiDatabaseOpenViewW`; `0` indicates
-        // no parameter record is bound.
-        let status = unsafe { MsiViewExecute(view, 0) };
-        if status != ERROR_SUCCESS {
-            return Err(format!("无法执行 MSI {property} 查询（错误 {status}）"));
-        }
-        let mut record: MSIHANDLE = 0;
-        // SAFETY: `view` has been executed and `&mut record` is a valid out-pointer for the fetched
-        // `MSIHANDLE`, closed unconditionally when `status == ERROR_SUCCESS`.
-        let status = unsafe { MsiViewFetch(view, &mut record) };
-        if status == windows_sys::Win32::Foundation::ERROR_NO_MORE_ITEMS {
-            return Ok(None);
-        }
-        if status != ERROR_SUCCESS {
-            return Err(format!("无法读取 MSI {property} 记录（错误 {status}）"));
-        }
-        let value = (|| {
-            let mut required = 0u32;
-            let mut empty = 0u16;
-            // SAFETY: Per `MsiRecordGetStringW` contract, passing a non-null 1-`WCHAR` buffer
-            // (`&mut empty`) with `required == 0` writes only the NUL terminator to `empty` and
-            // stores the character count (excluding NUL) in `required`.
-            let first = unsafe { MsiRecordGetStringW(record, 1, &mut empty, &mut required) };
-            if first != ERROR_MORE_DATA && first != ERROR_SUCCESS {
-                return Err(format!("无法读取 MSI {property}（错误 {first}）"));
-            }
-            // Only short identity and installation-context properties are read here.
-            if required > u32::from(u16::MAX) {
-                return Err(format!("MSI {property} 属性过长"));
-            }
-            let mut buffer = vec![0u16; required as usize + 1];
-            let mut capacity = buffer.len() as u32;
-            // SAFETY: `buffer` has `capacity` (`required + 1`) writable `u16` elements for the
-            // string plus trailing NUL, and `record` is live.
-            let status =
-                unsafe { MsiRecordGetStringW(record, 1, buffer.as_mut_ptr(), &mut capacity) };
-            if status != ERROR_SUCCESS {
-                return Err(format!("无法读取 MSI {property}（错误 {status}）"));
-            }
-            let written = (capacity as usize).min(buffer.len());
-            Ok(String::from_utf16_lossy(&buffer[..written]))
-        })();
-        // SAFETY: `record` was returned by a succeeded `MsiViewFetch` and is closed once here.
-        unsafe { MsiCloseHandle(record) };
-        value.map(Some)
-    })();
-    if view != 0 {
-        // SAFETY: `view` is a live `MSIHANDLE` opened by `MsiDatabaseOpenViewW` and closed once.
-        unsafe { MsiCloseHandle(view) };
-    }
-    // SAFETY: `database` is a live `MSIHANDLE` opened by `MsiOpenDatabaseW` and closed once.
-    unsafe { MsiCloseHandle(database) };
-    result
-}
-
-#[cfg(windows)]
-fn msi_is_per_user(path: &Path) -> Result<bool, String> {
-    let all_users = read_optional_msi_property(path, "ALLUSERS")?;
-    let per_user = read_optional_msi_property(path, "MSIINSTALLPERUSER")?;
-    Ok(msi_properties_are_per_user(
-        all_users.as_deref(),
-        per_user.as_deref(),
-    ))
-}
-
-#[cfg(any(windows, test))]
-fn msi_properties_are_per_user(all_users: Option<&str>, per_user: Option<&str>) -> bool {
-    matches!(all_users, None | Some("")) || (all_users == Some("2") && per_user == Some("1"))
+        // SAFETY: the aligned range is inside data, which outlives the returned slice.
+        Ok(unsafe { std::slice::from_raw_parts(value.cast::<u16>(), count) })
+    };
+    let [lang, page, ..] = query(r"\VarFileInfo\Translation", true)? else {
+        return Err("安装包版本资源缺少语言信息".into());
+    };
+    let property = |key: &str| {
+        let text = query(
+            &format!(r"\StringFileInfo\{lang:04x}{page:04x}\{key}"),
+            false,
+        )?;
+        String::from_utf16(text.strip_suffix(&[0]).unwrap_or(text))
+            .map_err(|_| format!("安装包 {key} 编码无效"))
+    };
+    Ok(InstallerIdentity {
+        product_name: property("ProductName")?,
+        product_version: property("ProductVersion")?,
+        upgrade_code: property("UpgradeCode")?,
+        per_user: property("InstallScope")? == "perUser",
+    })
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -636,7 +567,7 @@ pub struct InstallResult {
 
 #[derive(Debug)]
 struct HelperArgs {
-    msi: PathBuf,
+    installer: PathBuf,
     version: String,
     core_pid: u32,
     workbench_pid: u32,
@@ -647,13 +578,13 @@ struct HelperArgs {
 }
 
 #[cfg(windows)]
-fn lock_update_package(msi: &Path) -> Result<std::fs::File, String> {
+fn lock_update_package(installer: &Path) -> Result<std::fs::File, String> {
     use std::os::windows::fs::OpenOptionsExt;
     use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ;
     std::fs::OpenOptions::new()
         .read(true)
         .share_mode(FILE_SHARE_READ)
-        .open(msi)
+        .open(installer)
         .map_err(|error| format!("无法锁定升级安装包: {error}"))
 }
 
@@ -661,15 +592,15 @@ pub fn run_update_helper(args: impl IntoIterator<Item = OsString>) -> Result<u8,
     run_helper(args, None::<fn(&Path) -> Result<(), String>>)
 }
 
-/// Adds a caller check before the mandatory release signer and MSI identity checks.
+/// Adds a caller check before the mandatory release signer and EXE identity checks.
 pub fn run_update_helper_with_verifier<F>(
     args: impl IntoIterator<Item = OsString>,
-    verify_msi: F,
+    verify_installer: F,
 ) -> Result<u8, String>
 where
     F: FnOnce(&Path) -> Result<(), String>,
 {
-    run_helper(args, Some(verify_msi))
+    run_helper(args, Some(verify_installer))
 }
 
 fn run_helper<F>(
@@ -707,14 +638,14 @@ where
             }
         },
         wait_for_product_shutdown,
-        run_msiexec,
+        run_exe_installer,
         restart_workbench,
     )
 }
 
 fn run_update_helper_with_hooks<G, V, I, W, R, S>(
     args: &HelperArgs,
-    verify_msi: V,
+    verify_installer: V,
     verify_identity: I,
     mut wait_shutdown: W,
     run_installer: R,
@@ -729,15 +660,15 @@ where
 {
     let mut shutdown_attempted = false;
     let outcome: Result<u8, String> = (|| {
-        // Keep the verified package locked until msiexec has returned, including during shutdown.
-        let package = verify_msi(&args.msi)?;
-        let identity = verify_identity(&args.msi, &args.version, &package)?;
+        // Keep the verified package locked until the installer has returned, including during shutdown.
+        let package = verify_installer(&args.installer)?;
+        let identity = verify_identity(&args.installer, &args.version, &package)?;
         if !identity.per_user {
             return Err("升级包安装上下文不是每用户安装".into());
         }
         shutdown_attempted = true;
         wait_shutdown(args)?;
-        let exit_code = run_installer(&args.msi, &args.log)?;
+        let exit_code = run_installer(&args.installer, &args.log)?;
         let (status, message) = installer_exit_status(exit_code);
         let result = InstallResult {
             version: args.version.clone(),
@@ -807,7 +738,7 @@ fn parse_helper_args(args: impl IntoIterator<Item = OsString>) -> Result<HelperA
             .map_err(|_| format!("更新助手参数 {name} 不是有效进程号"))
     };
     Ok(HelperArgs {
-        msi: PathBuf::from(value("--msi")?),
+        installer: PathBuf::from(value("--installer")?),
         version: value("--version")?.to_string_lossy().into_owned(),
         core_pid: number("--core-pid")?,
         workbench_pid: number("--workbench-pid")?,
@@ -818,69 +749,23 @@ fn parse_helper_args(args: impl IntoIterator<Item = OsString>) -> Result<HelperA
     })
 }
 
-fn run_msiexec(path: &Path, log_path: &Path) -> Result<i32, String> {
-    run_installer_with(
-        || run_msiexec_once(&msiexec_args(path, log_path)),
-        || std::thread::sleep(Duration::from_secs(10)),
-    )
-}
-
-#[cfg(windows)]
-fn msiexec_command(args: &[OsString]) -> Result<std::process::Command, String> {
-    use std::os::windows::ffi::OsStringExt;
-    use windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW;
-    let mut directory = vec![0u16; 32768];
-    // SAFETY: `directory` provides `directory.len()` writable `u16` units; `GetSystemDirectoryW`
-    // returns `0` on failure or `>= directory.len()` if truncated, both rejected below.
-    let length =
-        unsafe { GetSystemDirectoryW(directory.as_mut_ptr(), directory.len() as u32) } as usize;
-    if length == 0 || length >= directory.len() {
-        return Err("无法定位系统 Windows Installer".into());
+fn run_exe_installer(path: &Path, log_path: &Path) -> Result<i32, String> {
+    if !path.is_absolute() {
+        return Err("升级安装包必须使用绝对路径".into());
     }
-    let path = PathBuf::from(OsString::from_wide(&directory[..length])).join("msiexec.exe");
-    let mut command = std::process::Command::new(path);
-    command.args(args);
-    Ok(command)
-}
-
-#[cfg(windows)]
-fn run_msiexec_once(args: &[OsString]) -> Result<i32, String> {
-    let status = msiexec_command(args)?
-        .status()
-        .map_err(|error| format!("启动 Windows Installer 失败: {error}"))?;
-    Ok(status.code().unwrap_or(-1))
-}
-
-#[cfg(not(windows))]
-fn run_msiexec_once(args: &[OsString]) -> Result<i32, String> {
-    let status = std::process::Command::new("msiexec.exe")
-        .args(args)
+    let status = std::process::Command::new(path)
+        .arg("/S")
         .status()
         .map_err(|error| format!("运行覆盖安装失败: {error}"))?;
-    Ok(status.code().unwrap_or(-1))
-}
-
-fn run_installer_with(
-    mut run: impl FnMut() -> Result<i32, String>,
-    mut wait: impl FnMut(),
-) -> Result<i32, String> {
-    for attempt in 0..4 {
-        let exit_code = run()?;
-        if exit_code != 1618 || attempt == 3 {
-            return Ok(exit_code);
-        }
-        wait();
-    }
-    unreachable!()
+    let code = status.code().unwrap_or(-1);
+    let _ = std::fs::write(log_path, format!("{}: {code}\n", path.display()));
+    Ok(code)
 }
 
 fn installer_exit_status(exit_code: i32) -> (&'static str, &'static str) {
     match exit_code {
-        1602 => ("failed", "已取消升级安装，原版本将重新启动"),
         0 => ("success", "HLS Downloader 已完成覆盖升级"),
-        3010 | 1641 => ("success", "覆盖升级已完成，Windows 稍后需要重新启动"),
-        1618 => ("failed", "另一项 Windows 安装仍在进行，请稍后重试"),
-        1603 => ("failed", "Windows Installer 未能完成升级，请查看安装日志"),
+        1 => ("failed", "已取消升级安装，原版本将重新启动"),
         _ => ("failed", "覆盖升级未完成，请查看安装日志"),
     }
 }

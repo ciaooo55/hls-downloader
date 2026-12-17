@@ -52,14 +52,6 @@ pub enum CorePipeRequest {
         request_id: u64,
         embed: PlayerEmbed,
     },
-    Crawl {
-        request_id: u64,
-        request: crate::CrawlRequest,
-    },
-    PreviewZip {
-        request_id: u64,
-        source: String,
-    },
     Hello {
         protocol: String,
         version: u32,
@@ -173,8 +165,6 @@ impl CorePipeRequest {
             Self::CastControl { request_id, .. }
             | Self::PlayerControl { request_id, .. }
             | Self::PlayerEmbed { request_id, .. }
-            | Self::Crawl { request_id, .. }
-            | Self::PreviewZip { request_id, .. }
             | Self::Command { request_id, .. }
             | Self::Snapshot { request_id }
             | Self::ListTasks { request_id, .. }
@@ -206,8 +196,6 @@ impl std::fmt::Debug for CorePipeRequest {
             Self::CastControl { .. } => "CastControl",
             Self::PlayerControl { .. } => "PlayerControl",
             Self::PlayerEmbed { .. } => "PlayerEmbed",
-            Self::Crawl { .. } => "Crawl",
-            Self::PreviewZip { .. } => "PreviewZip",
             Self::Hello { .. } => "Hello",
             Self::Command { .. } => "Command",
             Self::Snapshot { .. } => "Snapshot",
@@ -243,14 +231,6 @@ pub enum CorePipeResponse {
     EventBatch {
         request_id: u64,
         batch: EventBatch,
-    },
-    Crawl {
-        request_id: u64,
-        projects: Vec<crate::CrawlProject>,
-    },
-    ZipPreview {
-        request_id: u64,
-        preview: crate::ZipPreview,
     },
     Hello {
         protocol: String,
@@ -314,10 +294,6 @@ pub enum CorePipeResponse {
         queue_profiles: Vec<crate::QueueProfile>,
         #[serde(default)]
         site_rules: String,
-        #[serde(default)]
-        av_scan_enabled: bool,
-        #[serde(default)]
-        av_scan_command: String,
         #[serde(default)]
         download_dir: String,
         #[serde(default)]
@@ -393,10 +369,6 @@ pub enum CorePipeResponse {
         #[serde(default)]
         reduce_motion: bool,
         #[serde(default)]
-        harvest_minimum_bytes: u64,
-        #[serde(default = "default_true")]
-        av_scan_fail_on_threat: bool,
-        #[serde(default)]
         preferred_cast_device_id: String,
         #[serde(default = "default_task_sort")]
         task_sort: String,
@@ -433,8 +405,6 @@ impl CorePipeResponse {
         match self {
             Self::TaskPage { request_id, .. }
             | Self::EventBatch { request_id, .. }
-            | Self::Crawl { request_id, .. }
-            | Self::ZipPreview { request_id, .. }
             | Self::Events { request_id, .. }
             | Self::Snapshot { request_id, .. }
             | Self::Capabilities { request_id, .. }
@@ -455,8 +425,6 @@ impl std::fmt::Debug for CorePipeResponse {
         f.write_str(match self {
             Self::TaskPage { .. } => "TaskPage",
             Self::EventBatch { .. } => "EventBatch",
-            Self::Crawl { .. } => "Crawl",
-            Self::ZipPreview { .. } => "ZipPreview",
             Self::Hello { .. } => "Hello",
             Self::Events { .. } => "Events",
             Self::Snapshot { .. } => "Snapshot",

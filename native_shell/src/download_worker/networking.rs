@@ -3,24 +3,6 @@
 use super::*;
 
 impl CoreCoordinator {
-    pub(crate) fn metadata_spec(&self, url: &str) -> Result<TaskSpec, String> {
-        self.metadata_spec_with_explicit_proxy(url)
-            .map(|(spec, _)| spec)
-    }
-
-    pub(crate) fn metadata_spec_with_explicit_proxy(
-        &self,
-        url: &str,
-    ) -> Result<(TaskSpec, String), String> {
-        self.apply_defaults_to_spec_with_explicit_proxy(
-            TaskSpec {
-                url: url.into(),
-                ..TaskSpec::default()
-            },
-            false,
-        )
-    }
-
     pub(crate) fn with_explicit_network_policy<T>(
         &self,
         explicit_spec_proxy: &str,
@@ -30,6 +12,7 @@ impl CoreCoordinator {
         crate::net_policy::with_network_policy(Some(policy), work)
     }
 
+    #[cfg(test)]
     pub(super) fn uncollapsed_proxy_for_ephemeral_spec(
         &self,
         spec: &TaskSpec,
@@ -50,22 +33,6 @@ impl CoreCoordinator {
             &proxy_bypass,
             &raw_site_rules,
         ))
-    }
-
-    pub(crate) fn read_metadata(
-        &self,
-        spec: TaskSpec,
-        range: Option<&str>,
-        limit: u64,
-        origin: Option<&str>,
-    ) -> Result<crate::http_engine::MetadataResponse, String> {
-        let explicit_proxy = self.uncollapsed_proxy_for_ephemeral_spec(&spec)?;
-        let (spec, replay) = hydrate_replay_headers(&self.core(), spec)?;
-        self.with_explicit_network_policy(&explicit_proxy, || {
-            with_replay_json(&replay, || {
-                crate::http_engine::read_metadata(&spec, range, limit, origin)
-            })
-        })
     }
 }
 

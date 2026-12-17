@@ -97,7 +97,6 @@ def main():
                 output.writestr("media/notes.txt", "Archive metadata fixture\n")
             payload = bytes(range(256)) * 4096
             files = {
-                "/index.html": (b'<html><body><a href="/bundle.zip">bundle.zip</a><a href="/sample.bin">sample.bin</a></body></html>', "text/html; charset=utf-8"),
                 "/bundle.zip": (archive.read_bytes(), "application/zip"),
                 "/sample.bin": (payload, "application/octet-stream"),
             }
@@ -201,7 +200,7 @@ def main():
                             completed=[task["output_path"] for task in completed])
                     ui = subprocess.Popen([str(args.ui.resolve()), "--workbench"], env=environment, stdout=ui_log, stderr=ui_log)
                     report.update(ui_pid=ui.pid, engine_pid=engine.pid, port=port,
-                                  fixtures=dict(page=base+"/index.html", archive=base+"/bundle.zip", local_archive=str(archive), download=base+"/sample.bin"),
+                                  fixtures=dict(archive=base+"/bundle.zip", local_archive=str(archive), download=base+"/sample.bin"),
                                   finish_file=str(finish))
                     save()
                     print(json.dumps({key: report[key] for key in ("ui_pid", "engine_pid", "fixtures", "finish_file")}, ensure_ascii=False), flush=True)
@@ -254,7 +253,6 @@ def main():
                         expected = hashlib.sha256(files[source.path][0]).hexdigest()
                         assert actual == expected, "GUI-created download hash mismatch"
                         report["downloaded_files"].append(dict(task_id=task["task_id"], sha256=actual, expected=expected))
-                    report["crawl_projects"] = request("crawl", request=dict(action="list")).get("projects", [])
                     rules = json.loads(settings["site_rules"])
                     if args.require_ui_save:
                         rule = next(rule for rule in rules if rule["host"] == "media.example.test")

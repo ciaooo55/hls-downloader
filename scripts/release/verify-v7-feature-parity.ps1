@@ -217,8 +217,6 @@ $canonicalFeatureIds = @(
     'performance.release_thresholds',
     'package.install_upgrade_rollback'
     'free.cli'
-    'free.crawl_sync'
-    'free.zip_preview'
     'http.active_tail_split'
 )
 $actualFeatureIds = @($features | ForEach-Object { [string]$_.id } | Sort-Object)
@@ -331,8 +329,7 @@ if ($RequireReleaseReady) {
                     (Get-FileHash -LiteralPath $candidateFeaturePath -Algorithm SHA256).Hash.ToLowerInvariant() -ne $featureHash) {
                     $errors.Add('Candidate feature parity artifact is missing, outside its directory, or stale.')
                 }
-                $candidatePortablePath = ''
-                foreach ($artifactName in @('exe', 'msi', 'portable')) {
+                foreach ($artifactName in @('exe', 'portable')) {
                     $artifact = $candidateManifest.artifacts.$artifactName
                     if ($null -eq $artifact -or [String]::IsNullOrWhiteSpace([string]$artifact.path)) {
                         $errors.Add("Candidate artifact manifest is missing the $artifactName entry.")
@@ -346,46 +343,39 @@ if ($RequireReleaseReady) {
                         if ([string]$artifact.sha256 -notmatch '^[0-9a-fA-F]{64}$' -or $actualArtifactHash -ne ([string]$artifact.sha256).ToLowerInvariant()) {
                             $errors.Add("Candidate $artifactName artifact SHA-256 mismatch.")
                         }
-                        if ($artifactName -eq 'portable') { $candidatePortablePath = $artifactPath }
                     }
                 }
                 $extensionNames = @($candidateManifest.extensions.PSObject.Properties.Name | Sort-Object)
                 if (($extensionNames -join "`n") -ne ((@('Chromium', 'Firefox') | Sort-Object) -join "`n")) {
                     $errors.Add('Candidate artifact manifest must contain exactly Chromium and Firefox extension evidence.')
                 }
-                if (-not [String]::IsNullOrWhiteSpace($candidatePortablePath)) {
-                    $portableCheck = Join-Path $repo ('artifacts\v7-productization\.release-verify-' + [guid]::NewGuid().ToString('n'))
-                    try {
-                        Expand-Archive -LiteralPath $candidatePortablePath -DestinationPath $portableCheck -Force
-                        $portableRoot = Join-Path $portableCheck 'HLSDownloader'
-                        foreach ($extensionName in @('Chromium', 'Firefox')) {
-                            $extension = $candidateManifest.extensions.$extensionName
-                            $extensionRelativePath = [string]$extension.path
-                            if ([string]$extension.version -ne $productVersion -or
-                                [String]::IsNullOrWhiteSpace($extensionRelativePath) -or
-                                [string]$extension.sha256 -notmatch '^[0-9a-fA-F]{64}$') {
-                                $errors.Add("Candidate $extensionName extension evidence is missing its path, v$productVersion identity, or SHA-256.")
-                                continue
-                            }
-                            $extensionPath = [IO.Path]::GetFullPath((Join-Path $portableRoot $extensionRelativePath))
-                            if (-not $extensionPath.StartsWith($portableRoot + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase) -or
-                                -not (Test-Path -LiteralPath $extensionPath -PathType Leaf)) {
-                                $errors.Add("Candidate $extensionName extension archive is missing or outside the Portable root.")
-                                continue
-                            }
-                            if ((Get-FileHash -LiteralPath $extensionPath -Algorithm SHA256).Hash.ToLowerInvariant() -ne ([string]$extension.sha256).ToLowerInvariant()) {
-                                $errors.Add("Candidate $extensionName extension archive SHA-256 mismatch.")
-                            }
-                            $extensionCheck = Join-Path $portableCheck ("extension-$extensionName")
-                            Expand-Archive -LiteralPath $extensionPath -DestinationPath $extensionCheck -Force
-                            $extensionManifest = Get-Content -LiteralPath (Join-Path $extensionCheck 'manifest.json') -Raw -Encoding UTF8 | ConvertFrom-Json
-                            if ([string]$extensionManifest.version -ne $productVersion) {
-                                $errors.Add("Candidate $extensionName extension manifest version is not $productVersion.")
-                            }
-                        }
-                    } finally {
-                        Remove-Item -LiteralPath $portableCheck -Recurse -Force -ErrorAction SilentlyContinue
+                Add-Type -AssemblyName System.IO.Compression.FileSystem
+                foreach ($extensionName in @('Chromium', 'Firefox')) {
+                    $extension = $candidateManifest.extensions.$extensionName
+                    $extensionRelativePath = [string]$extension.path
+                    if ([string]$extension.version -ne $productVersion -or
+                        [String]::IsNullOrWhiteSpace($extensionRelativePath) -or
+                        [string]$extension.sha256 -notmatch '^[0-9a-fA-F]{64}$') {
+                        $errors.Add("Candidate $extensionName extension evidence is missing its path, v$productVersion identity, or SHA-256.")
+                        continue
                     }
+                    $extensionPath = [IO.Path]::GetFullPath((Join-Path $manifestRoot $extensionRelativePath))
+                    if (-not $extensionPath.StartsWith($manifestRoot + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase) -or
+                        -not (Test-Path -LiteralPath $extensionPath -PathType Leaf)) {
+                        $errors.Add("Candidate $extensionName extension archive is missing or outside the artifact directory.")
+                        continue
+                    }
+                    if ((Get-FileHash -LiteralPath $extensionPath -Algorithm SHA256).Hash.ToLowerInvariant() -ne ([string]$extension.sha256).ToLowerInvariant()) {
+                        $errors.Add("Candidate $extensionName extension archive SHA-256 mismatch.")
+                    }
+                    $zip = [IO.Compression.ZipFile]::OpenRead($extensionPath)
+                    try {
+                        $reader = [IO.StreamReader]::new($zip.GetEntry('manifest.json').Open())
+                        try { $extensionManifest = $reader.ReadToEnd() | ConvertFrom-Json } finally { $reader.Dispose() }
+                        if ([string]$extensionManifest.version -ne $productVersion) {
+                            $errors.Add("Candidate $extensionName extension manifest version is not $productVersion.")
+                        }
+                    } finally { $zip.Dispose() }
                 }
             } catch {
                 $errors.Add("Candidate artifact manifest validation failed: $($_.Exception.Message)")

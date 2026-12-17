@@ -166,51 +166,51 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-      - name: Verify real MSI upgrade and failure rollback on isolated Windows
-        id: msi_lifecycle
+      - name: Verify real EXE in-place update and failure preservation on isolated Windows
+        id: exe_lifecycle
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
           $env:HLS_V7_PYTHON = (Get-Command python.exe -ErrorAction Stop).Source
           foreach ($scenario in @('Upgrade', 'FailureRollback')) {
-            & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File .\scripts\validation\verify-v7-msi-lifecycle.ps1 -Scenario $scenario -ApplicationLaunchMode Wmi -CandidateManifestPath artifacts\v7-productization\candidate\ARTIFACT-MANIFEST.json
-            if ($LASTEXITCODE -ne 0) { throw "MSI lifecycle failed: $scenario" }
+            & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File .\scripts\validation\verify-v7-exe-lifecycle.ps1 -Scenario $scenario -ApplicationLaunchMode Wmi -CandidateManifestPath artifacts\v7-productization\candidate\ARTIFACT-MANIFEST.json
+            if ($LASTEXITCODE -ne 0) { throw "EXE lifecycle failed: $scenario" }
           }
 
-      - name: Verify MSI uninstall leaves no install directory
-        id: msi_uninstall_residue
+      - name: Verify EXE uninstall leaves no install directory
+        id: exe_uninstall_residue
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          foreach ($scenario in @('Fresh', 'Upgrade', 'UpgradeRemoval')) {
-            & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File .\scripts\validation\verify-v7-msi-uninstall-residue.ps1 -Scenario $scenario -CandidateManifestPath artifacts\v7-productization\candidate\ARTIFACT-MANIFEST.json
-            if ($LASTEXITCODE -ne 0) { throw "MSI uninstall residue check failed: $scenario" }
+          foreach ($scenario in @('Fresh', 'Upgrade')) {
+            & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File .\scripts\validation\verify-v7-exe-uninstall-residue.ps1 -Scenario $scenario -CandidateManifestPath artifacts\v7-productization\candidate\ARTIFACT-MANIFEST.json
+            if ($LASTEXITCODE -ne 0) { throw "EXE uninstall residue check failed: $scenario" }
           }
 
-      - name: Upload MSI uninstall residue evidence
-        if: always() && steps.msi_uninstall_residue.outcome != 'skipped'
+      - name: Upload EXE uninstall residue evidence
+        if: always() && steps.exe_uninstall_residue.outcome != 'skipped'
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
-          name: HLSDownloader-v7-msi-uninstall-residue-${{ github.sha }}
+          name: HLSDownloader-v7-exe-uninstall-residue-${{ github.sha }}
           path: |
-            artifacts/v7-productization/msi-uninstall-residue/*.json
-            artifacts/v7-productization/msi-uninstall-residue/*.log
+            artifacts/v7-productization/exe-uninstall-residue/*.json
+            artifacts/v7-productization/exe-uninstall-residue/*.log
           if-no-files-found: error
           retention-days: 14
 
-      - name: Upload MSI lifecycle evidence
-        if: always() && steps.msi_lifecycle.outcome != 'skipped'
+      - name: Upload EXE lifecycle evidence
+        if: always() && steps.exe_lifecycle.outcome != 'skipped'
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
-          name: HLSDownloader-v7-msi-lifecycle-${{ github.sha }}
+          name: HLSDownloader-v7-exe-lifecycle-${{ github.sha }}
           path: |
-            artifacts/v7-productization/msi-lifecycle/*.json
-            artifacts/v7-productization/msi-lifecycle/*.log
-            artifacts/v7-productization/msi-lifecycle/*-checkpoint/*.json
+            artifacts/v7-productization/exe-lifecycle/*.json
+            artifacts/v7-productization/exe-lifecycle/*.log
+            artifacts/v7-productization/exe-lifecycle/*-checkpoint/*.json
           if-no-files-found: error
           retention-days: 14
 
-      - name: Verify candidate MSI repair with a private Core endpoint
+      - name: Verify candidate EXE repair with a private Core endpoint
         id: custom_pipe_repair
         shell: pwsh
         run: |

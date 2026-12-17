@@ -6,7 +6,6 @@ param(
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'V7HashFunctions.ps1')
 . (Join-Path $PSScriptRoot 'V7ExtensionArchive.ps1')
-. (Join-Path $PSScriptRoot 'build\V7MsiIdentity.ps1')
 . (Join-Path $PSScriptRoot 'build\V7FfmpegIdentity.ps1')
 Import-Module (Join-Path $PSScriptRoot 'release\V7ReleaseScope.psm1') -Force
 $repo=(Resolve-Path "$PSScriptRoot\..").Path
@@ -252,13 +251,14 @@ function Assert-ExtensionManifest($Manifest, [string]$Browser, [string]$Path) {
     }
 }
 
-function Build-Extension([string]$Resources, [switch]$TestOnly) {
+function Build-Extension([string]$OutputRoot, [switch]$TestOnly) {
     if ($candidateRuntime -and -not $TestOnly) {
-        $destination = Join-Path $Resources 'extensions'
+        $destination = Join-Path $OutputRoot 'extensions'
         New-Item -ItemType Directory -Force -Path $destination | Out-Null
         foreach ($browser in @('Chromium', 'Firefox')) {
             $entry = $candidateManifest.extensions.$browser
-            $source = Join-Path $candidateRuntime ([string]$entry.path)
+            $source = [IO.Path]::GetFullPath((Join-Path $candidateRoot ([string]$entry.path)))
+            if (-not $source.StartsWith($candidateRoot + '\', [StringComparison]::OrdinalIgnoreCase)) { throw 'Candidate extension path escapes its directory.' }
             Assert-FileSha256 $source ([string]$entry.sha256) "$browser tested extension"
             Copy-Item -LiteralPath $source -Destination (Join-Path $destination ([IO.Path]::GetFileName($source)))
         }
@@ -296,7 +296,7 @@ function Build-Extension([string]$Resources, [switch]$TestOnly) {
         Pop-Location
     }
     if ($TestOnly) { return }
-    New-Item -ItemType Directory -Force -Path (Join-Path $Resources 'extensions') | Out-Null
+    New-Item -ItemType Directory -Force -Path (Join-Path $OutputRoot 'extensions') | Out-Null
     foreach ($item in @(
         @{ Source = 'chrome-mv3'; Name = "HLSDownloader-$productVersion-Chromium.zip" },
         @{ Source = 'firefox-mv3'; Name = "HLSDownloader-$productVersion-Firefox.zip" }
@@ -310,7 +310,7 @@ function Build-Extension([string]$Resources, [switch]$TestOnly) {
         # Windows PowerShell Compress-Archive writes backslashes in ZIP entry
         # names. Firefox cannot load nested scripts from those archives.
         Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
-        $destination = Join-Path (Join-Path $Resources 'extensions') $item.Name
+        $destination = Join-Path (Join-Path $OutputRoot 'extensions') $item.Name
         $stream = [IO.File]::Create($destination)
         $archive = [IO.Compression.ZipArchive]::new($stream, [IO.Compression.ZipArchiveMode]::Create)
         try {
@@ -371,16 +371,12 @@ if ($isPackage) {
         }
         Assert-FileSha256 $candidateFfmpegPath ([string]$candidateFfmpeg.sha256) 'tested ffmpeg.exe'
     }
-    $wixRoot = Join-Path $cacheRoot 'wix-3.14.1'
-    $wixArchive = Join-Path $wixRoot 'wix314-binaries.zip'
-    Get-VerifiedFile 'https://github.com/wixtoolset/wix3/releases/download/wix3141rtm/wix314-binaries.zip' $wixArchive '6ac824e1642d6f7277d0ed7ea09411a508f6116ba6fae0aa5f2c7daa2ff43d31' 'WiX 3.14.1'
-    Expand-Archive -LiteralPath $wixArchive -DestinationPath $wixRoot -Force
     $packageResources = Join-Path $artifactRoot '.native-image\HLSDownloader\app\resources'
     if (Test-Path -LiteralPath $packageResources) {
         Remove-Item -LiteralPath $packageResources -Recurse -Force
     }
     New-Item -ItemType Directory -Force -Path $packageResources | Out-Null
-    Build-Extension $packageResources
+    Build-Extension $artifactRoot
     # Resolve pinned external tools before expensive Rust compilation.
     Copy-CurlImpersonate $packageResources
     Copy-LibMpv $packageResources
@@ -414,7 +410,6 @@ $cli = Join-Path $env:CARGO_TARGET_DIR "$engineTarget\HLSDownloaderCli.exe"
 if (!(Test-Path -LiteralPath $cli)) { throw "CLI was not produced: $cli" }
 $presenter = Join-Path $env:CARGO_TARGET_DIR "$engineTarget\hls-downloader-presenter.exe"
 if (!(Test-Path -LiteralPath $presenter)) { throw "v7 presenter was not produced: $presenter" }
-$launcher = Join-Path $env:CARGO_TARGET_DIR "$engineTarget\HLSDownloader.exe"
 } else {
     # Promote the tested bytes. A second MSVC link embeds a new PE timestamp;
     # rebuilding the same source cannot establish identical executable hashes.
@@ -441,11 +436,19 @@ if ($isPackage) {
     Copy-Item -LiteralPath (Join-Path $repo 'docs\free-edition.md') -Destination (Join-Path $resources 'FREE-EDITION.md') -Force
     Copy-Item -LiteralPath $presenter -Destination (Join-Path $resources 'HLSDownloaderPresenter.exe') -Force
     Copy-Item -LiteralPath (Join-Path $repo 'assets\licenses\lucide-ISC.txt') -Destination (Join-Path $resources 'Lucide-ISC.txt') -Force
-    $vcRuntime = if ($env:HLS_V7_VC_RUNTIME_DIR) { Join-Path $env:HLS_V7_VC_RUNTIME_DIR 'vcruntime140.dll' } else { $null }
+    $vcRuntime = if ($candidateRuntime) {
+        Join-Path $candidateRuntime 'app\resources\vcruntime140.dll'
+    } elseif ($env:HLS_V7_VC_RUNTIME_DIR) {
+        Join-Path $env:HLS_V7_VC_RUNTIME_DIR 'vcruntime140.dll'
+    } else {
+        $null
+    }
     if (-not $vcRuntime) {
         $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
         if (Test-Path -LiteralPath $vswhere) {
-            $vcRuntime = & $vswhere -latest -products '*' -find 'VC\Redist\MSVC\*\x64\Microsoft.VC*.CRT\vcruntime140.dll' | Select-Object -First 1
+            $vcRuntime = & $vswhere -latest -products '*' -find 'VC\Redist\MSVC\*\x64\Microsoft.VC*.CRT\vcruntime140.dll' |
+                Sort-Object -Descending |
+                Select-Object -First 1
         }
     }
     if (-not $vcRuntime -or -not (Test-Path -LiteralPath $vcRuntime -PathType Leaf)) { throw 'The x64 MSVC runtime is missing. Set HLS_V7_VC_RUNTIME_DIR to the toolchain redistributable directory.' }
@@ -510,7 +513,9 @@ if ($isPackage) {
         Remove-Item -LiteralPath $mediaToolCheckRoot -Recurse -Force -ErrorAction SilentlyContinue
     }
     $nativeAppImage = Join-Path $artifactRoot '.native-image\HLSDownloader'
-    Copy-Item -LiteralPath $launcher -Destination (Join-Path $nativeAppImage 'HLSDownloader.exe')
+    if ($candidateRuntime) {
+        Copy-Item -LiteralPath $launcher -Destination (Join-Path $nativeAppImage 'HLSDownloader.exe')
+    }
     Copy-Item -LiteralPath (Join-Path $repo 'LICENSE') -Destination (Join-Path $nativeAppImage 'LICENSE')
     Copy-Item -LiteralPath (Join-Path $repo 'TERMS.md') -Destination (Join-Path $nativeAppImage 'TERMS.md')
     Copy-Item -LiteralPath (Join-Path $repo 'PRIVACY.md') -Destination (Join-Path $nativeAppImage 'PRIVACY.md')
@@ -530,7 +535,6 @@ $env:HLS_ENGINE_PATH = $engine
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
     if ($isPackage) {
         $sourceCommit = (& git -C $repo rev-parse HEAD).Trim()
-        $productCode = New-V7MsiProductCode -SourceCommit $sourceCommit -PackageTier $packageTier -ProductVersion $productVersion -CandidateManifestSha256 $candidateManifestSha256
         if ($candidateRuntime) {
             $preflightBinary = Join-Path $candidateRuntime 'scripts\HLSDownloaderPreflight.exe'
             if (-not (Test-Path -LiteralPath $preflightBinary -PathType Leaf)) {
@@ -540,13 +544,19 @@ $env:HLS_ENGINE_PATH = $engine
             $preflightDir = Join-Path $artifactRoot '.preflight'
             New-Item -ItemType Directory -Force -Path $preflightDir | Out-Null
             $preflightBinary = Join-Path $preflightDir 'HLSDownloaderPreflight.exe'
-            & "$repo\scripts\build\build-installer-preflight.ps1" -OutFile $preflightBinary
+            $launcher = Join-Path $nativeAppImage 'HLSDownloader.exe'
+            $staticUpdater = Join-Path $preflightDir 'HLSDownloaderUpdater.exe'
+            & "$repo\scripts\build\build-installer-preflight.ps1" -OutFile $preflightBinary -LauncherOutFile $launcher -UpdaterOutFile $staticUpdater
+            Copy-Item -LiteralPath $staticUpdater -Destination (Join-Path $resources 'HLSDownloaderUpdater.exe') -Force
+            $updater = $staticUpdater
         }
-        $nativeMsi = Join-Path $artifactRoot "HLSDownloader-$productVersion-Windows-x64$artifactSuffix.msi"
+        # 内部镜像用于签名、组件校验和 SBOM。
+        $internalRoot = Join-Path $artifactRoot 'internal'
+        New-Item -ItemType Directory -Path $internalRoot | Out-Null
         $nativeExe = Join-Path $artifactRoot "HLSDownloader-$productVersion-Windows-x64$artifactSuffix.exe"
-        & powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$repo\scripts\build\build-native-v7-installer.ps1" -AppImage $nativeAppImage -WixRoot $wixRoot -OutMsi $nativeMsi -OutExe $nativeExe -ProductVersion $productVersion -ProductCode $productCode -PreflightPath $preflightBinary
+        & powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$repo\scripts\build\build-native-v7-installer.ps1" -AppImage $nativeAppImage -OutExe $nativeExe -ProductVersion $productVersion -PreflightPath $preflightBinary
         if ($LASTEXITCODE -ne 0) { throw 'Native installer build failed.' }
-        $portablePath = Join-Path $artifactRoot ("HLSDownloader-$productVersion-Windows-x64-Portable$artifactSuffix.zip")
+        $portablePath = Join-Path $internalRoot ("HLSDownloader-$productVersion-Windows-x64-Portable$artifactSuffix.zip")
         $imageArguments = @('-AppImage', $nativeAppImage, '-PreflightPath', $preflightBinary)
         & powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$repo\scripts\build\create-v7-portable.ps1" -OutZip $portablePath @imageArguments
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -612,36 +622,21 @@ $env:HLS_ENGINE_PATH = $engine
                 }
             }
             foreach ($extension in @('Chromium', 'Firefox')) {
-                $archive = Join-Path $portableRoot ("extensions\HLSDownloader-$productVersion-$extension.zip")
+                $archive = Join-Path $artifactRoot ("extensions\HLSDownloader-$productVersion-$extension.zip")
                 if (-not (Test-Path -LiteralPath $archive -PathType Leaf)) {
-                    throw "Portable package is missing the $extension extension archive."
+                    throw "Missing standalone $extension extension archive."
                 }
-                $extensionCheck = Join-Path $portableCheck ("extension-$extension")
-                Expand-Archive -LiteralPath $archive -DestinationPath $extensionCheck -Force
-                $manifestPath = Join-Path $extensionCheck 'manifest.json'
-                if (-not (Test-Path -LiteralPath $manifestPath -PathType Leaf)) {
-                    throw "$extension extension archive is missing manifest.json."
-                }
-                $manifest = Get-Content -LiteralPath $manifestPath -Raw -Encoding UTF8 | ConvertFrom-Json
-                if ($manifest.version -ne $productVersion) {
-                    throw "$extension extension manifest version is not ${productVersion}: $($manifest.version)"
-                }
-                Assert-ExtensionManifest $manifest $extension $manifestPath
-                $extensionArtifact = Join-Path $artifactRoot ("extensions\HLSDownloader-$productVersion-$extension.zip")
-                New-Item -ItemType Directory -Force -Path (Split-Path $extensionArtifact -Parent) | Out-Null
-                Copy-Item -LiteralPath $archive -Destination $extensionArtifact -Force
+                Assert-V7ExtensionArchive -Archive $archive -Browser $extension -Version $productVersion -ChromiumKey $expectedChromiumKey -FirefoxId $expectedFirefoxId
                 $extensionEvidence[$extension] = [ordered]@{
-                    version = [string]$manifest.version
+                    version = $productVersion
                     path = "extensions/HLSDownloader-$productVersion-$extension.zip"
-                    sha256 = (Get-FileHash -LiteralPath $extensionArtifact -Algorithm SHA256).Hash.ToLowerInvariant()
+                    sha256 = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
                 }
             }
         } finally {
             Remove-Item -LiteralPath $portableCheck -Recurse -Force -ErrorAction SilentlyContinue
         }
         Copy-Item -LiteralPath $featureParity -Destination (Join-Path $artifactRoot 'FEATURE-PARITY.json') -Force
-        $exePath = Join-Path $artifactRoot ("HLSDownloader-$productVersion-Windows-x64$artifactSuffix.exe")
-        $msiPath = Join-Path $artifactRoot ("HLSDownloader-$productVersion-Windows-x64$artifactSuffix.msi")
         $artifactManifest = [ordered]@{
             schema = 1
             product_version = $productVersion
@@ -652,9 +647,8 @@ $env:HLS_ENGINE_PATH = $engine
             feature_parity_path = 'FEATURE-PARITY.json'
             feature_parity_sha256 = (Get-FileHash -LiteralPath (Join-Path $artifactRoot 'FEATURE-PARITY.json') -Algorithm SHA256).Hash.ToLowerInvariant()
             artifacts = [ordered]@{
-                exe = [ordered]@{ path = [IO.Path]::GetFileName($exePath); sha256 = (Get-FileHash -LiteralPath $exePath -Algorithm SHA256).Hash.ToLowerInvariant() }
-                msi = [ordered]@{ path = [IO.Path]::GetFileName($msiPath); sha256 = (Get-FileHash -LiteralPath $msiPath -Algorithm SHA256).Hash.ToLowerInvariant() }
-                portable = [ordered]@{ path = [IO.Path]::GetFileName($portablePath); sha256 = (Get-FileHash -LiteralPath $portablePath -Algorithm SHA256).Hash.ToLowerInvariant() }
+                exe = [ordered]@{ path = [IO.Path]::GetFileName($nativeExe); sha256 = (Get-FileHash -LiteralPath $nativeExe -Algorithm SHA256).Hash.ToLowerInvariant() }
+                portable = [ordered]@{ path = 'internal/' + [IO.Path]::GetFileName($portablePath); sha256 = (Get-FileHash -LiteralPath $portablePath -Algorithm SHA256).Hash.ToLowerInvariant() }
             }
             extensions = $extensionEvidence
             components = $componentEvidence
@@ -674,7 +668,7 @@ $env:HLS_ENGINE_PATH = $engine
             throw 'Generated ARTIFACT-MANIFEST.json does not match the current build identity.'
         }
         $artifactRootFull = [IO.Path]::GetFullPath($artifactRoot).TrimEnd([char[]]@('\', '/'))
-        foreach ($name in @('exe', 'msi', 'portable')) {
+        foreach ($name in @('exe', 'portable')) {
             $entry = $manifestCheck.artifacts.$name
             if ($null -eq $entry -or [String]::IsNullOrWhiteSpace([string]$entry.path)) {
                 throw "Generated ARTIFACT-MANIFEST.json is missing the $name artifact entry."

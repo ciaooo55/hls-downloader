@@ -6,7 +6,6 @@ export { TaskEditorWindow } from "task_editor.slint";
 export { DetailsWindow, ConnectionRow } from "details.slint";
 export { SettingsWindow, SettingField, SiteRuleRow } from "settings.slint";
 export { QueueWindow } from "queues.slint";
-export { ResourceToolsWindow, ResourceRow } from "resource_tools.slint";
 export { PlayerWindow, MediaPreviewWindow, MediaView } from "media.slint";
 export { SystemWindow, DecisionWindow } from "system.slint";
 export { ServiceSettingsWindow } from "service_settings.slint";
@@ -62,7 +61,10 @@ export component ConfirmWindow inherits Window {
     min-width: 360px;
     min-height: 240px;
     preferred-width: 520px;
-    preferred-height: root.details_expanded ? 560px : 468px;
+    out property <length> dialog-height: root.details_expanded ? 560px
+        : root.duplicate_text != "" || root.error_text != "" || root.free_space_low ? 468px
+        : root.queue_names.length > 1 ? 410px : 370px;
+    preferred-height: root.dialog-height;
     background: Tokens.dialog;
     in property <string> window_title;
     in-out property <bool> is_local_payload: false;
@@ -249,7 +251,7 @@ export component ConfirmWindow inherits Window {
                             }
                             // 保存位置的附属信息一行放下：左边磁盘余量，右边「记住此分类的保存位置」。
                             HorizontalLayout {
-                                padding-left: 50px;
+                                padding-left: root.compact ? 0px : 50px;
                                 spacing: 5px;
                                 if root.free_space_hint != "" && !root.free_space_low: WorkbenchIcon { name: "disk"; ink: Tokens.faint; width: 12px; height: 12px; y: (parent.height - self.height) / 2; }
                                 if root.free_space_hint != "" && !root.free_space_low: Text {
@@ -262,7 +264,7 @@ export component ConfirmWindow inherits Window {
                                 Rectangle { horizontal-stretch: 1; }
                                 HotCheckBox {
                                     font-size: Tokens.text-caption;
-                                    text: "记住此分类的保存位置";
+                                    text: "记住此分类的位置";
                                     enabled: !root.busy;
                                     checked <=> root.remember_directory;
                                 }
@@ -319,7 +321,7 @@ export component ConfirmWindow inherits Window {
                             }
                         }
 
-                        HorizontalLayout {
+                        if root.queue_names.length > 1: HorizontalLayout {
                             height: Tokens.control-height;
                             spacing: 8px;
                             FieldLabel { label: "队列"; width: 42px; vertical-alignment: center; }
@@ -356,8 +358,7 @@ export component ConfirmWindow inherits Window {
                                     Rectangle { horizontal-stretch: 1; }
                                     Text { text: root.request_context; color: Tokens.muted; font-size: Tokens.text-caption; }
                                 }
-                                if root.source_host != "" : Text { text: "来源网页  " + root.source_host; color: Tokens.muted; font-size: Tokens.text-caption; wrap: word-wrap; }
-                                if root.source_url != "" : Text { text: root.source_url; color: Tokens.muted; font-size: Tokens.text-caption; wrap: char-wrap; }
+                                if root.source_url != "" || root.source_host != "" : Text { text: "来源网页  " + (root.source_url != "" ? root.source_url : root.source_host); color: Tokens.muted; font-size: Tokens.text-caption; wrap: char-wrap; }
                                 Text { text: "下载地址  " + root.url; color: Tokens.muted; font-size: Tokens.text-caption; wrap: char-wrap; }
                                 Text { text: "保存为  " + (root.save_preview != "" ? root.save_preview : root.download_dir + (root.download_dir == "" ? "" : "\\") + root.filename); color: Tokens.muted; font-size: Tokens.text-caption; wrap: char-wrap; }
                                 Text { text: root.request_details; color: Tokens.muted; font-size: Tokens.text-caption; wrap: word-wrap; }
@@ -411,7 +412,7 @@ export component ProgressWindow inherits Window {
     min-width: 380px;
     preferred-width: 380px;
     min-height: 140px;
-    preferred-height: (root.expanded ? 290px : 140px) + (root.failed ? 36px : 0px);
+    preferred-height: root.expanded ? 290px : root.failed ? 176px : 140px;
     background: Tokens.dialog;
     always-on-top: true;
     no-frame: true;
@@ -495,7 +496,7 @@ export component ProgressWindow inherits Window {
                         label: root.expanded ? "隐藏详情" : "显示详情";
                         clicked => { root.command("toggle_expand"); }
                     }
-                    AppButton { subtle: true; icon-only: true; icon: "close"; label: "关闭进度窗口，下载继续"; clicked => { root.command("hide_progress"); } }
+                    AppButton { subtle: true; icon-only: true; icon: "close"; label: root.failed || root.paused ? "隐藏进度窗口" : "关闭进度窗口，下载继续"; clicked => { root.command("hide_progress"); } }
                 }
                 Rectangle { height: 6px; }
                 MiddleElideText { head: root.filename; tail: root.filename_tail; font-size: Tokens.text-subtitle; font-weight: 600; }
@@ -560,7 +561,7 @@ export component ProgressWindow inherits Window {
                     animate color { duration: Tokens.motion-fast; }
                     Tooltip { text: @markdown("\{root.action_text != "" ? root.action_text : root.status_line}"); }
                 }
-                if root.failed: HorizontalLayout {
+                if root.failed && !root.expanded: HorizontalLayout {
                     padding-top: 8px;
                     alignment: end;
                     AppButton { label: "查看失败任务"; icon: "details"; clicked => { root.command("open_workbench"); } }
@@ -623,7 +624,7 @@ export component ProgressWindow inherits Window {
                         spacing: 8px;
                         alignment: end;
                         AppButton { label: "打开目录"; icon: "folder"; enabled: root.can_open_folder; clicked => { root.command("open_folder"); } }
-                        AppButton { label: "在主窗口中查看"; icon: "details"; clicked => { root.command("open_workbench"); } }
+                        AppButton { label: root.failed ? "查看失败任务" : "在主窗口查看"; icon: "details"; clicked => { root.command("open_workbench"); } }
                     }
                 }
                 }
@@ -698,22 +699,21 @@ export component CompleteWindow inherits Window {
                 }
                 AppButton { icon: "close"; icon-only: true; subtle: true; label: "关闭下载完成窗口"; clicked => { root.command("hide_complete"); } }
             }
-            // 文件卡：中性白卡 + 文件类型图标（标题旁已有绿色完成标记，不再重复一个勾）；随窗口进场稍晚升起。
             Rectangle {
-                height: 64px; border-radius: Tokens.card-radius; background: Tokens.surface;
-                border-width: 1px; border-color: Tokens.hairline;
-                opacity: Tokens.reduce-motion || root.entered ? 1 : 0;
-                animate opacity { duration: root.entered ? Tokens.motion-slow : 0ms; delay: root.entered ? 60ms : 0ms; easing: cubic-bezier(0.32, 0.72, 0, 1); }
+                height: 64px;
                 HorizontalLayout {
-                    padding: 10px; spacing: 10px;
+                    padding: 2px; spacing: 10px;
                     Rectangle {
                         width: 40px; height: 40px; y: (parent.height - self.height) / 2; border-radius: Tokens.card-radius; background: Tokens.dark ? Tokens.surface-3 : Tokens.surface-2;
                         FileTile { kind: root.kind; x: 10px; y: 10px; }
                     }
                     VerticalLayout {
-                        alignment: center; spacing: 3px;
+                        alignment: center; spacing: 3px; min-width: 0px;
                         MiddleElideText { head: root.filename; tail: root.filename_tail; font-weight: 600; }
-                        Text { text: root.details; color: Tokens.muted; font-size: Tokens.text-caption; overflow: elide; }
+                        Text {
+                            text: root.details; color: Tokens.muted; font-size: Tokens.text-caption; overflow: elide;
+                            Tooltip { text: @markdown("\{root.details}"); }
+                        }
                     }
                 }
             }

@@ -63,9 +63,6 @@ export component DetailsWindow inherits Window {
     in property <string> mirror-telemetry;
     in property <string> checksum-badge;
     in property <string> checksum-tone;
-    in property <string> av-badge;
-    in property <string> av-tone;
-    in property <string> av-detail;
     in property <string> source-page-url;
     in property <string> diagnostic;
     in property <string> logs;
@@ -140,7 +137,7 @@ export component DetailsWindow inherits Window {
                 SpeedHistory { samples: root.speed-history; height: 62px; }
             }
         }
-        if !root.failed || root.segments.length > 0 || root.checksum-badge != "" || root.av-badge != "" || root.mirror-telemetry != "" || root.av-detail != "": Panel {
+        if !root.failed || root.segments.length > 0 || root.checksum-badge != "" || root.mirror-telemetry != "": Panel {
             VerticalLayout {
                 padding: 14px; spacing: 10px;
                 HorizontalLayout {
@@ -161,7 +158,7 @@ export component DetailsWindow inherits Window {
                         color: Tokens.faint; font-size: Tokens.text-caption; horizontal-alignment: center;
                     }
                 }
-                if root.mirror-telemetry != "" || root.checksum-badge != "" || root.av-badge != "": HorizontalLayout {
+                if root.mirror-telemetry != "" || root.checksum-badge != "": HorizontalLayout {
                     spacing: 8px;
                     alignment: start;
                     if root.mirror-telemetry != "": Rectangle {
@@ -182,17 +179,7 @@ export component DetailsWindow inherits Window {
                         border-color: (root.checksum-tone == "success" ? Tokens.done : Tokens.fail).with-alpha(Tokens.dark ? 0.38 : 0.28);
                         chk-lbl := Text { text: root.checksum-badge; color: root.checksum-tone == "success" ? Tokens.done : Tokens.fail; font-size: Tokens.text-caption; font-weight: 600; horizontal-alignment: center; vertical-alignment: center; }
                     }
-                    if root.av-badge != "": Rectangle {
-                        height: 24px;
-                        width: av-lbl.preferred-width + 16px;
-                        border-radius: Tokens.panel-radius;
-                        background: root.av-tone == "success" ? Tokens.success-surface : root.av-tone == "fail" ? Tokens.fail-surface : root.av-tone == "warn" ? Tokens.warn-surface : Tokens.surface-2;
-                        border-width: 1px;
-                        border-color: (root.av-tone == "success" ? Tokens.done : root.av-tone == "fail" ? Tokens.fail : root.av-tone == "warn" ? Tokens.warn : Tokens.line).with-alpha(Tokens.dark ? 0.42 : 0.32);
-                        av-lbl := Text { text: root.av-badge; color: root.av-tone == "success" ? Tokens.done : root.av-tone == "fail" ? Tokens.fail : root.av-tone == "warn" ? Tokens.warn : Tokens.muted; font-size: Tokens.text-caption; font-weight: 600; horizontal-alignment: center; vertical-alignment: center; }
-                    }
                 }
-                if root.av-detail != "": Text { text: "扫描详情：" + root.av-detail; color: Tokens.faint; font-size: Tokens.text-caption; wrap: word-wrap; }
             }
         }
         Text { text: "下载设置"; color: Tokens.ink; font-weight: 600; }

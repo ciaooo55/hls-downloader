@@ -350,6 +350,24 @@ fn main() -> ExitCode {
     if args.iter().any(|arg| arg == "--unregister-native-host") {
         return native_host_registration(true, native_host_user_sid(&args));
     }
+    if args.len() == 2 && args[1] == "--cleanup-uninstall-cache" {
+        return match hls_native_shell::cleanup_uninstall_cache() {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("卸载时清理任务缓存失败：{error}");
+                ExitCode::FAILURE
+            }
+        };
+    }
+    if args.iter().any(|arg| arg == "--unregister-startup") {
+        return match hls_native_shell::unregister_startup_for_current_install() {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("startup unregister failed: {error}");
+                ExitCode::from(1)
+            }
+        };
+    }
     if args.iter().any(|arg| arg == "--shutdown") {
         return match shutdown_core() {
             Ok(()) => ExitCode::SUCCESS,
@@ -430,6 +448,17 @@ fn main() -> ExitCode {
             }
         };
         mark("store_ready");
+        if automatic_native_host_repair_enabled()
+            && hls_native_shell::portable_v7_root().is_none()
+            && server
+                .coordinator()
+                .settings()
+                .is_ok_and(|settings| settings.start_on_login)
+        {
+            if let Err(error) = hls_native_shell::reconcile_startup() {
+                eprintln!("startup registration reconcile skipped: {error}");
+            }
+        }
         if !args.iter().any(|arg| arg == "--no-tray") {
             start_resident_tray(&server);
         }

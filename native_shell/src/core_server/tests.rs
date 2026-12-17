@@ -111,7 +111,7 @@ fn capabilities_publish_the_v7_command_and_setting_contract() {
 }
 
 #[test]
-fn hls_remux_setting_round_trips_through_presenter_protocol() {
+fn notification_and_remux_settings_round_trip_together() {
     let server = CoreServer::in_memory().unwrap();
     let initial = (server.handler())(CorePipeRequest::LoadSettings { request_id: 90 });
     assert!(matches!(
@@ -123,7 +123,10 @@ fn hls_remux_setting_round_trips_through_presenter_protocol() {
     ));
     let disabled = (server.handler())(CorePipeRequest::StoreSettings {
         request_id: 91,
-        values: BTreeMap::from([("hls_remux_ts_to_mp4".into(), Value::Bool(false))]),
+        values: BTreeMap::from([
+            ("hls_remux_ts_to_mp4".into(), Value::Bool(false)),
+            ("open_folder_on_complete".into(), Value::Bool(true)),
+        ]),
     });
     assert!(matches!(
         disabled,
@@ -147,6 +150,7 @@ fn hls_remux_setting_round_trips_through_presenter_protocol() {
     assert!(matches!(
         loaded,
         CorePipeResponse::Settings {
+            open_folder_on_complete: true,
             hls_remux_ts_to_mp4: true,
             ..
         }
@@ -315,7 +319,13 @@ fn proxy_settings_responses_and_events_are_passwordless() {
                 "https://rule:rule-password@rules.example:443",
             ),
         ] {
-            let spec = server.coordinator.metadata_spec(target).unwrap();
+            let spec = server
+                .coordinator
+                .apply_defaults_to_spec(crate::TaskSpec {
+                    url: target.into(),
+                    ..Default::default()
+                })
+                .unwrap();
             let (transfer, _) =
                 crate::download_worker::hydrate_replay_headers(&server.coordinator.core(), spec)
                     .unwrap();

@@ -7,7 +7,7 @@ body:
     attributes:
       value: |
         欢迎提出功能建议与体验打磨想法！
-        - 提交前建议先查阅 `README.md` 与 `docs/README.md`，确认现有功能（如静默快下、过期签名刷新续传、CLI、抓站同步、远程 ZIP 预览等）是否已覆盖你的需求。
+        - 提交前建议先查阅 `README.md` 与 `docs/README.md`，确认现有功能（如静默快下、过期签名刷新续传、CLI 等）是否已覆盖你的需求。
         - 请注意安全与合规边界：本项目**不接受**任何绕过 DRM（Widevine / PlayReady / EME / SAMPLE-AES）或规避网站访问控制的请求。
 
   - type: dropdown
@@ -20,7 +20,7 @@ body:
         - Extension (Chromium / Firefox 浏览器扩展、嗅探浮层与接管规则)
         - Core (HTTP / FTP / SFTP 多协议引擎、队列调度与代理路由)
         - Media (HLS / DASH 流媒体混流封装、libmpv 本地播放、字幕与局域网投屏)
-        - CLI & Tooling (命令行、批量导入导出、抓站同步或安装包体验)
+        - CLI & Tooling (命令行、批量导入导出或安装包体验)
     validations:
       required: true
 

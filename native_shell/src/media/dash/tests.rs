@@ -674,10 +674,7 @@ fn multi_period_primary_writes_period_maps_into_local_playlists() {
 
 #[test]
 fn real_multi_period_av_download_merges_through_ffmpeg() {
-    let Some(ffmpeg) = crate::media::merge::locate_ffmpeg() else {
-        eprintln!("skipped: no FFmpeg on PATH/HLS_FFMPEG");
-        return;
-    };
+    let ffmpeg = crate::media::merge::locate_ffmpeg().expect("configure HLS_FFMPEG");
     for shared_init in [false, true] {
         let root =
             std::env::temp_dir().join(format!("hls-dash-real-periods-{}", std::process::id()));
@@ -801,6 +798,7 @@ fn real_multi_period_av_download_merges_through_ffmpeg() {
             false,
             "",
             4,
+            0,
         )
         .unwrap();
         assert_eq!(server.join().unwrap().len(), requests);
@@ -870,6 +868,7 @@ fn real_multi_period_av_download_merges_through_ffmpeg() {
             false,
             "",
             4,
+            0,
         )
         .unwrap();
         assert_eq!(manifest_hits.load(std::sync::atomic::Ordering::Relaxed), 5);
@@ -1407,13 +1406,13 @@ fn real_ffmpeg_segment_base_preserves_selected_av_and_timestamps() {
     ]);
     let url = format!("{base}/manifest.mpd");
     let output = download_dash_selected(
-        &url, &headers, "", &task, &control, 0, 0, "", false, "audio", 4,
+        &url, &headers, "", &task, &control, 0, 0, "", false, "audio", 4, 0,
     )
     .unwrap();
     // A restart rechecks indices but reuses persisted media. A malformed
     // optional subtitle index must not fail an otherwise complete AV task.
     assert_eq!(
-        download_dash_selected(&url, &headers, "", &task, &control, 0, 0, "", true, "audio", 4)
+        download_dash_selected(&url, &headers, "", &task, &control, 0, 0, "", true, "audio", 4, 0)
             .unwrap(),
         output
     );
@@ -1677,6 +1676,7 @@ fn separate_vod_audio_opens_preview_before_track_completion() {
         false,
         "",
         1,
+        0,
     )
     .unwrap_err();
     assert_eq!(error, "paused");
@@ -2341,6 +2341,7 @@ fn dash_live_start_window_spans_periods_without_selecting_old_codecs() {
         "",
         false,
         "",
+        0,
         &mut DashCheckpoint::load(&root),
     );
     assert!(result.unwrap_err().contains("HTTP 403"));
@@ -2750,6 +2751,7 @@ fn dash_live_refresh_appends_tracks_independently() {
             "",
             false,
             "",
+            0,
             &mut DashCheckpoint::load(&root),
         );
         assert!(result.unwrap_err().contains("HTTP 403"));
@@ -2811,6 +2813,7 @@ fn dash_live_unknown_audio_end_does_not_finish_the_period() {
         "",
         false,
         "",
+        0,
         &mut DashCheckpoint::load(&root),
     );
     assert!(result.unwrap_err().contains("HTTP 403"));
@@ -2859,6 +2862,7 @@ fn dash_live_unchanged_track_without_init_is_not_appended() {
             "",
             false,
             "",
+            0,
             &mut DashCheckpoint::load(&root),
         );
         assert!(result.unwrap_err().contains("HTTP 403"));
@@ -3002,6 +3006,7 @@ fn dash_live_recording_does_not_publish_success_after_refresh_failure() {
         "",
         false,
         "",
+        0,
         &mut DashCheckpoint::load(&root),
     );
     assert!(result.unwrap_err().contains("HTTP 403"));
@@ -3041,6 +3046,7 @@ fn dash_live_recording_skips_expired_but_waits_for_future_periods() {
         "",
         false,
         "",
+        0,
         &mut DashCheckpoint::load(&root),
     );
     assert!(result.unwrap_err().contains("HTTP 403"));
@@ -3242,6 +3248,204 @@ fn audio_only_dash_is_selectable() {
         select_audio(&parsed.representations, "ja").unwrap().id,
         "ja"
     );
+}
+
+#[test]
+fn live_dash_pause_reports_unsaved_state() {
+    let root = std::env::temp_dir().join(format!("dash-save-error-{}", std::process::id()));
+    fs::create_dir_all(live_dash_state_path(&root)).unwrap();
+    let control = root.join("control");
+    fs::write(&control, "pause").unwrap();
+    let url = "https://cdn.test/live.mpd";
+    let xml = r#"<MPD mediaPresentationDuration="PT1S"><Period><Representation id="v" mimeType="video/mp4"><BaseURL>v.m4s</BaseURL></Representation></Period></MPD>"#;
+    let result = download_live_dash(
+        parse_mpd(xml, url).unwrap(),
+        xml.into(),
+        url,
+        &HashMap::new(),
+        "",
+        &root,
+        &control,
+        0,
+        0,
+        "",
+        false,
+        "",
+        0,
+        &mut DashCheckpoint::load(&root),
+    );
+    assert!(result.unwrap_err().contains("断点保存失败"));
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn live_dash_finish_restores_webm_audio_and_muxes_both_tracks() {
+    let ffmpeg = crate::media::merge::locate_ffmpeg().expect("configure HLS_FFMPEG");
+    let root = std::env::temp_dir().join(format!("dash-live-webm-{}", std::process::id()));
+    fs::create_dir_all(root.join("audio")).unwrap();
+    let video = root.join("video.m4s");
+    let audio = root.join("audio/audio.webm");
+    let generated = Command::new(&ffmpeg)
+        .args([
+            "-y",
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=s=64x48:d=0.4",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=duration=0.4",
+            "-map",
+            "0:v",
+            "-c:v",
+            "mpeg4",
+            "-movflags",
+            "frag_keyframe+empty_moov+default_base_moof",
+            "-f",
+            "mp4",
+        ])
+        .arg(&video)
+        .args(["-map", "1:a", "-c:a", "libopus"])
+        .arg(&audio)
+        .status()
+        .unwrap();
+    assert!(generated.success());
+    // 按清单时长计，第一段到达上限，禁止再取第二段或刷新动态清单。
+    let limited = root.join("limited");
+    let xml = r#"<MPD type="dynamic"><Period><Representation id="v" mimeType="video/mp4"><SegmentList duration="60"><SegmentURL media="v1.m4s"/><SegmentURL media="v2.m4s"/></SegmentList></Representation></Period></MPD>"#;
+    let (url, server) = dash_response_server(vec![
+        (200, xml.as_bytes().to_vec()),
+        (200, fs::read(&video).unwrap()),
+    ]);
+    fs::create_dir_all(&limited).unwrap();
+    let control = limited.join("control");
+    fs::write(&control, "run").unwrap();
+    let capped = download_dash_selected(
+        &url,
+        &HashMap::new(),
+        "",
+        &limited,
+        &control,
+        0,
+        0,
+        "",
+        false,
+        "",
+        1,
+        1,
+    )
+    .unwrap();
+    server.join().unwrap();
+    assert!(capped.is_file());
+    assert!(!limited.join("seg-0001.m4s").exists());
+
+    // 主轨刚到上限时音频失败。恢复时清单已转为静态，且音频略短于视频。
+    // 只补齐原 Period 的音频，不能继续录制下一 Period，也不能发布无声视频。
+    let resumed = root.join("resumed");
+    fs::create_dir_all(&resumed).unwrap();
+    let control = resumed.join("control");
+    fs::write(&control, "run").unwrap();
+    let xml = r#"<MPD type="dynamic">
+        <Period id="p0" start="PT0S">
+            <Representation id="v" mimeType="video/mp4"><SegmentList duration="60"><SegmentURL media="v1.m4s"/></SegmentList></Representation>
+            <Representation id="a" mimeType="audio/webm"><SegmentList duration="59"><SegmentURL media="a1.webm"/></SegmentList></Representation>
+        </Period>
+        <Period id="p1" start="PT60S">
+            <Representation id="v" mimeType="video/mp4"><SegmentList duration="60"><SegmentURL media="v2.m4s"/></SegmentList></Representation>
+            <Representation id="a" mimeType="audio/webm"><SegmentList duration="60"><SegmentURL media="a2.webm"/></SegmentList></Representation>
+        </Period>
+    </MPD>"#;
+    let (url, server) = dash_response_server(vec![
+        (200, xml.as_bytes().to_vec()),
+        (200, fs::read(&video).unwrap()),
+        (403, vec![]),
+        (200, xml.replace("dynamic", "static").into_bytes()),
+        (200, fs::read(&audio).unwrap()),
+    ]);
+    let record = || {
+        download_dash_selected(
+            &url,
+            &HashMap::new(),
+            "",
+            &resumed,
+            &control,
+            0,
+            0,
+            "",
+            false,
+            "",
+            1,
+            1,
+        )
+    };
+    // 直播允许跳过单个不可用分片，但达到时限时不能把完全缺失的音轨当作成功。
+    let error = record().unwrap_err();
+    assert!(error.contains("未获取到选定音轨"), "{error}");
+    let output = record().unwrap();
+    assert_eq!(output, resumed.join("muxed.mkv"));
+    server.join().unwrap();
+    assert!(Command::new(&ffmpeg)
+        .args(["-v", "error", "-xerror", "-i"])
+        .arg(output)
+        .args(["-map", "0:v", "-map", "0:a", "-f", "null", "-"])
+        .status()
+        .unwrap()
+        .success());
+
+    let track = |file| LiveDashTrack {
+        files: vec![file],
+        durations: vec![0.4],
+        ..Default::default()
+    };
+    let url = "https://cdn.test/live.mpd";
+    let xml = r#"<MPD mediaPresentationDuration="PT1S"><Period><Representation id="v" mimeType="video/mp4"><BaseURL>video.m4s</BaseURL></Representation><Representation id="a" mimeType="audio/webm"><BaseURL>audio.webm</BaseURL></Representation></Period></MPD>"#;
+    let manifest = parse_mpd(xml, url).unwrap();
+    let choices = Some((
+        manifest.representations[0].clone(),
+        Some(manifest.representations[1].clone()),
+    ));
+    save_live_dash_state(
+        &root,
+        &None,
+        &None,
+        &None,
+        &[],
+        &choices,
+        (&track(video), &track(audio)),
+        &[],
+    )
+    .unwrap();
+    let control = root.join("control");
+    fs::write(&control, "finish").unwrap();
+    let output = download_live_dash(
+        manifest,
+        xml.into(),
+        url,
+        &HashMap::new(),
+        "",
+        &root,
+        &control,
+        0,
+        0,
+        "",
+        false,
+        "",
+        0,
+        &mut DashCheckpoint::load(&root),
+    )
+    .unwrap();
+    assert_eq!(output, root.join("muxed.mkv"));
+    assert!(Command::new(ffmpeg)
+        .args(["-v", "error", "-xerror", "-i"])
+        .arg(output)
+        .args(["-map", "0:v", "-map", "0:a", "-f", "null", "-"])
+        .status()
+        .unwrap()
+        .success());
+    fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
@@ -3897,6 +4101,7 @@ fn live_dash_skips_expired_segments_saves_pause_state_and_drains_independent_aud
         false,
         "",
         2,
+        0,
     )
     .unwrap_err();
     assert_eq!(err, "paused");
@@ -3923,6 +4128,7 @@ fn live_dash_skips_expired_segments_saves_pause_state_and_drains_independent_aud
         false,
         "",
         2,
+        0,
     )
     .unwrap_err();
     assert_eq!(err2, "paused");
@@ -3999,6 +4205,7 @@ fn dynamic_segment_timeline_clips_future_segments_with_ast_and_expires_old_perio
         "",
         false,
         "",
+        0,
         &mut DashCheckpoint::load(&root),
     );
     assert!(res.unwrap_err().contains("HTTP 403"));
@@ -4560,6 +4767,7 @@ fn live_dash_mid_batch_pause_and_missing_segment_persist_exact_cursor() {
         "",
         false,
         "",
+        0,
         &mut vod,
     )
     .unwrap_err();
@@ -4588,6 +4796,7 @@ fn live_dash_mid_batch_pause_and_missing_segment_persist_exact_cursor() {
         "",
         false,
         "",
+        0,
         &mut vod,
     )
     .unwrap_err();
@@ -4622,6 +4831,7 @@ fn live_dash_mid_batch_pause_and_missing_segment_persist_exact_cursor() {
         "",
         false,
         "",
+        0,
         &mut vod,
     )
     .unwrap_err();
@@ -4761,9 +4971,7 @@ fn finish_dash_preserves_multi_period_temp_files_for_worker_publish_and_drm_catc
     );
 
     // 2. G4-7: finish_dash must NOT delete seg-*-init.mp4 / seg-*-period.m4s before complete_payload.
-    let Some(ffmpeg) = crate::media::merge::locate_ffmpeg() else {
-        return;
-    };
+    let ffmpeg = crate::media::merge::locate_ffmpeg().expect("configure HLS_FFMPEG");
     let root = std::env::temp_dir().join(format!(
         "dash-g4-7-preserve-temp-{}-{}",
         std::process::id(),

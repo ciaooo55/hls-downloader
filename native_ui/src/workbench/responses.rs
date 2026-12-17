@@ -2,6 +2,70 @@
 
 use super::*;
 
+fn parse_batch_item_index(message: &str) -> Option<usize> {
+    let rest = message.strip_prefix("第 ")?;
+    let digits: String = rest.chars().take_while(|ch| ch.is_ascii_digit()).collect();
+    if digits.is_empty() {
+        return None;
+    }
+    let after = &rest[digits.len()..];
+    if !after.starts_with(" 项") {
+        return None;
+    }
+    digits.parse::<usize>().ok().filter(|&n| n >= 1)
+}
+
+fn retain_uncreated_batch_urls(
+    editor: &TaskEditorWindow,
+    submitted: &SubmittedBatch,
+    events: &[EventEnvelope],
+    created: usize,
+) {
+    if created == 0
+        || submitted.urls.len() <= 1
+        || editor.get_mode().as_str() != "batch"
+        || editor.get_url().as_str() != submitted.raw_url
+    {
+        return;
+    }
+    let total = submitted.urls.len();
+    let mut keep = vec![false; total];
+    for envelope in events {
+        match &envelope.event {
+            CoreEvent::Error { code, message } if code == "ui_connection" => {
+                if let Some(start) = parse_batch_item_index(message) {
+                    for slot in keep.iter_mut().skip(start.saturating_sub(1)) {
+                        *slot = true;
+                    }
+                } else {
+                    return;
+                }
+            }
+            CoreEvent::Error { message, .. } | CoreEvent::DuplicateOffered { message, .. } => {
+                if let Some(item) = parse_batch_item_index(message) {
+                    if let Some(slot) = keep.get_mut(item - 1) {
+                        *slot = true;
+                    }
+                } else {
+                    return;
+                }
+            }
+            _ => {}
+        }
+    }
+    let kept: Vec<&str> = submitted
+        .urls
+        .iter()
+        .zip(keep.iter())
+        .filter_map(|(url, &retain)| retain.then_some(url.as_str()))
+        .collect();
+    // 仅当未创建项数量与已创建项严格互补时回写，避免误删任何未确认创建的地址。
+    if !kept.is_empty() && kept.len() < total && total - kept.len() == created {
+        editor.set_url(kept.join("\n").into());
+        update_batch_preview(editor);
+    }
+}
+
 fn show_editor_issues(editor: &TaskEditorWindow, events: &[EventEnvelope], created: usize) {
     let mut failures = Vec::new();
     let mut duplicates = Vec::new();
@@ -59,6 +123,17 @@ impl Workbench {
     pub(super) fn response(self: &Rc<Self>, response: CorePipeResponse) {
         if let Some(id) = response.request_id() {
             self.outstanding.borrow_mut().remove(&id);
+            let pending = self
+                .browser_refresh
+                .borrow_mut()
+                .take_if(|(request, _, _)| *request == id);
+            if let Some((_, task_id, url)) = pending {
+                if matches!(&response, CorePipeResponse::Events { events, .. }
+                    if !events.iter().any(|event| matches!(event.event, CoreEvent::Error { .. })))
+                {
+                    self.browser_refresh_ready(task_id, url);
+                }
+            }
         }
         if let Some(media) = self.media.borrow().as_ref() {
             media.response(&response);
@@ -71,9 +146,6 @@ impl Workbench {
         }
         if let Some(cast) = self.cast.borrow().as_ref() {
             cast.response(&response);
-        }
-        if let Some(tools) = self.tools.borrow().as_ref() {
-            tools.response(&response);
         }
         match response {
             CorePipeResponse::Events { request_id, events } => {
@@ -112,6 +184,7 @@ impl Workbench {
                         });
                     }
                 }
+                let submitted_batch = self.editor_batch_submit.borrow_mut().remove(&request_id);
                 if request_id == self.editor_id.get() {
                     if let Some(editor) = self.editor.borrow().as_ref() {
                         editor.set_busy(false);
@@ -161,6 +234,9 @@ impl Workbench {
                                 self.show_notice("success", format!("已新增 {created} 个下载任务"));
                             }
                         } else {
+                            if let Some(submitted) = submitted_batch.as_ref() {
+                                retain_uncreated_batch_urls(editor, submitted, &events, created);
+                            }
                             show_editor_issues(editor, &events, created);
                         }
                     }
@@ -181,19 +257,71 @@ impl Workbench {
                         }
                     }
                 }
-                let log_refresh = self.details_log_request.get() == Some(request_id);
-                if log_refresh {
-                    self.details_log_request.set(None);
-                }
+                let details_request = self.details_requests.borrow_mut().remove(&request_id);
+                let mut details_error: Option<String> = None;
+                let mut details_toast: Option<(&'static str, String)> = None;
+                let mut log_loaded = false;
                 for event in events {
-                    if let CoreEvent::TaskLog { task_id, lines } = event.event {
-                        if let Some((id, window)) = self.details.borrow().as_ref() {
-                            if *id == task_id {
-                                self.details_full_log.set(true);
-                                window.set_logs(lines.join("\n").into());
-                                if log_refresh {
-                                    window.set_footer_tone("success".into());
-                                    window.set_footer_status("任务日志已刷新".into());
+                    match event.event {
+                        CoreEvent::TaskLog { task_id, lines } => {
+                            if let Some((id, window)) = self.details.borrow().as_ref() {
+                                if *id == task_id {
+                                    self.details_full_log.set(true);
+                                    window.set_logs(lines.join("\n").into());
+                                    log_loaded = true;
+                                }
+                            }
+                        }
+                        CoreEvent::Error { message, .. } if details_error.is_none() => {
+                            details_error = Some(message);
+                        }
+                        CoreEvent::Toast { level, message } => {
+                            details_toast = Some((level.as_str(), message));
+                        }
+                        _ => {}
+                    }
+                }
+                if let Some(pending) = details_request {
+                    if let Some((id, window)) = self.details.borrow().as_ref() {
+                        if *id == pending.task_id() {
+                            if let Some(error) = details_error {
+                                window.set_footer_tone("error".into());
+                                window.set_footer_status(error.into());
+                            } else {
+                                if let DetailsPendingRequest::RefreshUrl {
+                                    ref submitted_cookie,
+                                    ..
+                                } = pending
+                                {
+                                    if !submitted_cookie.is_empty()
+                                        && window.get_cookie().as_str() == submitted_cookie
+                                    {
+                                        window.set_cookie("".into());
+                                    }
+                                }
+                                if let Some((tone, message)) = details_toast {
+                                    window.set_footer_tone(tone.into());
+                                    window.set_footer_status(message.into());
+                                } else {
+                                    let fallback = match pending {
+                                        DetailsPendingRequest::GetLogs { .. } if log_loaded => {
+                                            Some("任务日志已刷新")
+                                        }
+                                        DetailsPendingRequest::RefreshUrl { .. } => {
+                                            Some("已更新请求信息并尝试续传")
+                                        }
+                                        DetailsPendingRequest::SpeedLimit { .. } => {
+                                            Some("任务限速已更新")
+                                        }
+                                        DetailsPendingRequest::SaveProfile { .. } => {
+                                            Some("站点下载规则已保存")
+                                        }
+                                        _ => None,
+                                    };
+                                    if let Some(status) = fallback {
+                                        window.set_footer_tone("success".into());
+                                        window.set_footer_status(status.into());
+                                    }
                                 }
                             }
                         }
@@ -346,10 +474,10 @@ impl Workbench {
                     self.sync_speed_limit_pill(rollback_enabled, rollback_kib);
                 }
                 self.show_notice("error", message.clone());
+                let details_request = request_id
+                    .and_then(|req_id| self.details_requests.borrow_mut().remove(&req_id));
                 if let Some(req_id) = request_id {
-                    if self.details_log_request.get() == Some(req_id) {
-                        self.details_log_request.set(None);
-                    }
+                    self.editor_batch_submit.borrow_mut().remove(&req_id);
                     self.exports.borrow_mut().remove(&req_id);
                     if let Some(submitting) =
                         self.editor_submitting_handoffs.borrow_mut().remove(&req_id)
@@ -399,10 +527,12 @@ impl Workbench {
                         editor.window.set_status(self.window.get_notice());
                     }
                 }
-                if let Some((_, window)) = self.details.borrow().as_ref() {
-                    if window.window().is_visible() {
-                        window.set_footer_tone("error".into());
-                        window.set_footer_status(message.into());
+                if let Some(pending) = details_request {
+                    if let Some((id, window)) = self.details.borrow().as_ref() {
+                        if *id == pending.task_id() && window.window().is_visible() {
+                            window.set_footer_tone("error".into());
+                            window.set_footer_status(message.into());
+                        }
                     }
                 }
             }

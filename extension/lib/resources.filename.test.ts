@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { classifyDownload, compactResources, isPlayableMediaName, isUsefulResource, isPlayableMediaResource, suggestedResourceFilename } from './resources'
+import { classifyDownload, classifyResource, compactResources, isPlayableMediaName, isUsefulResource, isPlayableMediaResource, mergeResources, suggestedResourceFilename } from './resources'
 
 describe('resource filename bounds', () => {
   it('does not split a surrogate pair at the suggested filename limit', () => {
@@ -58,6 +58,49 @@ describe('后台请求附件', () => {
 })
 
 describe('页面提示音', () => {
+  const bridge = {
+    id: 'tone', url: 'https://cdn.test/tone.mp3', kind: 'media' as const, pageUrl: 'https://site.test/player',
+    tabId: 7, frameId: 1, seenAt: Date.now(), evidence: ['page_response'],
+  }
+  const headers = { ...bridge, size: 6636, evidence: ['response_headers'] }
+
+  it('跨域资源计时缺少 MIME 和大小时，先后到达都能与音频响应头匹配', () => {
+    const url = 'https://cdn.test/notify.mp3'
+    const timing = { ...bridge, url, kind: classifyResource(url)!, evidence: ['page_observation'] }
+    const audio = { ...headers, url, kind: classifyResource(url, 'audio/mpeg')!, mimeType: 'audio/mpeg' }
+    const first = mergeResources([], timing, 100, true)
+    expect(first).toEqual([timing])
+    expect(mergeResources(first, audio, 100, true)).toEqual([])
+    const filtered = mergeResources([], audio, 100, true)
+    expect(mergeResources(filtered, timing, 100, true)).toEqual([])
+    const played = { ...timing, evidence: ['playback_confirmed'] }
+    expect(mergeResources(filtered, played, 100, true)).toEqual([played])
+  })
+
+  it('响应头与页面消息分次到达，两个顺序都过滤提示音，其他框架与实际播放不受影响', () => {
+    const first = mergeResources([], bridge, 100, true)
+    expect(first).toHaveLength(1)
+    expect(mergeResources(first, headers, 100, true)).toEqual([])
+    const filtered = mergeResources([], headers, 100, true)
+    expect(mergeResources(filtered, bridge, 100, true)).toEqual([])
+    const sibling = { ...bridge, frameId: 2 }
+    expect(mergeResources(filtered, sibling, 100, true)).toEqual([sibling])
+    expect(compactResources([headers, sibling], 100, true)).toEqual([sibling])
+    const preloaded = { ...bridge, evidence: ['current_src'] }
+    expect(mergeResources(filtered, preloaded, 100, true)).toEqual([])
+    expect(mergeResources([preloaded], headers, 100, true)).toEqual([])
+    expect(mergeResources(filtered, { ...bridge, evidence: ['current_src', 'playback_confirmed'] }, 100, true)).toHaveLength(1)
+  })
+
+  it('页面采集没有框架编号时也能匹配，切换页面或收到大文件后解除过滤', () => {
+    const local = { ...bridge, tabId: undefined, frameId: undefined }
+    const filtered = mergeResources([], { ...headers, pageUrl: 'https://site.test/' }, 240, false, local.pageUrl)
+    expect(mergeResources(filtered, local)).toEqual([])
+    expect(mergeResources(filtered, { ...local, pageUrl: 'https://site.test/next' })).toHaveLength(1)
+    expect(mergeResources(filtered, { ...local, size: 1024 * 1024 })).toHaveLength(1)
+    expect(mergeResources([], local)).toHaveLength(1)
+  })
+
   it('几 KB 且未被播放的音频不列出，被 <audio> 播放的保留', () => {
     const base = { id: 'a', url: 'https://www.youtube.com/s/search/audio/success.mp3', kind: 'media', mimeType: 'audio/mpeg', size: 6636 } as any
     expect(isUsefulResource({ ...base, evidence: ['response_headers'] })).toBe(false)

@@ -1,5 +1,5 @@
 //! Singleton Win32 Job Object ensuring spawned helper processes (`ffmpeg`,
-//! `ffprobe`, `curl`, antivirus scanners) never outlive `HLSDownloaderEngine.exe`
+//! `ffprobe`, `curl`) never outlive `HLSDownloaderEngine.exe`
 //! if the engine crashes or is terminated abruptly.
 
 use std::process::Child;

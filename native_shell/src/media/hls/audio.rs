@@ -16,6 +16,8 @@ impl LiveAudioRecorder {
         proxy: &str,
         task_dir: &Path,
         parent_control: &Path,
+        skip_ads: bool,
+        concurrency: usize,
     ) -> Self {
         let control = task_dir.join("audio.control");
         let _ = crate::task_control::set(&control, "run")
@@ -56,6 +58,8 @@ impl LiveAudioRecorder {
                                 HlsDownloadOptions {
                                     live: true,
                                     download_subtitles: false,
+                                    skip_ads,
+                                    concurrency: concurrency.max(1),
                                     ..HlsDownloadOptions::default()
                                 },
                                 false,

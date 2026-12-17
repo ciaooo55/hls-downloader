@@ -66,13 +66,13 @@ export component SystemWindow inherits Window {
                         }
                         HorizontalLayout {
                             spacing: 8px; alignment: start;
-                            AppButton { label: "Chrome / Edge 扩展"; icon: "extension"; clicked => { root.action("chromium"); } }
-                            AppButton { label: "Firefox 扩展包"; icon: "extension"; clicked => { root.action("firefox"); } }
+                            AppButton { label: "Chrome / Edge 下载页"; icon: "extension"; clicked => { root.action("chromium"); } }
+                            AppButton { label: "Firefox 插件商店"; icon: "extension"; clicked => { root.action("firefox"); } }
                             AppButton { label: "刷新接管状态"; icon: "refresh"; clicked => { root.action("handoffs"); } }
                         }
                         Rectangle { height: 1px; background: Tokens.line; }
-                        if root.content == "": Text {
-                            text: "Chrome / Edge：点击上方按钮自动解压并打开扩展目录，开启「开发者模式」后选择「加载解压缩的扩展程序」（已有扩展选重新加载）。\nFirefox：随包提供待 Mozilla 签名 ZIP 扩展包，可在 about:debugging 临时载入或在开发者版加载。Cookie 仅按具体站点授权读取。";
+                        Text {
+                            text: "Chrome / Edge：在 GitHub 发布页下载 Chromium.zip 结尾的扩展包，解压后在扩展管理页开启开发者模式，加载解压后的文件夹。\nFirefox：在插件商店点击「添加到 Firefox」。";
                             color: Tokens.muted; wrap: word-wrap;
                         }
                         if root.content != "": Text {

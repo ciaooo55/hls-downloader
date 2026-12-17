@@ -81,8 +81,8 @@ jobs:
           pwsh.exe -NoProfile -ExecutionPolicy Bypass -File scripts/release/verify-v7-feature-parity.ps1
           powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/validation/test-v7-release-gap-contract.ps1 -Shell powershell.exe
           pwsh.exe -NoProfile -ExecutionPolicy Bypass -File scripts/validation/test-v7-release-gap-contract.ps1 -Shell pwsh.exe
-          powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/validation/test-v7-received-msi.ps1
-          pwsh.exe -NoProfile -ExecutionPolicy Bypass -File scripts/validation/test-v7-received-msi.ps1
+          powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/validation/test-v7-received-exe.ps1
+          pwsh.exe -NoProfile -ExecutionPolicy Bypass -File scripts/validation/test-v7-received-exe.ps1
           powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/validation/test-v7-media-push-wrapper.ps1
           pwsh.exe -NoProfile -ExecutionPolicy Bypass -File scripts/validation/test-v7-media-push-wrapper.ps1
           powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/validation/test-v7-portable-upgrade.ps1 -Shell powershell.exe
@@ -138,6 +138,10 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
           cargo fmt --all -- --check
+          if (-not (Get-Command ffmpeg.exe -ErrorAction SilentlyContinue)) {
+            $mediaDir = & ..\scripts\build\bootstrap-v7-media-tools.ps1
+            $env:HLS_FFMPEG = Join-Path $mediaDir 'ffmpeg.exe'
+          }
           # Player tests intentionally toggle process-wide backend env hooks; serial execution prevents cross-test contamination.
           cargo test --locked --lib --tests -- --test-threads=1
           # The updater binary owns runtime release-signer authorization tests, including the Windows WinTrust path.

@@ -1,4 +1,4 @@
-"""Isolated acceptance for the free CLI, crawl/sync and bounded ZIP preview.
+"""Isolated acceptance for the free CLI.
 
 Uses local origins only. This is a development component check, not a claim that
 the installer, browser or native workbench matrices passed for these binaries.
@@ -8,12 +8,10 @@ from __future__ import annotations
 import argparse
 import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-import io
 import json
 import os
 from pathlib import Path
 import shutil
-import struct
 import subprocess
 import sys
 import tempfile
@@ -22,7 +20,6 @@ import time
 import traceback
 import uuid
 from urllib.parse import urlsplit
-import zipfile
 
 from v7_core_ipc import connect, free_port, send_frame as send
 from validation_workspace import test_tmp
@@ -32,40 +29,6 @@ class Origin(ThreadingHTTPServer):
     daemon_threads = True
     def handle_error(self, *_):
         pass
-
-
-def archive(entries):
-    body = io.BytesIO()
-    with zipfile.ZipFile(body, 'w', compression=zipfile.ZIP_STORED) as z:
-        for name, value in entries:
-            z.writestr(name, value)
-    return body.getvalue()
-
-
-def zip64_empty():
-    record = struct.pack('<4sQHHIIQQQQ', b'PK\x06\x06', 44, 45, 45, 0, 0, 0, 0, 0, 0)
-    locator = struct.pack('<4sIQI', b'PK\x06\x07', 0, 0, 1)
-    end = struct.pack('<4sHHHHIIH', b'PK\x05\x06', 0, 0, 65535, 65535, 0xffffffff, 0xffffffff, 0)
-    return record + locator + end
-
-
-def read_bytes_retry(path: Path) -> bytes | None:
-    """Read bytes during polling, tolerating transient Windows atomic-replace locks."""
-    try:
-        return path.read_bytes()
-    except (PermissionError, FileNotFoundError, OSError):
-        return None
-
-
-def read_text_retry(path: Path, encoding: str = 'utf-8') -> str | None:
-    """Read UTF-8 text during polling, tolerating transient Windows atomic-replace locks."""
-    data = read_bytes_retry(path)
-    if data is None:
-        return None
-    try:
-        return data.decode(encoding)
-    except UnicodeDecodeError:
-        return None
 
 
 def run(args):
@@ -82,13 +45,8 @@ def run(args):
     payload = bytes(range(256)) * 32768
     lifecycle_cutoff = len(payload) - 256 * 1024
     release_lifecycle_tail = threading.Event()
-    large_zip = archive([('目录/文件.txt', b'hello'), ('payload.bin', payload)])
-    central_zip = archive([(f'entry-{i:05}.txt', b'') for i in range(2200)])
-    state = {'version': 1, 'broken': False, 'outside': 0, 'changing': 0}
-    gated_request = threading.Event()
-    periodic_get = threading.Event()
-    origins = []
-    core_port, origin_port, outside_port = free_port(), free_port(), free_port()
+    origin = None
+    core_port, origin_port = free_port(), free_port()
     base = f'http://127.0.0.1:{origin_port}'
 
     class Handler(BaseHTTPRequestHandler):
@@ -104,45 +62,20 @@ def run(args):
             record = {'path': path, 'method': self.command, 'range': self.headers.get('Range'),
                       'if_none_match': self.headers.get('If-None-Match'), 'bytes': 0,
                       'user_agent': self.headers.get('User-Agent'), 'referer': self.headers.get('Referer'),
-                      'cookie': self.headers.get('Cookie'), 'crawl_header': self.headers.get('X-Crawl-Fixture')}
+                      'cookie': self.headers.get('Cookie'), 'cli_header': self.headers.get('X-CLI-Fixture')}
             requests.append(record)
-            if path.startswith('/gated/'):
-                gated_request.set()
-            if path == '/gated/asset.bin' and include and state['version'] == 2:
-                periodic_get.set()
-            if self.server.server_port == outside_port:
-                state['outside'] += 1
-            if path == '/cross':
-                self.send_response(302); self.send_header('Location', f'http://127.0.0.1:{outside_port}/outside'); self.send_header('Content-Length', '0'); self.end_headers(); return
             bodies = {
-                '/site/index.html': b'<base href="/site/"><a href="next.html">next</a><a href="./a/../index.html#loop">loop</a><link href="style.css"><img src="image.bin">',
-                '/site/next.html': b'<a href="index.html">back</a><img src="image.bin">',
-                '/site/style.css': b'.x{background:url("image.bin")}',
-                '/site/image.bin': b'image-version-' + str(state['version']).encode(),
-                '/sync/index.html': b'<a href="asset.bin">asset</a>',
-                '/sync/asset.bin': (b'original-' if state['version'] == 1 else b'updated-') * 8192,
-                '/gated/index.html': b'<a href="asset.bin">asset</a>',
-                '/gated/asset.bin': (b'original' if state['version'] == 1 else b'updated!') * 8192,
                 '/context.bin': b'context-fixture' * 4096,
                 '/fixture.bin': payload,
-                '/large.zip': large_zip,
-                '/central.zip': central_zip,
-                '/changing.zip': central_zip,
-                '/norange.zip': large_zip,
             }
             data = bodies.get(path, b'not found')
-            etag = f'"fixture-{state["version"]}"'
-            if path == '/changing.zip':
-                state['changing'] += 1
-                etag = f'"changed-{state["changing"]}"'
+            etag = '"fixture-1"'
             status = 200 if path in bodies else 404
-            if path == '/sync/asset.bin' and state['broken'] and include:
-                status = 503; data = b'fixture failure'
             if self.headers.get('If-None-Match') == etag:
                 self.send_response(304); self.send_header('ETag', etag); self.send_header('Content-Length', '0'); self.end_headers(); return
             start, end = 0, len(data) - 1
             range_value = self.headers.get('Range')
-            if status == 200 and range_value and path != '/norange.zip':
+            if status == 200 and range_value:
                 a, b = range_value.removeprefix('bytes=').split('-', 1)
                 if not a:
                     start = max(0, len(data) - int(b))
@@ -152,7 +85,7 @@ def run(args):
             self.send_response(status)
             self.send_header('Content-Length', str(end - start + 1))
             self.send_header('ETag', etag)
-            self.send_header('Content-Type', 'text/html' if path.endswith('.html') else 'application/octet-stream')
+            self.send_header('Content-Type', 'application/octet-stream')
             self.send_header('Accept-Ranges', 'bytes')
             if status == 206:
                 self.send_header('Content-Range', f'bytes {start}-{end}/{len(data)}')
@@ -196,12 +129,6 @@ def run(args):
             time.sleep(.2)
     def task(task_id):
         return next(t for t in ipc({'type': 'snapshot', 'request_id': 1})['tasks'] if t['task_id'] == task_id)
-    def project(project_id):
-        return invoke('crawl', 'get', project_id)['projects'][0]
-    def create_project(entry, **options):
-        spec = args.work / 'crawl-spec.json'
-        spec.write_text(json.dumps(dict(entry_url=base+entry, output_dir=str(args.work/'downloads'), **options)), encoding='utf-8')
-        return invoke('crawl', 'create', '--spec', spec)['projects'][0]
     def owned_cores():
         return [p for p in psutil.process_iter(['exe']) if p.info['exe'] and Path(p.info['exe']) == engine]
     def stop_core():
@@ -212,9 +139,8 @@ def run(args):
                           HLS_V7_DOWNLOAD_DIR=str(args.work/'downloads'), HLS_V7_CORE_TCP='1', HLS_V7_CORE_BIND=f'127.0.0.1:{core_port}',
                           HLS_V7_PIPE=rf'\\.\pipe\HLSDownloader.FreeParity.{uuid.uuid4().hex}', TEMP=str(args.work/'tmp'), TMP=str(args.work/'tmp'))
         (args.work/'tmp').mkdir(exist_ok=True)
-        for port in [origin_port, outside_port]:
-            origin = Origin(('127.0.0.1', port), Handler); origins.append(origin)
-            threading.Thread(target=origin.serve_forever, daemon=True).start()
+        origin = Origin(('127.0.0.1', origin_port), Handler)
+        threading.Thread(target=origin.serve_forever, daemon=True).start()
 
         def startup():
             assert invoke('list')['tasks'] == []
@@ -282,7 +208,7 @@ def run(args):
         check('cli-queue-controls-and-explicit-file-deletion',cli_queue)
 
         def cli_context():
-            context = dict(url=base+'/context.bin',headers={'Cookie':'cli-fixture=local-only','X-Crawl-Fixture':'stdin-fixture'})
+            context = dict(url=base+'/context.bin',headers={'Cookie':'cli-fixture=local-only','X-CLI-Fixture':'stdin-fixture'})
             created = invoke('add','--context','-','--name','context.bin',input_text=json.dumps(context))
             assert 'cli-fixture' not in json.dumps(created) and context['url'] not in json.dumps(created)
             item = created['tasks'][0]
@@ -290,148 +216,13 @@ def run(args):
             assert done['status']=='completed',done
             assert Path(done['output_path']).read_bytes()==b'context-fixture'*4096
             observed = [r for r in requests if r['path']=='/context.bin']
-            assert observed and all(r['cookie']=='cli-fixture=local-only' and r['crawl_header']=='stdin-fixture' for r in observed),observed
+            assert observed and all(r['cookie']=='cli-fixture=local-only' and r['cli_header']=='stdin-fixture' for r in observed),observed
             return {'stdin_context_applied':True,'default_result_redacted':True}
         check('cli-stdin-context-and-default-redaction',cli_context)
 
-        def zip_preview():
-            fixtures={'normal.zip':large_zip,'empty.zip':archive([]),'zip64.zip':zip64_empty(),'damaged.zip':b'not a zip'}
-            for name,data in fixtures.items(): (args.work/name).write_bytes(data)
-            local=invoke('zip',args.work/'normal.zip'); assert local['entries'][0]['path']=='目录/文件.txt'
-            assert invoke('zip',args.work/'empty.zip')['entries']==[]
-            assert invoke('zip',args.work/'zip64.zip')['zip64']
-            invoke('zip',args.work/'damaged.zip',code=4)
-            over_limit = args.work/'over-entry-limit.zip'
-            over_limit.write_bytes(archive([(f'{i}.txt',b'') for i in range(10001)]))
-            invoke('zip',over_limit,code=4)
-            start=len(requests); remote=invoke('zip',base+'/large.zip')
-            assert remote['entries']==local['entries'] and remote['metadata_bytes_read']<100000
-            large_requests=[r for r in requests[start:] if r['path']=='/large.zip']; assert large_requests and all(r['range'] for r in large_requests)
-            directory=invoke('zip',base+'/central.zip'); assert len(directory['entries'])==2200
-            assert directory['metadata_bytes_read']<400000
-            invoke('zip',base+'/changing.zip',code=4)
-            invoke('zip',base+'/norange.zip',code=4)
-            return {'archive_bytes':len(large_zip),'metadata_bytes':remote['metadata_bytes_read'],'remote_requests':large_requests,'central_directory_entries':2200}
-        check('zip-local-remote-bounded-and-resource-change',zip_preview)
-
-        def discovery_offline():
-            p=create_project('/site/index.html',offline=True,max_pages=10)
-            p=until(lambda:project(p['id']),lambda p:p['status'] in ['ready','paused'])
-            assert p['status']=='ready',p
-            assert p['visited_pages']==2 and len(p['resources'])==4,p
-            assert all(not r['task_id'] and not r['saved'] for r in p['resources'])
-            invoke('crawl','pause',p['id']); stop_core(); invoke('list')
-            assert project(p['id'])['status']=='paused'
-            invoke('crawl','resume',p['id']); invoke('crawl','enqueue',p['id'])
-            p=until(lambda:project(p['id']),lambda p:all(r['saved'] for r in p['resources']),seconds=60)
-            # Rewrite follows publication, so poll the file rather than assuming
-            # the persisted saved flag also means the next tick already ran.
-            image=next(r for r in p['resources'] if r['url'].endswith('image.bin'))
-            html=next(r for r in p['resources'] if r['url'].endswith('index.html'))
-            target=Path(p['spec']['output_dir'])/html['local_name']
-            until(lambda:read_text_retry(target),lambda t:t is not None and image['local_name'] in t and '<base href="./">' in t)
-            assert len({r['url'] for r in p['resources']})==4
-            return {'id':p['id'],'pages':2,'resources':4,'selection_required':True,'paused_restart':True,'rewritten_html':target.read_text(encoding='utf-8')}
-        check('crawl-loop-boundaries-preview-recovery-offline',discovery_offline)
-
-        def cross_origin():
-            p=create_project('/cross')
-            p=until(lambda:project(p['id']),lambda p:p['status']=='paused')
-            assert state['outside']==0, requests
-            return {'status':p['status'],'reason':p['reason'],'outside_requests':0}
-        check('crawl-redirect-blocked-before-cross-origin-request',cross_origin)
-
-        def sync():
-            state.update(version=1,broken=False)
-            p=create_project('/sync/index.html')
-            p=until(lambda:project(p['id']),lambda p:p['status']=='ready')
-            assert len(p['resources'])==1,p
-            invoke('crawl','enqueue',p['id'])
-            p=until(lambda:project(p['id']),lambda p:p['resources'][0]['saved'])
-            target=Path(p['spec']['output_dir'])/p['resources'][0]['local_name']
-            old=target.read_bytes(); assert old==b'original-'*8192
-            before=len([r for r in requests if r['path']=='/sync/asset.bin' and r['method']=='GET'])
-            invoke('crawl','sync',p['id'])
-            until(lambda:project(p['id']),lambda q:q['resources'][0]['last_checked_ms']>p['resources'][0]['last_checked_ms'])
-            after=len([r for r in requests if r['path']=='/sync/asset.bin' and r['method']=='GET'])
-            assert before==after
-            state.update(version=2,broken=True); invoke('crawl','sync',p['id'])
-            p=until(lambda:project(p['id']),lambda q:bool(q['resources'][0]['error']))
-            assert target.read_bytes()==old
-            state['broken']=False
-            task_id=p['resources'][0]['task_id']; invoke('retry',task_id); invoke('crawl','sync',p['id'])
-            until(lambda:read_bytes_retry(target),lambda b:b==b'updated-'*8192,seconds=70)
-            updated=target.read_bytes(); assert updated==b'updated-'*8192
-            return {'unchanged_get_count':after-before,'failed_update_preserved_old':True,'successful_update_sha256':hashlib.sha256(updated).hexdigest()}
-        check('sync-etag-no-repeat-failure-preserves-atomic-update',sync)
-
-        def crawl_limits():
-            before = len(requests)
-            p = create_project('/site/index.html', max_pages=1)
-            p = until(lambda:project(p['id']), lambda q:q['status']=='ready')
-            assert p['visited_pages']==1 and p['reason']=='达到页面数量上限', p
-            assert not any(r['path']=='/site/next.html' for r in requests[before:])
-            invoke('crawl','resume',p['id'],code=4)
-            before = len(requests)
-            depth = create_project('/site/index.html', offline=True, max_depth=0)
-            depth = until(lambda:project(depth['id']), lambda q:q['status']=='ready')
-            assert depth['visited_pages']==1 and not any(r['path']=='/site/next.html' for r in requests[before:])
-            return {'page_limit_ready':True,'limit_resume_refused':True,'depth_boundary_preserved':True}
-        check('crawl-page-and-depth-limits',crawl_limits)
-
-        def scheduled_context_and_periodic_sync():
-            state.update(version=1,broken=False)
-            original = ipc({'type':'load_settings','request_id':1})
-            profiles = list(original['queue_profiles'])
-            minutes = time.localtime().tm_hour*60 + time.localtime().tm_min
-            clock = lambda offset:f'{((minutes+offset)//60)%24:02}:{(minutes+offset)%60:02}'
-            queue = dict(id='crawl-gated',name='Crawl acceptance',enabled=True,max_active=1,
-                         speed_limit_kib=64,schedule_enabled=True,start_time=clock(120),stop_time=clock(180))
-            try:
-                response = ipc({'type':'store_settings','request_id':1,'values':{
-                    'queue_profiles':profiles+[queue], 'download_speed_limit_kib':128,
-                    'site_rules':json.dumps([dict(host='127.0.0.1',enabled=True,user_agent='CrawlAcceptance/1',referer=base+'/reference')])}})
-                assert response['type']=='settings' and response['speed_limit_kib']==128,response
-                response = ipc({'type':'set_site_rule_credential','request_id':1,'host':'127.0.0.1',
-                                'cookie':'fixture=local-only','request_headers':{'X-Crawl-Fixture':'local-only'}})
-                assert response['type']=='settings',response
-                gated_request.clear()
-                p = create_project('/gated/index.html',queue_id=queue['id'],sync_interval_secs=60)
-                assert not gated_request.wait(2.5), 'discovery ignored the closed queue window'
-                queue['schedule_enabled'] = False
-                response = ipc({'type':'store_settings','request_id':1,'values':{'queue_profiles':profiles+[queue]}})
-                assert response['type']=='settings',response
-                p = until(lambda:project(p['id']),lambda q:q['status']=='ready')
-                invoke('crawl','enqueue',p['id'])
-                p = until(lambda:project(p['id']),lambda q:all(r['saved'] for r in q['resources']))
-                assert len(p['resources'])==1,p
-                output = Path(p['spec']['output_dir'])/p['resources'][0]['local_name']
-                assert output.read_bytes()==b'original'*8192
-                task_snapshot = task(p['resources'][0]['task_id'])
-                assert task_snapshot['queue_id']==queue['id'],task_snapshot
-                observed = [r for r in requests if r['path'].startswith('/gated/')]
-                assert {r['method'] for r in observed} >= {'GET','HEAD'},observed
-                assert all(r['user_agent']=='CrawlAcceptance/1' and r['referer']==base+'/reference'
-                           and r['cookie']=='fixture=local-only' and r['crawl_header']=='local-only' for r in observed),observed
-                periodic_get.clear()
-                state['version'] = 2
-                assert periodic_get.wait(75), 'periodic sync did not fetch changed resource'
-                until(lambda:read_bytes_retry(output),lambda b:b==b'updated!'*8192,seconds=15)
-                invoke('crawl','pause',p['id'])
-                updated=output.read_bytes(); assert updated==b'updated!'*8192
-                return {'closed_window_zero_requests':True,'request_context_on_page_head_and_file':True,
-                        'queue_assignment':queue['id'],'configured_global_queue_kib':[128,64],
-                        'periodic_without_manual_sync':True,'sha256':hashlib.sha256(updated).hexdigest()}
-            finally:
-                ipc({'type':'store_settings','request_id':1,'values':{'queue_profiles':profiles,
-                     'download_speed_limit_kib':original['speed_limit_kib'],'site_rules':original['site_rules']}})
-                ipc({'type':'set_site_rule_credential','request_id':1,'host':'127.0.0.1','clear':True})
-        check('crawl-queue-window-context-and-periodic-sync',scheduled_context_and_periodic_sync)
-
         if args.unit_tests:
             def units():
-                filters=['crawl::tests::','zip_preview::tests::','store::tests::schema_six_migration_preserves_tasks_and_settings',
-                         'http_engine::tests::active_split_preserves_reserved_read_and_never_overlaps_tail']
+                filters=['http_engine::tests::active_split_preserves_reserved_read_and_never_overlaps_tail']
                 records=[]
                 for test in filters:
                     proc=subprocess.run([str(args.unit_tests),test,'--nocapture'],capture_output=True,timeout=30)
@@ -445,7 +236,9 @@ def run(args):
         result['error']=repr(e); result['traceback']=traceback.format_exc()
     finally:
         stop_core()
-        for origin in origins: origin.shutdown(); origin.server_close()
+        if origin:
+            origin.shutdown()
+            origin.server_close()
         result['requests']=requests; result['finished']=True; save()
     return 0 if result['passed'] else 1
 

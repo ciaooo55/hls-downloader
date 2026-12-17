@@ -6,7 +6,7 @@ No private packages, generated source files, or remote build services are requir
 ## Environment
 
 - Windows 11 x64 (the same commands also work on Linux)
-- Node.js 24.19.0
+- Node.js 26.12.1
 - pnpm 11.7.0
 
 Install Node.js from <https://nodejs.org/en/download>. Install the pinned package
@@ -14,10 +14,14 @@ manager with `npm install --global pnpm@11.7.0`.
 
 ## Build
 
-From this directory run:
+From this directory run the following commands in PowerShell. For a Firefox-only
+revision, set `HLS_EXTENSION_VERSION` to the exact four-part version submitted
+to AMO (for example, `11.0.3.1`). Omit this line for a three-part release,
+which uses the shared desktop version in `package.json`.
 
 ```powershell
 pnpm install --frozen-lockfile
+$env:HLS_EXTENSION_VERSION = '11.0.3.1'
 pnpm run build:firefox
 pnpm exec web-ext lint --source-dir .output/firefox-mv3
 ```
@@ -41,15 +45,18 @@ automated tests so an update cannot accidentally create a second listing.
 
 ## Permission notes
 
-- `webRequestBlocking` (Firefox only): hold eligible GET download navigation
-  responses while the desktop application receives the handoff, then cancel
-  before Firefox creates a download item. Normal page/player requests continue;
-  an unavailable desktop or failed handoff leaves the original response intact.
+- `webRequestBlocking` (Firefox only): intercept eligible GET downloads before
+  sending a direct file request or while handling response headers. Firefox
+  cancels the request once the desktop has durably recorded it. If the desktop
+  is unavailable before submission, the browser continues the download. If an
+  acknowledgement is lost, the extension checks the recorded request ID to
+  avoid starting a duplicate download.
 - `downloads`: for downloads not intercepted at response time, observe the real browser download
   (including redirects and response filenames), pause GET downloads, and send them to the
-  desktop confirmation dialog. The browser download remains paused until the
-  user accepts and the desktop task is ready. The browser copy is then canceled
-  and erased; rejection or a failed handoff resumes the browser download.
+  desktop application. On durable receipt the extension cancels the browser
+  copy and erases its download entry. A subsequent cancellation in the desktop
+  dialog does not resume the browser copy. If the desktop declines the handoff
+  before recording it, the extension resumes the browser download.
   POST downloads and client-generated Blob/data exports finish in the browser
   first; automatic takeover does not pause or replay POST requests. The extension
   sends the completed file's local path to the desktop confirmation dialog.
@@ -59,6 +66,8 @@ automated tests so an update cannot accidentally create a second listing.
 - `nativeMessaging`: communicate with the locally installed HLS Downloader over
   a persistent Native Messaging connection so browser downloads can be paused
   and transferred without launching a new helper process for every request.
+  Heartbeats include the browser family, extension version, and a locally
+  generated client ID for connection status and settings synchronization.
 - `webRequest` and `<all_urls>`: observe response metadata to identify downloadable
   files and media on the page the user visits.
 - `cookies`: the popup and link takeover logic may query cookies locally to

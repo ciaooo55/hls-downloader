@@ -4,11 +4,11 @@ on:
   workflow_dispatch:
     inputs:
       candidate_run_id:
-        description: Existing candidate package run whose exact EXE and MSI bytes are tested
+        description: Existing candidate package run whose exact EXE bytes are tested
         required: true
         type: string
       exe_only:
-        description: Run only the EXE startup regression (MSI evidence is already available)
+        description: Run only the EXE startup regression (lifecycle evidence is already available)
         default: false
         type: boolean
 
@@ -29,7 +29,7 @@ jobs:
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           python -m pip install --disable-pip-version-check psutil==7.2.2
-      - name: Receive and bind candidate MSI
+      - name: Receive and bind candidate EXE
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
@@ -45,33 +45,33 @@ jobs:
           $manifestPath = "$root/candidate/ARTIFACT-MANIFEST.json"
           $manifest = Get-Content $manifestPath -Raw -Encoding utf8 | ConvertFrom-Json
           if ($manifest.source_commit -ne $run.head_sha) { throw 'Candidate source identity mismatch.' }
-          $msi = Join-Path "$root/candidate" $manifest.artifacts.msi.path
-          if ((Get-FileHash $msi -Algorithm SHA256).Hash.ToLowerInvariant() -ne $manifest.artifacts.msi.sha256) { throw 'MSI hash mismatch.' }
+          $exe = Join-Path "$root/candidate" $manifest.artifacts.exe.path
+          if ((Get-FileHash $exe -Algorithm SHA256).Hash.ToLowerInvariant() -ne $manifest.artifacts.exe.sha256) { throw 'EXE hash mismatch.' }
           [ordered]@{
             validation_source_commit = $env:GITHUB_SHA
             candidate_source_commit = $manifest.source_commit
             candidate_manifest_sha256 = (Get-FileHash $manifestPath -Algorithm SHA256).Hash.ToLowerInvariant()
-            candidate_msi_sha256 = $manifest.artifacts.msi.sha256
+            candidate_exe_sha256 = $manifest.artifacts.exe.sha256
             candidate_run_id = $env:CANDIDATE_RUN_ID
           } | ConvertTo-Json | Set-Content "$root/identity.json" -Encoding utf8
-      - name: Verify installed upgrade and failure rollback
+      - name: Verify installed in-place update and failure preservation
         if: ${{ !inputs.exe_only }}
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
           $env:HLS_V7_PYTHON = (Get-Command python.exe -ErrorAction Stop).Source
           foreach ($scenario in @('Upgrade', 'FailureRollback')) {
-            & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File .\scripts\validation\verify-v7-msi-lifecycle.ps1 -Scenario $scenario -ApplicationLaunchMode Wmi -CandidateManifestPath artifacts/candidate-installer-regression/candidate/ARTIFACT-MANIFEST.json
-            if ($LASTEXITCODE -ne 0) { throw "MSI lifecycle failed: $scenario" }
+            & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File .\scripts\validation\verify-v7-exe-lifecycle.ps1 -Scenario $scenario -ApplicationLaunchMode Wmi -CandidateManifestPath artifacts/candidate-installer-regression/candidate/ARTIFACT-MANIFEST.json
+            if ($LASTEXITCODE -ne 0) { throw "EXE lifecycle failed: $scenario" }
           }
-      - name: Verify MSI uninstall leaves no install directory
+      - name: Verify EXE uninstall leaves no install directory
         if: ${{ !inputs.exe_only }}
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          foreach ($scenario in @('Fresh', 'Upgrade', 'UpgradeRemoval')) {
-            & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File .\scripts\validation\verify-v7-msi-uninstall-residue.ps1 -Scenario $scenario -CandidateManifestPath artifacts/candidate-installer-regression/candidate/ARTIFACT-MANIFEST.json
-            if ($LASTEXITCODE -ne 0) { throw "MSI uninstall residue check failed: $scenario" }
+          foreach ($scenario in @('Fresh', 'Upgrade')) {
+            & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File .\scripts\validation\verify-v7-exe-uninstall-residue.ps1 -Scenario $scenario -CandidateManifestPath artifacts/candidate-installer-regression/candidate/ARTIFACT-MANIFEST.json
+            if ($LASTEXITCODE -ne 0) { throw "EXE uninstall residue check failed: $scenario" }
           }
       - name: Verify EXE installation, shortcut and browser startup
         shell: pwsh
@@ -80,7 +80,7 @@ jobs:
           python -m pip install --disable-pip-version-check selenium websocket-client
           & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File .\scripts\validation\verify-v7-exe-startup.ps1 -CandidateManifestPath artifacts/candidate-installer-regression/candidate/ARTIFACT-MANIFEST.json -CheckBrowserLaunch
           if ($LASTEXITCODE -ne 0) { throw 'EXE installation/startup regression failed.' }
-      - name: Verify real MSI repair with an unknown private Core endpoint
+      - name: Verify real EXE repair with an unknown private Core endpoint
         if: ${{ !inputs.exe_only }}
         shell: pwsh
         run: |
@@ -93,11 +93,11 @@ jobs:
           name: HLSDownloader-installer-regression-${{ github.sha }}
           path: |
             artifacts/candidate-installer-regression/identity.json
-            artifacts/v7-productization/msi-lifecycle/*.json
-            artifacts/v7-productization/msi-lifecycle/*.log
-            artifacts/v7-productization/msi-lifecycle/*-checkpoint/*.json
-            artifacts/v7-productization/msi-uninstall-residue/*.json
-            artifacts/v7-productization/msi-uninstall-residue/*.log
+            artifacts/v7-productization/exe-lifecycle/*.json
+            artifacts/v7-productization/exe-lifecycle/*.log
+            artifacts/v7-productization/exe-lifecycle/*-checkpoint/*.json
+            artifacts/v7-productization/exe-uninstall-residue/*.json
+            artifacts/v7-productization/exe-uninstall-residue/*.log
             artifacts/v7-productization/exe-startup/**
             artifacts/v7-productization/custom-pipe-maintenance/**
             !artifacts/v7-productization/exe-startup/fresh-default/*/extension/**

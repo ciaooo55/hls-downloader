@@ -12,7 +12,6 @@ import json
 import os
 from pathlib import Path
 from validation_workspace import test_tmp
-import shutil
 import socket
 import subprocess
 import threading
@@ -20,7 +19,7 @@ import time
 import traceback
 from urllib.request import Request, urlopen
 import uuid
-import zipfile
+import winreg
 
 import psutil
 from PIL import Image
@@ -259,21 +258,30 @@ def verify_native_host_startup(resources, result, save):
 def run(args):
     assert os.environ.get('HLS_VM_ACCEPTANCE') == '1', 'Sandbox only'
     args.report.parent.mkdir(parents=True, exist_ok=True)
-    product = json.loads(args.manifest.read_text(encoding='utf-8-sig'))['product_code']
+    manifest = json.loads(args.manifest.read_text(encoding='utf-8-sig'))
+    exe_hash = hashlib.sha256(args.exe.read_bytes()).hexdigest()
+    if exe_hash != manifest['artifacts']['exe']['sha256']:
+        raise ValueError('EXE does not match the candidate manifest')
     install = (test_tmp() / 'Custom Install Path') / ('HLSDownloader-' + uuid.uuid4().hex[:8])
     assert not install.exists(), 'Fresh custom installation required'
-    report = {'passed': False, 'checks': [], 'msi_sha256': hashlib.sha256(args.msi.read_bytes()).hexdigest()}
+    report = {'passed': False, 'checks': [], 'exe_sha256': exe_hash}
     processes = []
     installed = False
-    stage = test_tmp() / ('installer-' + product.strip('{}'))
-    stage.mkdir(parents=True, exist_ok=True)
-    local_msi = stage/'package.msi'
-    # Windows Installer 服务不共享桌面用户的沙盒映射，安装文件和日志先落在虚拟机本地。
-    shutil.copyfile(args.msi, local_msi)
-    assert hashlib.sha256(local_msi.read_bytes()).hexdigest() == report['msi_sha256']
-    query = ctypes.windll.msi.MsiQueryProductStateW
-    query.argtypes = [wintypes.LPCWSTR]
-    query.restype = ctypes.c_int
+    uninstall_key = r'Software\Microsoft\Windows\CurrentVersion\Uninstall\HLSDownloader'
+
+    def registered_dir():
+        try:
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, uninstall_key) as key:
+                return Path(winreg.QueryValueEx(key, 'InstallLocation')[0])
+        except FileNotFoundError:
+            return None
+
+    def uninstall():
+        if registered_dir() != install:
+            raise RuntimeError('Refusing to remove an installation outside the test directory')
+        subprocess.run([str(install/'Uninstall.exe'), '/S'], check=True, timeout=180)
+        wait(lambda: registered_dir() is None and not (install/'Uninstall.exe').exists()
+             and not (install/'HLSDownloader.exe').exists(), 'Uninstall did not complete', 90)
 
     def record(name, actual=True):
         report['checks'].append({'name': name, 'actual': actual})
@@ -296,15 +304,14 @@ def run(args):
         psutil.wait_procs(all_processes, timeout=15)
 
     try:
-        record('MSI staged on VM local disk with matching SHA256')
-        # msiexec 的属性必须只引号包围值，list2cmdline 会错误地引号包围整个 KEY=value。
-        command_line = subprocess.list2cmdline(['msiexec.exe', '/i', str(local_msi), '/qn',
-            '/norestart', '/l*v', str(stage/'install.log')]) + f' INSTALLDIR="{install}"'
-        code = subprocess.run(command_line, timeout=180).returncode
-        assert code in (0, 3010), f'MSI install exit {code}'
+        if registered_dir() is not None:
+            raise RuntimeError('A clean sandbox is required')
+        # NSIS reads the entire unquoted remainder as the destination, including spaces.
+        command_line = subprocess.list2cmdline([str(args.exe.resolve()), '/S']) + f' /D={install}'
+        subprocess.run(command_line, check=True, timeout=180)
         installed = True
-        assert query(product) == 5 and (install/'HLSDownloader.exe').is_file()
-        record('MSI installs at requested path containing spaces', str(install))
+        assert registered_dir() == install and (install/'HLSDownloader.exe').is_file()
+        record('EXE installs at requested path containing spaces', str(install))
         resources = install/'app/resources'
         paths = [path for path in install.rglob('*') if path.is_file()]
         report['installed_bytes'] = sum(path.stat().st_size for path in paths)
@@ -324,28 +331,8 @@ def run(args):
                 assert actual_components[relative] == expected_hash, f'Installed payload differs: {relative}'
             record('installed payload hashes match the tested components and delivery archives', actual_components)
         version = json.loads((resources/'BUILD-PROVENANCE.json').read_text(encoding='utf-8-sig'))['product_version']
-        extensions = {}
-        for family in ('Chromium', 'Firefox'):
-            root = install/'extensions'/family
-            archives = list((resources/'extensions').glob(f'*-{family}.zip'))
-            assert archives, f'Installed {family} archive missing'
-            for archive in archives:
-                with zipfile.ZipFile(archive) as zipped:
-                    files = {name for name in zipped.namelist() if not name.endswith('/')}
-                    assert zipped.testzip() is None, f'Corrupt installed extension: {family}'
-                    manifest = json.loads(zipped.read('manifest.json'))
-                    assert manifest['version'] == version and manifest['action']['default_popup'] == 'popup.html'
-                    assert {'background.js', 'popup.html'} <= files
-                    # 当前安装包按需解压插件；旧安装映像若附带解压目录，仍核对两份内容。
-                    if root.exists():
-                        assert files == {p.relative_to(root).as_posix() for p in root.rglob('*') if p.is_file()}
-                        for name in files:
-                            assert (root/name).read_bytes() == zipped.read(name), f'Installed extension mismatch: {family}/{name}'
-                    background_sha256 = hashlib.sha256(zipped.read('background.js')).hexdigest()
-            extensions[family] = {'background_sha256': background_sha256,
-                'unpacked_directory_present': root.exists(),
-                'archives_sha256': {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in archives}}
-        record('installed extension ZIPs are valid; unpacked copies match when present', extensions)
+        assert not (resources/'extensions').exists(), 'Browser extensions must be distributed separately'
+        record('browser extensions are not bundled with the desktop app')
         if args.verify_native_host_startup:
             report['native_host_startup'] = {}
             verify_native_host_startup(resources, report['native_host_startup'], save)
@@ -367,7 +354,7 @@ def run(args):
             record('default download directory matches Windows Known Folder', str(expected))
             send(ipc, {'type': 'store_settings', 'request_id': 2, 'values': {
                 'legal_terms_accepted': True, 'legal_terms_version': '2026-12-11-cn-1',
-                'av_scan_enabled': False, 'download_progress_window_enabled': False,
+                'download_progress_window_enabled': False,
                 'download_complete_popup_enabled': False}})
             url = 'https://interactive-examples.mdn.mozilla.net/media/cc0-videos/flower.webm'
             with urlopen(url, timeout=45) as response:
@@ -471,12 +458,9 @@ def run(args):
             'private_sum_bytes': sum(p['private_bytes'] for p in after.values())}
         record('measured installed runtime idle CPU and memory', report['idle'])
         terminate()
-        code = subprocess.run(['msiexec.exe', '/x', product, '/qn', '/norestart', '/l*v',
-                str(stage/'uninstall.log')], timeout=180).returncode
-        assert code in (0, 3010) and query(product) == -1, f'Uninstall failed: {code}'
+        uninstall()
         installed = False
-        assert not (install/'HLSDownloader.exe').exists()
-        record('MSI uninstalls and removes its product registration')
+        record('EXE uninstalls and removes its product registration')
         report['passed'] = True
     except Exception:
         report['error'] = traceback.format_exc()
@@ -484,13 +468,11 @@ def run(args):
                                         for proc in processes]
     finally:
         terminate()
-        if installed:
-            report['cleanup_uninstall_exit'] = subprocess.run(['msiexec.exe', '/x', product,
-                '/qn', '/norestart'], timeout=180).returncode
-        for name in ('install', 'uninstall'):
-            log_path = stage/(name+'.log')
-            if log_path.exists():
-                shutil.copyfile(log_path, args.report.with_suffix('.'+name+'.log'))
+        if installed and registered_dir() == install:
+            try:
+                uninstall()
+            except Exception:
+                report['cleanup_error'] = traceback.format_exc()
         save()
         print(json.dumps(report, ensure_ascii=False), flush=True)
     return 0 if report['passed'] else 1
@@ -498,7 +480,7 @@ def run(args):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
-    parser.add_argument('--msi', type=Path, required=True)
+    parser.add_argument('--exe', type=Path, required=True)
     parser.add_argument('--manifest', type=Path, required=True)
     parser.add_argument('--report', type=Path, required=True)
     parser.add_argument('--expected-components', type=Path,

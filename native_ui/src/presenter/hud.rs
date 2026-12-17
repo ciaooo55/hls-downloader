@@ -87,11 +87,13 @@ pub(crate) fn progress_is_known(snapshot: &TaskSnapshot) -> bool {
                 && snapshot.total_ranges > 0))
 }
 
-pub(crate) fn progress_window_logical_size(expanded: bool) -> (f32, f32) {
+pub(crate) fn progress_window_logical_size(expanded: bool, failed: bool) -> (f32, f32) {
     (
         PROGRESS_HUD_WIDTH,
         if expanded {
             PROGRESS_HUD_EXPANDED_HEIGHT
+        } else if failed {
+            PROGRESS_HUD_COMPACT_HEIGHT + 36.0
         } else {
             PROGRESS_HUD_COMPACT_HEIGHT
         },
@@ -99,8 +101,7 @@ pub(crate) fn progress_window_logical_size(expanded: bool) -> (f32, f32) {
 }
 
 pub(crate) fn resize_progress_window(item: &ProgressWindow, expanded: bool) {
-    let (width, height) = progress_window_logical_size(expanded);
-    let height = height + if item.get_failed() { 36.0 } else { 0.0 };
+    let (width, height) = progress_window_logical_size(expanded, item.get_failed());
     item.set_expanded(expanded);
     native_window::set_window_logical_size(item.window(), width, height);
     round_native_window(item.window());
@@ -111,8 +112,7 @@ pub(crate) fn resize_progress_window(item: &ProgressWindow, expanded: bool) {
         let Some(item) = weak.upgrade() else {
             return;
         };
-        let (width, height) = progress_window_logical_size(item.get_expanded());
-        let height = height + if item.get_failed() { 36.0 } else { 0.0 };
+        let (width, height) = progress_window_logical_size(item.get_expanded(), item.get_failed());
         native_window::set_window_logical_size(item.window(), width, height);
         round_native_window(item.window());
         native_window::fit_to_work_area(item.window());

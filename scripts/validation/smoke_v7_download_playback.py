@@ -242,7 +242,7 @@ def run(args):
 
             setting({'legal_terms_accepted': True, 'legal_terms_version': '2026-12-11-cn-1',
                      'download_complete_popup_enabled': False, 'download_progress_window_enabled': False,
-                     'av_scan_enabled': False, 'auto_retry_failed_max': 0})
+                     'auto_retry_failed_max': 0})
             measure('core_idle')
             for name, path, kind in [('ts', 'ts/index.m3u8', 'hls'),
                     ('fmp4', 'fmp4/index.m3u8', 'hls'), ('aes', 'aes/index.m3u8', 'hls'),

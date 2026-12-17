@@ -191,7 +191,6 @@ export component WorkbenchIcon inherits Rectangle {
             root.name == "settings" ? @image-url("../../assets/icons/settings.svg") :
             root.name == "theme" ? @image-url("../../assets/icons/moon.svg") :
             root.name == "batch" ? @image-url("../../assets/icons/list-plus.svg") :
-            root.name == "harvest" ? @image-url("../../assets/icons/radar.svg") :
             root.name == "extension" ? @image-url("../../assets/icons/puzzle.svg") :
             @image-url("../../assets/icons/file.svg");
     }
@@ -220,11 +219,11 @@ export component PressSurface inherits Rectangle {
     in property <length> shadow-y: 0px;
     in property <length> shadow-blur: 0px;
     in property <color> shadow-color: Tokens.shadow;
-    private property <length> inset: root.pressed ? root.depth : 0px;
+    private property <length> inset: root.pressed && !Tokens.reduce-motion ? root.depth : 0px;
+    animate inset { duration: root.pressed ? 60ms : Tokens.motion-slow; easing: root.pressed ? ease-out : cubic-bezier(0.34, 1.56, 0.64, 1); }
     Rectangle {
         x: root.inset; y: root.inset;
         width: root.width - 2 * root.inset; height: root.height - 2 * root.inset;
-        animate x, y, width, height { duration: root.pressed ? 60ms : Tokens.motion-slow; easing: root.pressed ? ease-out : cubic-bezier(0.34, 1.56, 0.64, 1); }
         border-radius: root.radius;
         background: root.fill;
         border-color: root.stroke;
@@ -261,7 +260,9 @@ export component AppButton inherits Rectangle {
     private property <bool> down: (touch.pressed && root.live) || root.open;
     private property <bool> flat: root.subtle || root.menu-item;
     private property <bool> focus-visible;
-    private property <length> inset: touch.pressed && root.live && !root.menu-item ? 1px : 0px;
+    private property <bool> compress: touch.pressed && root.live && !root.menu-item && !Tokens.reduce-motion;
+    private property <length> inset: root.compress ? 1px : 0px;
+    animate inset { duration: root.compress ? 60ms : Tokens.motion-slow; easing: root.compress ? ease-out : cubic-bezier(0.34, 1.56, 0.64, 1); }
     private property <color> fg: root.primary && root.danger ? Tokens.on-danger
         : root.primary || root.inverse ? Tokens.on-accent
         : root.danger ? Tokens.fail
@@ -285,7 +286,6 @@ export component AppButton inherits Rectangle {
     body := Rectangle {
         x: root.inset; y: root.inset;
         width: root.width - 2 * root.inset; height: root.height - 2 * root.inset;
-        animate x, y, width, height { duration: root.inset > 0 ? 60ms : Tokens.motion-slow; easing: root.inset > 0 ? ease-out : cubic-bezier(0.34, 1.56, 0.64, 1); }
         border-radius: root.menu-item ? Tokens.small-radius + 1px : Tokens.control-radius;
         background: root.primary && root.danger ? (root.down ? Tokens.fail-fill.darker(0.15) : root.hover ? Tokens.fail-fill.brighter(0.08) : Tokens.fail-fill)
             : root.primary ? (root.down ? Tokens.accent-pressed.darker(0.12) : root.hover ? Tokens.accent-hover : Tokens.accent-fill)
@@ -785,7 +785,7 @@ export component HotSwitch inherits Rectangle {
     forward-focus: focus;
     FocusRing { x: -3px; y: -3px; width: root.width + 6px; height: root.height + 6px; radius: root.height / 2; shown: root.focus-visible && focus.has-focus; }
     Rectangle {
-        private property <length> knob-w: touch.pressed ? 23px : 18px;
+        private property <length> knob-w: touch.pressed && !Tokens.reduce-motion ? 23px : 18px;
         width: self.knob-w; height: root.height - 4px; border-radius: self.height / 2; y: 2px;
         x: root.checked ? root.width - self.width - 2px : 2px;
         background: Tokens.switch-knob;

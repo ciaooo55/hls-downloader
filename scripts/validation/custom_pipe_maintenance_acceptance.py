@@ -1,4 +1,4 @@
-"""Real candidate MSI repair with a private Core endpoint unknown to msiexec."""
+"""Real candidate EXE reinstall with a private Core endpoint unknown to the installer."""
 from __future__ import annotations
 
 import argparse
@@ -16,7 +16,7 @@ from v7_core_ipc import connect, free_port, send_frame, snapshot
 def main() -> int:
     assert os.environ.get("GITHUB_ACTIONS") == "true" and os.environ.get("RUNNER_OS") == "Windows"
     parser = argparse.ArgumentParser()
-    parser.add_argument("--msi", type=Path, required=True)
+    parser.add_argument("--installer", type=Path, required=True)
     parser.add_argument("--engine", type=Path, required=True)
     parser.add_argument("--report-root", type=Path, required=True)
     args = parser.parse_args()
@@ -33,7 +33,7 @@ def main() -> int:
         "HLS_V7_CORE_TCP": "1",
         "HLS_V7_CORE_BIND": f"127.0.0.1:{core_port}",
     })
-    result = {"passed": False, "candidate_msi": str(args.msi), "steps": []}
+    result = {"passed": False, "candidate_exe": str(args.installer), "steps": []}
     engine = None
 
     def checkpoint(mode: str) -> dict:
@@ -88,15 +88,14 @@ def main() -> int:
             installer_env = {key: value for key, value in os.environ.items()
                              if key not in {"HLS_V7_PIPE", "HLS_V7_CORE_TCP", "HLS_V7_CORE_BIND"}}
             repair = subprocess.run(
-                ["msiexec.exe", "/i", str(args.msi.resolve()), "/qn", "/norestart",
-                 "REINSTALL=ALL", "REINSTALLMODE=vomus", "/l*v", str(root / "repair.log")],
+                [str(args.installer.resolve()), "/S"],
                 env=installer_env, stdin=subprocess.DEVNULL, timeout=90,
                 creationflags=subprocess.CREATE_NO_WINDOW,
             )
-            assert repair.returncode in {0, 3010}, repair.returncode
+            assert repair.returncode == 0, repair.returncode
             engine.wait(timeout=5)
             assert engine.returncode == 0, engine.returncode
-            result["steps"].append("candidate MSI repair stops private Core gracefully")
+            result["steps"].append("candidate EXE repair stops private Core gracefully")
         after = checkpoint("verify-resume")
         assert after["task_id"] == before["task_id"] and after["status"] == "completed", after
         assert after["file_sha256"] == after["expected_sha256"], after

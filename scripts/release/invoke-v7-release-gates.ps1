@@ -1,7 +1,7 @@
 [CmdletBinding()]
 param(
     [string]$CandidateManifestPath = 'artifacts\v7-productization\candidate\ARTIFACT-MANIFEST.json',
-    [string]$MsiEvidenceRoot = '',
+    [string]$ExeEvidenceRoot = '',
     [Parameter(Mandatory=$true)][string]$BrowserEvidenceRoot,
     [Parameter(Mandatory=$true)][string]$NativeEvidenceRoot,
     [string]$EdgeBinary = $env:HLS_V7_EDGE_BINARY,
@@ -95,17 +95,17 @@ $mediaPushParts.Add('-Python'); $mediaPushParts.Add((Quote-PS $python))
 $mediaPushParts.Add('-Ffmpeg'); $mediaPushParts.Add((Quote-PS $ffmpeg))
 Add-OptionalArgument $mediaPushParts '-EdgeDriver' $EdgeDriver
 Add-OptionalArgument $mediaPushParts '-FirefoxDriver' $FirefoxDriver
-    Invoke-Gate 'browser_media_push' ($mediaPushParts -join ' ') "candidate MSI installed registration + real Edge/Firefox TVBox path; expected receiver=$env:HLS_V7_TVBOX_EXPECTED_HOST"
+    Invoke-Gate 'browser_media_push' ($mediaPushParts -join ' ') "candidate EXE installed registration + real Edge/Firefox TVBox path; expected receiver=$env:HLS_V7_TVBOX_EXPECTED_HOST"
 }
 
-$lifecycleScript = if ($MsiEvidenceRoot) { '..\validation\verify-v7-received-msi.ps1' } else { '..\validation\verify-v7-msi-lifecycle.ps1' }
-$evidenceArgument = if ($MsiEvidenceRoot) { " -EvidenceRoot $(Quote-PS $MsiEvidenceRoot)" } else { '' }
-$location = if ($MsiEvidenceRoot) { 'authenticated GitHub-hosted isolated Windows execution; verified against exact candidate SHA-256' } else { 'local isolated Windows execution' }
+$lifecycleScript = if ($ExeEvidenceRoot) { '..\validation\verify-v7-received-exe.ps1' } else { '..\validation\verify-v7-exe-lifecycle.ps1' }
+$evidenceArgument = if ($ExeEvidenceRoot) { " -EvidenceRoot $(Quote-PS $ExeEvidenceRoot)" } else { '' }
+$location = if ($ExeEvidenceRoot) { 'authenticated GitHub-hosted isolated Windows execution; verified against exact candidate SHA-256' } else { 'local isolated Windows execution' }
 $upgradeCommand = "& $(Quote-PS (Join-Path $PSScriptRoot $lifecycleScript)) -Scenario Upgrade -CandidateManifestPath $(Quote-PS $manifestFullPath)$evidenceArgument"
-Invoke-Gate 'installer' $upgradeCommand "previous stable MSI -> candidate v$([string]$manifest.product_version) MSI; checkpoint/process recovery; $location"
+Invoke-Gate 'installer' $upgradeCommand "EXE v$([string]$manifest.product_version) upgrade and recovery; $location"
 
 $rollbackCommand = "& $(Quote-PS (Join-Path $PSScriptRoot $lifecycleScript)) -Scenario FailureRollback -CandidateManifestPath $(Quote-PS $manifestFullPath)$evidenceArgument"
-Invoke-Gate 'rollback' $rollbackCommand "candidate MSI failure injection; previous product/data/registration preserved; $location"
+Invoke-Gate 'rollback' $rollbackCommand "EXE failed installation preserves previous product/data/registration; $location"
 
 $aggregate = Join-Path $repo 'artifacts\v7-productization\release-evidence.json'
 $evidence = Get-Content -LiteralPath $aggregate -Raw -Encoding UTF8 | ConvertFrom-Json

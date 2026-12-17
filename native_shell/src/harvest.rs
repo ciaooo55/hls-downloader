@@ -1,13 +1,4 @@
-//! Single-page link harvest. No JS, no crawl, no HEAD probes.
-
-#[derive(Debug, Clone, PartialEq)]
-pub struct HarvestLink {
-    pub url: String,
-    pub filename: String,
-    pub extension: String,
-    pub category: String,
-    pub size_hint: u64,
-}
+//! Download links in local HTML imports and shared URL path normalization.
 
 const DEFAULT_EXTS: &[&str] = &[
     "mp4", "mkv", "webm", "mov", "avi", "m4v", "ts", "flv", "mp3", "m4a", "aac", "flac", "wav",
@@ -16,37 +7,19 @@ const DEFAULT_EXTS: &[&str] = &[
     "m3u8", "mpd", "m3u", "bin", "meta4", "metalink",
 ];
 
-pub fn harvest_html(html: &str, base: &str) -> Vec<HarvestLink> {
-    harvest_html_filtered(html, base, 0)
-}
-
-pub fn harvest_html_filtered(html: &str, base: &str, min_bytes: u64) -> Vec<HarvestLink> {
-    let mut links = Vec::new();
+pub(crate) fn file_links(html: &str, base: &str) -> Vec<String> {
     let mut seen = std::collections::BTreeSet::new();
-    for (raw, tag_size) in extract_urls(html, base) {
-        if !seen.insert(raw.clone()) {
-            continue;
-        }
-        if let Some(mut link) = to_link(&raw) {
-            if link.size_hint == 0 {
-                link.size_hint = tag_size;
-            }
-            if min_bytes > 0 && link.size_hint > 0 && link.size_hint < min_bytes {
-                continue;
-            }
-            links.push(link);
-            if links.len() >= 100 {
-                break;
-            }
-        }
-    }
-    links
+    extract_urls(html, base)
+        .into_iter()
+        .filter(|url| is_download_url(url) && seen.insert(url.clone()))
+        .take(100)
+        .collect()
 }
 
-const MAX_HARVEST_URLS: usize = 512;
+const MAX_HTML_URLS: usize = 512;
 const MAX_CANDIDATE_SCANS: usize = 4096;
 
-fn extract_urls(html: &str, base: &str) -> Vec<(String, u64)> {
+fn extract_urls(html: &str, base: &str) -> Vec<String> {
     let mut urls = Vec::new();
     let mut rest = html;
     let mut href_scans = 0usize;
@@ -67,22 +40,15 @@ fn extract_urls(html: &str, base: &str) -> Vec<(String, u64)> {
             None => break,
         };
         rest = remaining;
-        let mut bound = 200.min(after.len());
-        while bound > 0 && !after.is_char_boundary(bound) {
-            bound -= 1;
-        }
-        let window = &after[..bound];
-        let lookahead = window.split('>').next().unwrap_or(window);
-        let tag_size = parse_data_size(lookahead);
         // 不可下载的地址（图片、脚本等）不占用链接配额，否则会挤掉后面的下载链接。
-        if let Some(url) = resolve(base, value).filter(|url| to_link(url).is_some()) {
-            urls.push((url, tag_size));
+        if let Some(url) = resolve(base, value).filter(|url| is_download_url(url)) {
+            urls.push(url);
         }
-        if urls.len() >= MAX_HARVEST_URLS || href_scans >= MAX_CANDIDATE_SCANS {
+        if urls.len() >= MAX_HTML_URLS || href_scans >= MAX_CANDIDATE_SCANS {
             break;
         }
     }
-    if urls.len() < MAX_HARVEST_URLS {
+    if urls.len() < MAX_HTML_URLS {
         let mut search = html;
         let mut abs_scans = 0usize;
         while let Some(index) = find_abs(search) {
@@ -94,11 +60,11 @@ fn extract_urls(html: &str, base: &str) -> Vec<(String, u64)> {
             if end <= 2048 {
                 let raw = slice[..end].trim_end_matches(['.', ',', ';']);
                 if let Some(url) = resolve(base, raw) {
-                    urls.push((url, 0));
+                    urls.push(url);
                 }
             }
             search = &slice[end.max(1)..];
-            if urls.len() >= MAX_HARVEST_URLS || abs_scans >= MAX_CANDIDATE_SCANS {
+            if urls.len() >= MAX_HTML_URLS || abs_scans >= MAX_CANDIDATE_SCANS {
                 break;
             }
         }
@@ -116,33 +82,6 @@ fn find_link_attribute(text: &str) -> Option<usize> {
             .find(|name| rest.len() >= name.len() && rest[..name.len()].eq_ignore_ascii_case(name))
             .map(|name| index + name.len())
     })
-}
-
-fn parse_data_size(tag: &str) -> u64 {
-    let lower = tag.to_ascii_lowercase();
-    for key in ["data-size=\"", "data-size='", "datasize=\"", "size=\""] {
-        if let Some(index) = lower.find(key) {
-            let rest = &tag[index + key.len()..];
-            let digits: String = rest.chars().take_while(|ch| ch.is_ascii_digit()).collect();
-            if let Ok(value) = digits.parse::<u64>() {
-                return value;
-            }
-        }
-    }
-    0
-}
-
-fn size_hint_from_url(url: &str) -> u64 {
-    let query = url.split_once('?').map(|(_, rest)| rest).unwrap_or("");
-    for pair in query.split('&') {
-        let (key, value) = pair.split_once('=').unwrap_or(("", ""));
-        if matches!(key, "size" | "filesize" | "clen") {
-            if let Ok(parsed) = value.parse::<u64>() {
-                return parsed;
-            }
-        }
-    }
-    0
 }
 
 fn find_abs(text: &str) -> Option<usize> {
@@ -172,7 +111,7 @@ fn find_abs(text: &str) -> Option<usize> {
     None
 }
 
-pub(crate) fn resolve(base: &str, reference: &str) -> Option<String> {
+fn resolve(base: &str, reference: &str) -> Option<String> {
     let decoded = html_unescape(reference.trim());
     let value = decoded.trim_start_matches('\u{feff}');
     if value.is_empty() || value.starts_with('#') || value.chars().any(|ch| ch.is_control()) {
@@ -255,38 +194,16 @@ pub(crate) fn normalize_url_path(path: &str) -> String {
     normalized
 }
 
-fn to_link(url: &str) -> Option<HarvestLink> {
+fn is_download_url(url: &str) -> bool {
     let path = url.split(['?', '#']).next().unwrap_or(url);
-    let filename = path
-        .rsplit('/')
-        .find(|part| !part.is_empty())
-        .unwrap_or("download");
-    let extension = filename
-        .rsplit_once('.')
-        .map(|(_, ext)| ext.to_ascii_lowercase())
-        .unwrap_or_default();
-    if !DEFAULT_EXTS.iter().any(|item| *item == extension) {
-        return None;
-    }
-    Some(HarvestLink {
-        url: url.to_string(),
-        filename: filename.to_string(),
-        extension: extension.clone(),
-        category: category_for(&extension).into(),
-        size_hint: size_hint_from_url(url),
+    let Some(filename) = path.rsplit('/').find(|part| !part.is_empty()) else {
+        return false;
+    };
+    filename.rsplit_once('.').is_some_and(|(_, extension)| {
+        DEFAULT_EXTS
+            .iter()
+            .any(|item| item.eq_ignore_ascii_case(extension))
     })
-}
-
-pub fn category_for(extension: &str) -> &'static str {
-    match extension {
-        "mp4" | "mkv" | "webm" | "mov" | "avi" | "m4v" | "ts" | "flv" => "video",
-        "mp3" | "m4a" | "aac" | "flac" | "wav" | "ogg" | "opus" => "audio",
-        "zip" | "7z" | "rar" | "tar" | "gz" | "bz2" | "xz" | "iso" => "archive",
-        "pdf" | "epub" | "doc" | "docx" | "xls" | "xlsx" | "ppt" | "pptx" => "document",
-        "exe" | "msi" | "msix" | "appx" | "dmg" | "apk" | "deb" | "rpm" => "program",
-        "m3u8" | "mpd" | "m3u" => "playlist",
-        _ => "other",
-    }
 }
 
 fn html_unescape(value: &str) -> String {
@@ -344,48 +261,29 @@ mod tests {
     use super::*;
 
     #[test]
-    fn next_tag_size_does_not_apply_to_preceding_link() {
-        let html = r#"<a href="a.zip"></a><a href="b.zip" data-size="420">"#;
-        let links = extract_urls(html, "https://site.test/index.html");
-        assert_eq!(
-            links,
-            [
-                ("https://site.test/a.zip".into(), 0),
-                ("https://site.test/b.zip".into(), 420)
-            ]
-        );
-    }
-
-    #[test]
     fn adversarial_unicode_links_never_split_utf8() {
-        let links = harvest_html("<a href=中文.zip>下载</a>", "https://site.test/page");
+        let links = file_links("<a href=中文.zip>下载</a>", "https://site.test/page");
         assert!(links
             .iter()
-            .any(|link| link.url == "https://site.test/中文.zip"));
+            .any(|link| link == "https://site.test/中文.zip"));
         let long = format!("https://cdn.test/{}.zip", "中".repeat(700));
-        let _ = harvest_html(&long, "https://site.test/page");
+        let _ = file_links(&long, "https://site.test/page");
     }
 
     #[test]
     fn image_sources_do_not_use_up_the_link_quota() {
         let html = format!(
             "{}<a href=\"late.zip\">zip</a>",
-            "<img src=\"p.png\">".repeat(MAX_HARVEST_URLS + 8)
+            "<img src=\"p.png\">".repeat(MAX_HTML_URLS + 8)
         );
-        let urls: Vec<_> = harvest_html(&html, "https://site.test/")
-            .into_iter()
-            .map(|item| item.url)
-            .collect();
+        let urls = file_links(&html, "https://site.test/");
         assert_eq!(urls, ["https://site.test/late.zip"]);
     }
 
     #[test]
-    fn harvests_media_src_attributes() {
+    fn extracts_media_src_attributes() {
         let html = r#"<video src="clip.mp4"></video><source SRC='/v/a.m3u8'><img src="logo.png">"#;
-        let urls: Vec<_> = harvest_html(html, "https://site.test/watch/")
-            .into_iter()
-            .map(|item| item.url)
-            .collect();
+        let urls = file_links(html, "https://site.test/watch/");
         assert_eq!(
             urls,
             [
@@ -396,54 +294,39 @@ mod tests {
     }
 
     #[test]
-    fn harvests_href_and_absolute_file_links() {
+    fn extracts_href_and_absolute_file_links() {
         let html = r#"<html><a href="/files/a.mp4">a</a><a href="https://cdn.test/b.zip">b</a><a href="/about">no</a></html>"#;
-        let links = harvest_html(html, "https://site.test/page");
-        assert!(links.iter().any(|item| item.url.ends_with("/files/a.mp4")));
-        assert!(links.iter().any(|item| item.url.ends_with("/b.zip")));
-        assert!(links.iter().any(|item| item.category == "video"));
-        assert!(links.iter().any(|item| item.category == "archive"));
-        assert!(links
-            .iter()
-            .all(|item| item.url != "https://site.test/about"));
-        let sized = harvest_html_filtered(
-            r#"<a href="/files/tiny.mp4" data-size="100">t</a><a href="/files/big.mp4" data-size="9000">b</a>"#,
-            "https://site.test/page",
-            1000,
-        );
-        assert!(sized
-            .iter()
-            .any(|item| item.url.ends_with("/files/big.mp4")));
-        assert!(sized
-            .iter()
-            .all(|item| !item.url.ends_with("/files/tiny.mp4")));
+        let links = file_links(html, "https://site.test/page");
+        assert!(links.iter().any(|item| item.ends_with("/files/a.mp4")));
+        assert!(links.iter().any(|item| item.ends_with("/b.zip")));
+        assert!(links.iter().all(|item| item != "https://site.test/about"));
         let html = r#"<a href="javascript:alert(1)">x</a><a href="JAVASCRIPT:alert(1)">y</a><a href="file:///C:/secret.mp4">z</a><a href="&#xFEFF;javascript:alert(1)">b</a><a href="ms-msdt:foo.mp4">m</a>"#;
-        let links = harvest_html(html, "https://site.test/page");
+        let links = file_links(html, "https://site.test/page");
         assert!(links.is_empty());
     }
 
     #[test]
-    fn harvests_case_insensitive_and_relative_hrefs() {
+    fn extracts_case_insensitive_and_relative_hrefs() {
         let html = r#"<a HREF="child.zip">child</a><a HrEf="../parent.mp4?download=1">parent</a>"#;
-        let links = harvest_html(html, "https://site.test/dir/page.html?token=secret");
+        let links = file_links(html, "https://site.test/dir/page.html?token=secret");
         assert!(links
             .iter()
-            .any(|item| item.url == "https://site.test/dir/child.zip"));
+            .any(|item| item == "https://site.test/dir/child.zip"));
         assert!(links
             .iter()
-            .any(|item| item.url == "https://site.test/parent.mp4?download=1"));
-        assert!(harvest_html(r#"<a HREF="child.zip">x</a>"#, "file:///C:/page.html").is_empty());
+            .any(|item| item == "https://site.test/parent.mp4?download=1"));
+        assert!(file_links(r#"<a HREF="child.zip">x</a>"#, "file:///C:/page.html").is_empty());
     }
 
     #[test]
-    fn harvests_query_only_href_against_current_document() {
-        let links = harvest_html(
+    fn extracts_query_only_href_against_current_document() {
+        let links = file_links(
             r#"<a href="?download=1">download</a>"#,
             "https://site.test/dir/file.zip?token=secret",
         );
         assert!(links
             .iter()
-            .any(|item| item.url == "https://site.test/dir/file.zip?download=1"));
+            .any(|item| item == "https://site.test/dir/file.zip?download=1"));
 
         assert_eq!(
             resolve("https://site.test/dir/?token=secret", "?download=1"),
@@ -484,16 +367,12 @@ mod tests {
     }
 
     #[test]
-    fn case_distinct_paths_survive_harvest_dedup() {
+    fn case_distinct_paths_survive_link_dedup() {
         let html =
             r#"<a href="https://cdn.test/A.zip">A</a><a href="https://cdn.test/a.zip">a</a>"#;
-        let links = harvest_html(html, "https://site.test/page");
-        assert!(links
-            .iter()
-            .any(|item| item.url == "https://cdn.test/A.zip"));
-        assert!(links
-            .iter()
-            .any(|item| item.url == "https://cdn.test/a.zip"));
+        let links = file_links(html, "https://site.test/page");
+        assert!(links.iter().any(|item| item == "https://cdn.test/A.zip"));
+        assert!(links.iter().any(|item| item == "https://cdn.test/a.zip"));
     }
 
     #[test]
@@ -503,7 +382,7 @@ mod tests {
         let adversarial_abs = "http://&#1; ".repeat(700_000);
         assert!(adversarial_abs.len() > 8 * 1024 * 1024);
         let started = Instant::now();
-        let abs_links = harvest_html(&adversarial_abs, "https://site.test/page");
+        let abs_links = file_links(&adversarial_abs, "https://site.test/page");
         assert!(abs_links.is_empty());
         assert!(
             started.elapsed() < Duration::from_secs(2),
@@ -514,7 +393,7 @@ mod tests {
         let adversarial_href = "href=\"&#1;\" ".repeat(700_000);
         assert!(adversarial_href.len() > 8 * 1024 * 1024);
         let started = Instant::now();
-        let href_links = harvest_html(&adversarial_href, "https://site.test/page");
+        let href_links = file_links(&adversarial_href, "https://site.test/page");
         assert!(href_links.is_empty());
         assert!(
             started.elapsed() < Duration::from_secs(2),
@@ -528,7 +407,7 @@ mod tests {
         );
         assert!(large_valid.len() > 8 * 1024 * 1024);
         let started = Instant::now();
-        let extracted = harvest_html(&large_valid, "https://site.test/page");
+        let extracted = file_links(&large_valid, "https://site.test/page");
         assert!(
             started.elapsed() < Duration::from_secs(2),
             "8 MiB valid tail scan took {:?}",
@@ -540,6 +419,6 @@ mod tests {
             "{}https://cdn.test/unreachable.mp4",
             "http://&#1; ".repeat(MAX_CANDIDATE_SCANS + 200)
         );
-        assert!(harvest_html(&capped, "https://site.test/page").is_empty());
+        assert!(file_links(&capped, "https://site.test/page").is_empty());
     }
 }

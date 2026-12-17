@@ -665,6 +665,7 @@ fn peer_disconnected(stream: &TcpStream) -> bool {
     closed
 }
 
+#[allow(clippy::too_many_arguments)]
 fn serve_growing_file(
     stream: &mut TcpStream,
     request: &str,

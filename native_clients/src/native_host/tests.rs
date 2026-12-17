@@ -709,6 +709,41 @@ fn ordinary_browser_headers_are_replay_context() {
 }
 
 #[test]
+fn ping_reports_the_connected_extension_and_selects_its_update_page() {
+    let mut session = in_memory_session().unwrap();
+    for (message, browser, version, url) in [
+        (
+            json!({"op":"ping","browser":"firefox","version":"7.0.3"}),
+            "Firefox",
+            "7.0.3",
+            FIREFOX_ADDON_URL,
+        ),
+        (
+            json!({"op":"ping","browser":"edge","version":"11.0.2"}),
+            "Edge",
+            "11.0.2",
+            CHROMIUM_RELEASE_URL,
+        ),
+        (json!({"op":"ping"}), "", "", CHROMIUM_RELEASE_URL),
+    ] {
+        let sequence = session.core.local().latest_sequence();
+        let response = session.dispatch(&message).unwrap();
+        assert_eq!(response["version"], env!("CARGO_PKG_VERSION"));
+        assert_eq!(response["extension_release_url"], url);
+        assert!(session
+            .core
+            .local()
+            .events_after(sequence, 8)
+            .iter()
+            .any(|event| matches!(
+                &event.event,
+                CoreEvent::BrowserStatus { browser: name, version: reported, connected: true, .. }
+                    if name == browser && reported == version
+            )));
+    }
+}
+
+#[test]
 fn v7_ping_does_not_advertise_fastapi_loopback() {
     let mut session = in_memory_session().unwrap();
     let response = session.dispatch(&json!({"op": "ping"})).unwrap();

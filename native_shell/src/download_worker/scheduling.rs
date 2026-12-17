@@ -26,10 +26,16 @@ impl CoreCoordinator {
         if !self.worker_is_active(task_id)? {
             return Ok(());
         }
-        self.dispatch_inner(CoreCommand::TaskAction {
-            task_id: task_id.to_string(),
-            action: "cancel".into(),
-        })?;
+        let can_cancel = self
+            .lock()?
+            .snapshot(task_id)
+            .is_some_and(|task| task.available_actions.iter().any(|item| item == "cancel"));
+        if can_cancel {
+            self.dispatch_inner(CoreCommand::TaskAction {
+                task_id: task_id.to_string(),
+                action: "cancel".into(),
+            })?;
+        }
         self.wait_for_worker_stop(task_id)
     }
 
@@ -123,16 +129,33 @@ impl CoreCoordinator {
         let tasks = self.raw_tasks()?;
         for task in tasks {
             if hls_protocol::status_is(&task.status, hls_protocol::TaskStatus::is_running) {
-                let status = if resume { "queued" } else { "paused" };
-                // SQLite progress may lag behind the synced range checkpoint when
-                // the process was killed. Reconcile before publishing recovery.
                 let spec = self.lock()?.task_spec(&task.task_id).cloned();
-                // 成品已发布但完成状态没写进库（上次写库失败或进程被杀）：直接补记完成，
-                // 不重新下载出 “xxx (1)”。
-                let published = spec.as_ref().and_then(|spec| {
-                    let paths = TaskPaths::for_task(&task.task_id, spec).ok()?;
-                    published_output_on_disk(&paths)
-                });
+                let paths = spec
+                    .as_ref()
+                    .and_then(|spec| TaskPaths::for_task(&task.task_id, spec).ok());
+                let marker = paths
+                    .as_ref()
+                    .filter(|paths| paths.task_dir().join("published.path").is_file());
+                // 曾经发布但无法确认归属时暂停，避免自动恢复覆盖同名文件。
+                let status = if resume && marker.is_none() {
+                    "queued"
+                } else {
+                    "paused"
+                };
+                let published = if let Some(paths) = marker {
+                    let identity = self.lock()?.store().output_identity(&task.task_id)?;
+                    if identity.is_none() {
+                        // 继续下载会清除发布标记，保留旧任务曾发布过但归属未知的状态。
+                        self.lock()?
+                            .store()
+                            .save_output_identity(&task.task_id, "")?;
+                    }
+                    identity
+                        .as_deref()
+                        .and_then(|id| published_output_on_disk(paths, id))
+                } else {
+                    None
+                };
                 if let Some(published) = published {
                     let size = fs::metadata(&published).ok().map(|meta| meta.len());
                     let mut core = self.lock()?;
@@ -494,12 +517,9 @@ impl CoreCoordinator {
         }
         if snapshot.status == "queued" {
             if let Some(spec) = spec.as_ref() {
-                if let Err(error) = TaskPaths::for_task(&task_id, spec).and_then(|paths| {
-                    paths.prepare().and_then(|_| {
-                        clear_internal_teardown_control(&paths.control);
-                        paths.set_control("run")
-                    })
-                }) {
+                if let Err(error) =
+                    TaskPaths::for_task(&task_id, spec).and_then(|paths| paths.prepare_start())
+                {
                     // 无效目录只阻止当前任务，不能把它留在队列头阻塞所有后续下载。
                     core.report_failure(
                         &task_id,

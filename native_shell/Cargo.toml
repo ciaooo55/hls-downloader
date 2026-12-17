@@ -5,6 +5,9 @@ edition = "2021"
 description = "HLS Downloader 10.1.0 Rust Core, download engines, IPC, and Native Messaging"
 publish = false
 
+[dev-dependencies]
+tempfile = "3"
+
 [build-dependencies]
 hls-protocol = { path = "../crates/protocol" }
 rusqlite = { version = "0.41.1", features = ["bundled"] }
@@ -20,8 +23,6 @@ hls-protocol = { path = "../crates/protocol" }
 rusqlite = { version = "0.41.1", features = ["bundled", "backup"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-crc32fast = "1"
-zip.workspace = true
 percent-encoding = "2.3"
 http = "1"
 roxmltree = { version = "0.21.2" }

@@ -30,7 +30,7 @@ jobs:
     environment: v7-release
     defaults:
       run:
-        working-directory: 'A:\Ubuntu\测试\hls-downloader'
+        working-directory: ${{ github.workspace }}
     env:
       HLS_V7_TVBOX_EXPECTED_HOST: ${{ vars.HLS_V7_TVBOX_EXPECTED_HOST }}
       HLS_V7_EDGE_BINARY: ${{ inputs.edge_binary }}
@@ -174,7 +174,7 @@ jobs:
             throw 'Persisted media-push gate summary does not match the frozen readiness source.'
           }
           if ([string]$summary.expected_receiver_host -ne $env:HLS_V7_TVBOX_EXPECTED_HOST) { throw 'Gate summary receiver identity changed.' }
-          if ([string]$summary.candidate_msi_sha256 -notmatch '^[0-9a-f]{64}$') { throw 'Gate summary candidate MSI digest is invalid.' }
+          if ([string]$summary.candidate_exe_sha256 -notmatch '^[0-9a-f]{64}$') { throw 'Gate summary candidate EXE digest is invalid.' }
           if (@($summary.edge_registration).Count -ne 1 -or @($summary.firefox_registration).Count -ne 1) { throw 'Gate summary is missing installed Native Messaging registration snapshots.' }
 
           $expectedNativeHost = [IO.Path]::GetFullPath((Join-Path $env:GITHUB_WORKSPACE '.tool-cache\test-tmp\browser-media-push\app\resources\HLSDownloaderNativeHost.exe'))
@@ -206,7 +206,7 @@ jobs:
             if ($report.passed -ne $true -or [string]$report.expected_receiver_host -ne $env:HLS_V7_TVBOX_EXPECTED_HOST) { throw "$browser media-push report did not pass for the configured receiver." }
             if ([string]$report.browser_identity.version -eq '' -or [string]$report.browser_identity.executable_sha256 -notmatch '^[0-9a-f]{64}$') { throw "$browser report is missing a bound browser executable identity." }
             $reports[$browser] = [ordered]@{
-              path = $path.Replace('\\','/')
+              path = $path.Replace('\','/')
               sha256 = (Get-FileHash $path -Algorithm SHA256).Hash.ToLowerInvariant()
               browser_version = [string]$report.browser_identity.version
               browser_executable_sha256 = [string]$report.browser_identity.executable_sha256
@@ -219,7 +219,7 @@ jobs:
             source_commit = $env:GITHUB_SHA
             source_tree = (git rev-parse 'HEAD^{tree}').Trim()
             candidate_manifest_sha256 = (Get-FileHash $manifest -Algorithm SHA256).Hash.ToLowerInvariant()
-            candidate_msi_sha256 = [string]$summary.candidate_msi_sha256
+            candidate_exe_sha256 = [string]$summary.candidate_exe_sha256
             native_host_executable = $summary.native_host_executable
             gate_summary_sha256 = (Get-FileHash $summaryPath -Algorithm SHA256).Hash.ToLowerInvariant()
             edge_registration = @($summary.edge_registration)
@@ -239,8 +239,8 @@ jobs:
         with:
           name: HLSDownloader-v7-media-push-readiness-${{ github.sha }}
           path: |
-            A:/Ubuntu/测试/hls-downloader/artifacts/v7-productization/candidate/ARTIFACT-MANIFEST.json
-            A:/Ubuntu/测试/hls-downloader/artifacts/v7-productization/release-evidence/browser-media-push/*.json
+            artifacts/v7-productization/candidate/ARTIFACT-MANIFEST.json
+            artifacts/v7-productization/release-evidence/browser-media-push/*.json
           if-no-files-found: error
           retention-days: 30
           compression-level: 0

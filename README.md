@@ -29,15 +29,17 @@ HLS Downloader 是一款面向 Windows 的原生桌面下载管理器，将普�
 
 ## 🚀 下载
 
-Windows x64 用户请前往 [GitHub Releases](https://github.com/ciaooo55/hls-downloader/releases/latest) 下载 **Windows-x64.exe** 安装程序；如需部署或免安装运行，也可选择同版本的 **MSI** 或 **Portable ZIP**。需要浏览器下载接管与网页媒体嗅探时，请同时下载配套的 **Chromium**（Chrome / Edge）或 **Firefox** 扩展包。
+Windows x64 用户从 [GitHub Releases](https://github.com/ciaooo55/hls-downloader/releases/latest) 下载 **HLSDownloader-版本号-Windows-x64.exe**。需要浏览器下载接管与网页媒体嗅探时，请在工作台右上角打开「…」→「浏览器插件」，按浏览器类型单独安装扩展。
 
-当前正式版为 [11.0.2](docs/releases/v11.0.2.md)。Windows 安装包暂未代码签名，更新版本时请手动运行安装包完成覆盖升级；Firefox 扩展提供待签名包与构建源码，在标准版 Firefox 中永久安装需经 Mozilla 签名。
+Windows 安装包暂未代码签名，请手动安装更新。首次从旧版 WiX 安装包迁移时，请先查看 [11.0.3 升级说明](docs/releases/v11.0.3.md)。已安装 NSIS 版本的用户可直接运行新版 EXE。
 
-安装向导支持自定义安装目录。首次使用时默认保存至当前 Windows 用户的系统“下载”文件夹（支持已迁移到其他磁盘的系统下载目录），也可在全局设置或每次下载确认时自由更改。
+当前源码使用 NSIS 直接生成一个 EXE 安装包。首次安装时，向导会显示独立的安装目录选择页。下载文件默认保存到当前 Windows 用户的系统“下载”文件夹，也可在全局设置或每次下载确认时更改。
 
 ### 安装与数据
 
-安装版的数据位于 `%LOCALAPPDATA%\HLS Downloader\v7`；Portable 便携版数据独立保存在程序目录下的 `data/`。从 10.1.0 升级前，请先备份数据，并处理未完成的种子任务；11.0.0 不再支持 BitTorrent／Magnet。
+**从旧版 WiX EXE 或 MSI 切换到 NSIS 时**，请先从托盘退出程序，备份 `%LOCALAPPDATA%\HLS Downloader\v7`，在 Windows“设置 → 应用”中卸载旧版，再运行新 EXE。旧版卸载会保留任务库和下载文件。后续 NSIS 版本可直接运行新版 EXE 升级。详见[安装与升级指南](docs/guides/v7-local-upgrade.md)。
+
+从 10.1.0 升级前，请先处理未完成的种子任务。11.0.0 起不再支持 BitTorrent／Magnet。
 
 ### 系统要求
 
@@ -46,7 +48,7 @@ Windows x64 用户请前往 [GitHub Releases](https://github.com/ciaooo55/hls-do
 | 操作系统 | Windows 10 或 Windows 11（64 位） |
 | 处理器架构 | **仅 x64**（内置 `ffmpeg`、`libmpv` 与 `curl-impersonate` 原生组件均为 x64 构建） |
 | 运行环境 | 纯原生 Rust + Slint 构建，无需安装 Java / JRE 或额外运行库 |
-| 安装权限 | EXE / MSI 默认安装到当前用户的 `%LOCALAPPDATA%\HLSDownloader`。首次安装时 Windows 可能提示提升权限。覆盖升级需要 Windows Installer 的提升权限。Portable ZIP 可解压到用户可写目录直接运行。 |
+| 安装权限 | NSIS 安装包仅为当前用户安装，默认目录为 `%LOCALAPPDATA%\HLSDownloader`。自定义目录需允许当前用户写入。 |
 | 浏览器扩展 | Chrome、Edge 等 Chromium 系浏览器或 Firefox（Manifest V3） |
 | 显示与缩放 | 最小窗口 560×360，推荐 1024×600 或更大，支持系统高 DPI 缩放与浅色 / 深色 / 跟随系统主题 |
 
@@ -56,8 +58,8 @@ Windows x64 用户请前往 [GitHub Releases](https://github.com/ciaooo55/hls-do
 | --- | --- |
 | ⚡ **多线程加速与断点续传**<br>支持 HTTP Range 动态尾块拆分、断点恢复、全局与单任务限速，以及签名链接过期后的刷新续传（保留已下载进度）。 | 🎬 **流媒体与双轨无损合流**<br>支持点播/直播 HLS（`.m3u8`）、DASH（`.mpd`）及音视频分离双轨流（如 Bilibili `.m4s`），支持精确画质选择与 FFmpeg 无损 `.mp4` 封装。 |
 | 🌐 **顺滑的浏览器接管**<br>提供网页视频悬停一键画质胶囊、弹窗搜索筛选与批量下载，支持标准确认弹窗与一键静默快速下载。 | 🧠 **独立 Rust Core 守护**<br>Core 独立持有 SQLite 状态与 DPAPI 加密凭据，并通过 Win32 Job Object 托管子进程，界面退出或异常不留孤儿进程。 |
-| 📦 **全协议统一队列**<br>HTTP/HTTPS、HLS/DASH、FTP/FTPS、SFTP（含 HTTP/SOCKS 代理隧道）共享同一套命名队列与计划调度。 | 🧩 **高效桌面工作台**<br>配备可折叠右侧任务检视抽屉（实时速度曲线与分片状态图）、通配符批量建任务、抓站同步、远程 ZIP 预览与 CLI 工具。 |
-| 📺 **边播边下与局域网投屏**<br>独立窗口的 `libmpv` 播放器，支持兼容流媒体与 Range 文件边下边播，并可推送至局域网 DLNA / Chromecast / TVBox 设备。 | 🛟 **稳健安装与升级回滚**<br>安装与升级流程自动协调运行中进程、注册 Native Messaging Host，并在异常时支持安全回滚以保护已有数据。 |
+| 📦 **全协议统一队列**<br>HTTP/HTTPS、HLS/DASH、FTP/FTPS、SFTP（含 HTTP/SOCKS 代理隧道）共享同一套命名队列与计划调度。 | 🧩 **高效桌面工作台**<br>配备可折叠右侧任务检视抽屉（实时速度曲线与分片状态图）、通配符批量建任务与 CLI 工具。 |
+| 📺 **边播边下与局域网投屏**<br>独立窗口的 `libmpv` 播放器，支持兼容流媒体与 Range 文件边下边播，并可推送至局域网 DLNA / Chromecast / TVBox 设备。 | 🛟 **安装与数据保留**<br>安装器会协调运行中的程序并注册 Native Messaging Host。卸载向导默认清理任务记录、下载缓存、设置、凭据和日志。取消勾选或静默卸载可保留任务和续传进度。下载成品会保留。 |
 
 ## 🔌 支持范围
 
@@ -69,22 +71,23 @@ Windows x64 用户请前往 [GitHub Releases](https://github.com/ciaooo55/hls-do
 | FTP / FTPS | ✅ | 多连接传输、断点续传、HTTP CONNECT / SOCKS 代理隧道 |
 | SFTP | ✅ | 原生 SSH 文件传输、主机密钥校验与代理隧道 |
 | 浏览器扩展 | ✅ | Chromium（Chrome / Edge）与 Firefox Manifest V3 + Native Messaging |
-| 高级资源工具与 CLI | ✅ | 命令行控制、静态站点抓取同步、远程 ZIP 目录预览（见 [工具指南](docs/free-edition.md)） |
+| 命令行工具 | ✅ | 批量添加、任务管理与队列控制（见 [工具指南](docs/free-edition.md)） |
 | 本地播放与边播边下 | ✅ | 独立窗口的 `libmpv` 播放，支持已就绪分片/区间边下边播 |
 | 局域网投屏 | ✅ | 局域网媒体代理发布、DLNA / Chromecast 设备选择与 TVBox 推送 |
 | 在线字幕翻译 | 可选 | 网页视频实时语音识别与字幕翻译（需自备 API Key，见 [QwenCloud 配置指南](docs/guides/qwencloud-subtitles.md)） |
 
 ## 🧭 三步开始
 
-1. 从 [Releases](https://github.com/ciaooo55/hls-downloader/releases/latest) 下载安装包。使用便携版时，先完整解压到可写目录，再运行 `HLSDownloader.exe`。
+1. 从 [Releases](https://github.com/ciaooo55/hls-downloader/releases/latest) 下载并运行 Windows x64 EXE，按向导选择安装目录。
 2. 在工作台粘贴下载链接或 cURL 命令，也可以拖入任务文件。只下载已有链接时，无需安装浏览器扩展。
 3. 在任务列表查看进度、暂停或继续下载。媒体任务就绪后可以播放或投屏。关闭主窗口后，后台仍会继续下载。
 
-便携版默认把任务和设置保存在 `data`，下载文件保存在 `downloads`。移动时请保留整个文件夹。更新前先从系统托盘退出程序，备份这两个目录，再到发布页选择便携包。MSI 安装版使用独立的[用户目录](docs/guides/v7-local-upgrade.md)，不会接续便携版的任务。
+旧版便携用户请先从系统托盘退出程序，备份 `data` 和 `downloads`。EXE 安装版使用独立的[用户目录](docs/guides/v7-local-upgrade.md)，不会自动迁移便携版任务。
 
 ### 从浏览器添加下载
 
-点击工作台右上角的「…」→「浏览器插件」。Chrome / Edge 用户点击「Chrome / Edge 扩展」，在浏览器扩展页开启「开发者模式」，选择「加载已解压的扩展」，选中刚打开的文件夹。Firefox 用户点击「Firefox 扩展包」，可在 `about:debugging#/runtime/this-firefox` 临时载入随包 ZIP，重启浏览器后需重新载入。
+- **Firefox** 在 [Mozilla 附加组件网站](https://addons.mozilla.org/zh-CN/firefox/addon/hls_downloader/) 点击「添加到 Firefox」。
+- **Chrome / Edge** 从 [GitHub Releases](https://github.com/ciaooo55/hls-downloader/releases/latest) 下载文件名以 `Chromium.zip` 结尾的扩展，解压到固定目录。打开 `chrome://extensions` 或 `edge://extensions`，开启「开发者模式」，点击「加载已解压的扩展」，选择包含 `manifest.json` 的文件夹。
 
 安装或重载扩展后，刷新原网页再播放视频。如果扩展提示未检测到桌面端，先启动对应版本的桌面程序，再在扩展弹窗中点「重新检测」或「重试连接」。
 
@@ -95,7 +98,7 @@ Windows x64 用户请前往 [GitHub Releases](https://github.com/ciaooo55/hls-do
 | 添加后看不到新任务 | 先看左侧队列和状态筛选，再检查搜索框。添加成功时若提示有任务被隐藏，点“查看全部”可清除筛选和搜索。 |
 | 批量添加只成功了一部分 | 按窗口提示核对新增、失败和已有任务。编号对应通配符展开后的顺序。只重新提交需要修正的链接，尤其是勾选了“允许重复下载”时。 |
 | 下载中断或地址过期 | 选中任务按 Enter 打开“详情与日志”。链接失效时填入新地址，点“更新并继续”。也可以右键选择“刷新下载地址（浏览器辅助）”。 |
-| 找不到下载好的文件 | 右键点“打开所在位置”。抓站任务显示资源原名，磁盘文件名可能不同，两种名称都能搜索。 |
+| 找不到下载好的文件 | 右键点“打开所在位置”。 |
 | 只想清理记录 | “删除任务”会清理过程文件，保留已完成文件。“删除任务和文件”会同时删除成品。 |
 
 想从界面操作追到对应代码，可以查看[按钮、后台模块与数据流](docs/architecture/v7-module-map.md)。
@@ -164,7 +167,7 @@ pnpm run build
 
 更多文档与开发参考：
 
-- [完整文档索引](docs/README.md) · [命令行、抓站同步与远程 ZIP 预览](docs/free-edition.md)
+- [完整文档索引](docs/README.md) · [命令行与浏览器接管](docs/free-edition.md)
 - [下载器架构梳理与改造记录](docs/architecture/download-first-review/README.md) · [连续五轮实施记录](docs/architecture/download-first-review/iterations.md)
 - [运行架构](docs/architecture/v7-architecture.md) · [模块职责映射](docs/architecture/v7-module-map.md) · [源码布局说明](docs/architecture/source-layout-and-history.md)
 - [安装、升级与数据目录](docs/guides/v7-local-upgrade.md) · [下载缓存与边播边下](docs/guides/download-cache-and-playback.md)

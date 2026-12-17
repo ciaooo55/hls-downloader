@@ -12,8 +12,6 @@ export component TaskInspector inherits Rectangle {
     in property <string> mirrors;
     in property <string> checksum;
     in property <string> checksum-tone;
-    in property <string> av;
-    in property <string> av-tone;
     in property <string> diagnostic;
     in property <string> diagnostic-hint;
     in property <string> logs;
@@ -24,7 +22,7 @@ export component TaskInspector inherits Rectangle {
     in property <bool> can-open-folder;
     // 失败/取消的任务用红色诊断条，其余（重试中、限流等）用琥珀色。
     private property <bool> diagnostic-fail: root.status-code == "failed" || root.status-code == "canceled";
-    private property <bool> has-telemetry: root.mirrors != "" || root.checksum != "" || root.av != "";
+    private property <bool> has-telemetry: root.mirrors != "" || root.checksum != "";
     private property <bool> is-processing: root.status-code == "merging" || root.status-code == "checking" || root.status-code == "processing" || root.status-code == "remuxing" || root.status-code == "finalizing";
     callback open-folder();
     callback open-details();
@@ -137,7 +135,6 @@ export component TaskInspector inherits Rectangle {
                             spacing: 4px;
                             if root.mirrors != "": Text { text: root.mirrors; color: Tokens.muted; font-size: Tokens.text-caption; wrap: word-wrap; }
                             if root.checksum != "": Text { text: root.checksum; color: root.checksum-tone == "success" ? Tokens.done : Tokens.fail; font-size: Tokens.text-caption; font-weight: 600; wrap: word-wrap; }
-                            if root.av != "": Text { text: root.av; color: root.av-tone == "success" ? Tokens.done : root.av-tone == "fail" ? Tokens.fail : root.av-tone == "warn" ? Tokens.warn : Tokens.muted; font-size: Tokens.text-caption; font-weight: 600; wrap: word-wrap; }
                         }
                         if root.diagnostic != "" || root.diagnostic-hint != "": Rectangle {
                             border-radius: Tokens.card-radius;

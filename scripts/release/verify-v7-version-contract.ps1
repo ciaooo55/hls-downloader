@@ -54,18 +54,18 @@ if (-not ([string]$feature.audit_state).StartsWith($expectedAuditPrefix, [String
     throw "feature-parity audit_state must be version-scoped with prefix $expectedAuditPrefix; found $($feature.audit_state)."
 }
 
-# The same no-secret version contract used by the MSI lifecycle gate must stay
+# The same no-secret version contract used by the EXE lifecycle gate must stay
 # synchronized with the canonical product version. These checks run in the
 # existing validate-powershell path before expensive build/package jobs.
 $syntheticManifest = [pscustomobject]@{ product_version = $version }
 $resolvedVersion = Resolve-V7CandidateVersion -RepositoryRoot $repo -CandidateManifest $syntheticManifest -BaselineVersion '7.0.0'
-Assert-Version $version $resolvedVersion 'MSI lifecycle canonical candidate'
+Assert-Version $version $resolvedVersion 'EXE lifecycle canonical candidate'
 if ($RequireUpgrade) {
     $published = Read-Utf8 'docs\validation\current-evidence.json' | ConvertFrom-Json
     [void](Resolve-V7CandidateVersion -RepositoryRoot $repo -CandidateManifest $syntheticManifest -BaselineVersion $published.version)
 }
-if (-not (Assert-V7CandidateMsiVersion -ExpectedVersion $resolvedVersion -MsiProductVersion $version)) {
-    throw 'Matching MSI ProductVersion was rejected by the lifecycle version contract.'
+if (-not (Assert-V7CandidateExeVersion -ExpectedVersion $resolvedVersion -ExeProductVersion "$version.0")) {
+    throw 'Matching EXE ProductVersion was rejected by the lifecycle version contract.'
 }
 
 $manifestMismatchRejected = $false
@@ -75,17 +75,17 @@ try {
     $manifestMismatchRejected = $true
 }
 if (-not $manifestMismatchRejected) {
-    throw 'MSI lifecycle version contract did not reject a mismatched candidate manifest.'
+    throw 'EXE lifecycle version contract did not reject a mismatched candidate manifest.'
 }
 
-$msiMismatchRejected = $false
+$exeMismatchRejected = $false
 try {
-    [void](Assert-V7CandidateMsiVersion -ExpectedVersion $resolvedVersion -MsiProductVersion '0.0.1')
+    [void](Assert-V7CandidateExeVersion -ExpectedVersion $resolvedVersion -ExeProductVersion '0.0.1')
 } catch {
-    $msiMismatchRejected = $true
+    $exeMismatchRejected = $true
 }
-if (-not $msiMismatchRejected) {
-    throw 'MSI lifecycle version contract did not reject a mismatched MSI ProductVersion.'
+if (-not $exeMismatchRejected) {
+    throw 'EXE lifecycle version contract did not reject a mismatched EXE ProductVersion.'
 }
 
 $nonUpgradeRejected = $false
@@ -95,7 +95,7 @@ try {
     $nonUpgradeRejected = $true
 }
 if (-not $nonUpgradeRejected) {
-    throw 'MSI lifecycle version contract did not reject a candidate that is not newer than its baseline.'
+    throw 'EXE lifecycle version contract did not reject a candidate that is not newer than its baseline.'
 }
 
-Write-Host "v7 version contract is synchronized at $version (release_ready=$([bool]$feature.release_ready), audit_state=$($feature.audit_state)); MSI lifecycle mismatch checks fail closed."
+Write-Host "v7 version contract is synchronized at $version (release_ready=$([bool]$feature.release_ready), audit_state=$($feature.audit_state)); EXE lifecycle mismatch checks fail closed."

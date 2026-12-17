@@ -145,7 +145,7 @@ jobs:
           "HLS_V7_FFMPEG_DIR=$mediaDir" >> $env:GITHUB_ENV
           "HLS_V7_PYTHON=$((Get-Command python.exe -ErrorAction Stop).Source)" >> $env:GITHUB_ENV
 
-      - name: Receive frozen candidate and isolated MSI lifecycle evidence
+      - name: Receive frozen candidate and isolated EXE lifecycle evidence
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -153,7 +153,7 @@ jobs:
           $output = @(& .\scripts\release\receive-v7-candidate.ps1 -Repository $env:GITHUB_REPOSITORY)
           $receipt = $output[-1] | ConvertFrom-Json
           "HLS_V7_CANDIDATE_MANIFEST=$($receipt.candidate_manifest)" >> $env:GITHUB_ENV
-          "HLS_V7_MSI_EVIDENCE=$($receipt.msi_evidence)" >> $env:GITHUB_ENV
+          "HLS_V7_EXE_EVIDENCE=$($receipt.exe_evidence)" >> $env:GITHUB_ENV
           "HLS_V7_BROWSER_EVIDENCE=$($receipt.browser_evidence)" >> $env:GITHUB_ENV
           "HLS_V7_NATIVE_EVIDENCE=$($receipt.native_evidence)" >> $env:GITHUB_ENV
 
@@ -161,7 +161,7 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          & .\scripts\release\invoke-v7-release-gates.ps1 -CandidateManifestPath $env:HLS_V7_CANDIDATE_MANIFEST -MsiEvidenceRoot $env:HLS_V7_MSI_EVIDENCE -BrowserEvidenceRoot $env:HLS_V7_BROWSER_EVIDENCE -NativeEvidenceRoot $env:HLS_V7_NATIVE_EVIDENCE
+          & .\scripts\release\invoke-v7-release-gates.ps1 -CandidateManifestPath $env:HLS_V7_CANDIDATE_MANIFEST -ExeEvidenceRoot $env:HLS_V7_EXE_EVIDENCE -BrowserEvidenceRoot $env:HLS_V7_BROWSER_EVIDENCE -NativeEvidenceRoot $env:HLS_V7_NATIVE_EVIDENCE
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Reconfirm frozen main before formal package

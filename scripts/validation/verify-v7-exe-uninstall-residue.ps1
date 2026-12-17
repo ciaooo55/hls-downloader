@@ -1,31 +1,28 @@
 [CmdletBinding()]
 param(
-    # Fresh: install the candidate, run it, uninstall.
-    # Upgrade: install the old release, run it, upgrade to the candidate, uninstall.
-    # UpgradeRemoval: remove the candidate the way a later major upgrade does.
     [Parameter(Mandatory = $true)]
-    [ValidateSet('Fresh', 'Upgrade', 'UpgradeRemoval')]
+    [ValidateSet('Fresh', 'Upgrade')]
     [string]$Scenario,
 
     [Parameter(Mandatory = $true)]
     [string]$CandidateManifestPath,
 
-    [string]$OldMsiPath = '',
-    [string]$OldMsiUrl = 'https://github.com/ciaooo55/hls-downloader/releases/download/v10.1.0/HLSDownloader-10.1.0-Windows-x64.msi',
-    [string]$OldMsiSha256 = '98c124dfadac1f7d44b82c8400870705253def047ddb91f11f66d2efaff48f44',
     [string]$ReportPath = ''
 )
 
 $ErrorActionPreference = 'Stop'
-. (Join-Path $PSScriptRoot 'V7MsiInspection.ps1')
-. (Join-Path $PSScriptRoot 'V7MsiExecution.ps1')
+if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_OS -ne 'Windows') {
+    throw 'EXE uninstall validation requires an isolated Windows runner.'
+}
+. (Join-Path $PSScriptRoot 'V7ExeExecution.ps1')
+Import-Module (Join-Path $PSScriptRoot '..\release\V7ReleaseScope.psm1') -Force
 $repo = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
-$artifacts = Join-Path $repo 'artifacts\v7-productization\msi-uninstall-residue'
+$artifacts = Join-Path $repo 'artifacts\v7-productization\exe-uninstall-residue'
 $utf8NoBom = New-Object Text.UTF8Encoding($false)
 $started = (Get-Date).ToUniversalTime().ToString('o')
 $steps = New-Object Collections.ArrayList
 $name = $Scenario.ToLowerInvariant()
-$installedProductCode = $null
+$installed = $false
 $result = $null
 $previousDataDir = $env:HLS_V7_DATA_DIR
 $previousDownloadDir = $env:HLS_V7_DOWNLOAD_DIR
@@ -142,7 +139,7 @@ function Invoke-ApplicationSession([string]$Label) {
     $source = 'application'
     if (-not (Test-UiStatePresent)) {
         # A runner without an interactive desktop never shows the window. The
-        # MSI behaviour under test is the same for files of the same name.
+        # EXE behaviour under test is the same for files of the same name.
         $source = 'planted-by-test'
         [IO.File]::WriteAllText((Join-Path $installDir 'tray-close-hint.marker'), "1`n", $utf8NoBom)
         [IO.File]::WriteAllText((Join-Path $installDir 'window-geometry.properties'), "width=1024`nheight=650`n", $utf8NoBom)
@@ -156,95 +153,76 @@ try {
     New-Item -ItemType Directory -Force -Path $artifacts | Out-Null
     $manifestPath = (Resolve-Path -LiteralPath $CandidateManifestPath).Path
     $manifest = [IO.File]::ReadAllText($manifestPath, [Text.Encoding]::UTF8) | ConvertFrom-Json
-    $candidate = Resolve-FullPath ([string]$manifest.artifacts.msi.path) (Split-Path $manifestPath -Parent)
-    Add-Step 'candidate-msi-exists' (Test-Path -LiteralPath $candidate -PathType Leaf) $candidate
-    $candidateHash = (Get-FileHash -LiteralPath $candidate -Algorithm SHA256).Hash.ToLowerInvariant()
-    Add-Step 'candidate-manifest-sha256' ($candidateHash -eq ([string]$manifest.artifacts.msi.sha256).ToLowerInvariant()) $candidateHash
-    $candidateVersion = Get-V7MsiProperty $candidate 'ProductVersion'
-    $candidateProductCode = Get-V7MsiProperty $candidate 'ProductCode'
-    $upgradeCode = Get-V7MsiProperty $candidate 'UpgradeCode'
-
-    if ($null -ne (Get-V7InstalledProduct $upgradeCode)) {
-        throw 'The uninstall residue gate requires an isolated Windows test environment with no existing product in this upgrade family.'
+    $candidate = Resolve-V7PackageFile (Split-Path $manifestPath -Parent) $manifest.artifacts.exe.path $manifest.artifacts.exe.sha256
+    $candidateHash = $manifest.artifacts.exe.sha256
+    $candidateVersion = $manifest.product_version
+    if ((Test-Path -LiteralPath $v7NativeKey) -or (Get-V7InstalledProduct) -or (Test-Path -LiteralPath $installDir)) {
+        throw 'Uninstall validation requires an absent default install directory and a clean registration.'
     }
-    if (Test-Path -LiteralPath $installDir) {
-        throw "The uninstall residue gate requires an absent default install directory; existing data will not be overwritten: $installDir"
-    }
-
-    $oldHash = $null
     $uiStateSources = [ordered]@{}
+    $exit = Invoke-V7ExeInstall $candidate
+    Add-Step 'install-candidate-exit' ($exit -eq 0) $exit
+    $installed = $true
+    $product = Get-V7InstalledProduct
+    Add-Step 'candidate-registered' ($product.version -eq $candidateVersion -and $product.directory -eq $installDir) $product
+    $uiStateSources['candidate'] = Invoke-ApplicationSession 'candidate'
     if ($Scenario -eq 'Upgrade') {
-        $old = if ($OldMsiPath) { (Resolve-Path -LiteralPath $OldMsiPath).Path } else { Join-Path $artifacts 'HLSDownloader-10.1.0-Windows-x64.msi' }
-        if (-not (Test-Path -LiteralPath $old -PathType Leaf)) { Invoke-WebRequest -Uri $OldMsiUrl -OutFile $old -UseBasicParsing }
-        $oldHash = (Get-FileHash -LiteralPath $old -Algorithm SHA256).Hash.ToLowerInvariant()
-        Add-Step 'old-msi-sha256' ($oldHash -eq $OldMsiSha256.ToLowerInvariant()) $oldHash
-        $oldVersion = Get-V7MsiProperty $old 'ProductVersion'
-        $exit = Invoke-V7Msi @('/i', $old, '/qn') (Join-Path $artifacts "$name-install-old.log")
-        Add-Step 'install-old-exit' ($exit -in @(0, 3010, 1641)) $exit
-        $oldProduct = Get-V7InstalledProduct $upgradeCode
-        Add-Step 'old-product-registered' ($null -ne $oldProduct -and $oldProduct.version -eq $oldVersion) $oldProduct
-        $installedProductCode = $oldProduct.product_code
-        Add-Step 'old-product-in-default-directory' (Test-Path -LiteralPath (Join-Path $installDir 'HLSDownloader.exe') -PathType Leaf) $installDir
-
-        $uiStateSources['old'] = Invoke-ApplicationSession 'old'
         $uiStateBefore = Get-UiState
         $dataBefore = @(Get-DirectoryListing $dataDir)
         Add-Step 'old-user-database-present' (Test-Path -LiteralPath (Join-Path $dataDir 'data.db') -PathType Leaf) $dataDir
 
-        $exit = Invoke-V7Msi @('/i', $candidate, '/qn') (Join-Path $artifacts "$name-upgrade-candidate.log")
-        Add-Step 'upgrade-exit' ($exit -in @(0, 3010, 1641)) $exit
-        $afterProduct = Get-V7InstalledProduct $upgradeCode
-        if ($afterProduct.product_code -eq $candidateProductCode) { $installedProductCode = $candidateProductCode }
-        Add-Step 'product-upgraded' ($afterProduct.version -eq $candidateVersion -and $afterProduct.product_code -eq $candidateProductCode) $afterProduct
+        $exit = Invoke-V7ExeInstall $candidate
+        Add-Step 'upgrade-exit' ($exit -eq 0) $exit
+        $afterProduct = Get-V7InstalledProduct
+        Add-Step 'product-upgraded' ($afterProduct.version -eq $candidateVersion -and $afterProduct.directory -eq $installDir) $afterProduct
         $uiStateAfter = Get-UiState
         Add-Step 'upgrade-keeps-window-state' ((($uiStateAfter.Values) -join ',') -eq (($uiStateBefore.Values) -join ',')) $uiStateAfter
         # SQLite sidecars and lock files legitimately come and go with the process.
         $dataMissing = @($dataBefore | Where-Object { $_ -notmatch '(-wal|-shm|\.lock|\.tmp)$' -and -not (Test-Path -LiteralPath (Join-Path $dataDir $_)) })
         Add-Step 'upgrade-keeps-user-data' ($dataBefore.Count -gt 0 -and $dataMissing.Count -eq 0) ([ordered]@{ entries = $dataBefore.Count; missing = $dataMissing })
-        $uiStateSources['candidate'] = Invoke-ApplicationSession 'candidate'
-    } else {
-        $exit = Invoke-V7Msi @('/i', $candidate, '/qn') (Join-Path $artifacts "$name-install-candidate.log")
-        Add-Step 'install-candidate-exit' ($exit -in @(0, 3010, 1641)) $exit
-        $product = Get-V7InstalledProduct $upgradeCode
-        Add-Step 'candidate-registered' ($null -ne $product -and $product.product_code -eq $candidateProductCode) $product
-        $installedProductCode = $candidateProductCode
-        Add-Step 'candidate-in-default-directory' (Test-Path -LiteralPath (Join-Path $installDir 'HLSDownloader.exe') -PathType Leaf) $installDir
-        $uiStateSources['candidate'] = Invoke-ApplicationSession 'candidate'
+        $uiStateSources['reinstalled'] = Invoke-ApplicationSession 'reinstalled'
     }
-
     Stop-InstalledProcesses
-    $uiStateBeforeRemoval = Get-UiState
     $dataBeforeRemoval = @(Get-DirectoryListing $dataDir)
-    $removal = @('/x', $installedProductCode, '/qn')
-    if ($Scenario -eq 'UpgradeRemoval') {
-        # RemoveExistingProducts passes this property to the product it removes.
-        $removal += 'UPGRADINGPRODUCTCODE=' + [guid]::NewGuid().ToString('B').ToUpperInvariant()
+    if ($Scenario -eq 'Upgrade') {
+        # Run a copy with _?= so the exit code belongs to the actual uninstaller.
+        $probe = Join-Path $artifacts ("locked-uninstall-" + [guid]::NewGuid().ToString('N') + ".exe")
+        $uninstaller = Join-Path $installDir 'Uninstall.exe'
+        [IO.File]::Copy($uninstaller, $probe)
+        try {
+            $guard = [IO.File]::Open((Join-Path $installDir 'THIRD_PARTY_NOTICES.md'), 'Open', 'Read', 'Read')
+            try {
+                $process = Start-Process -FilePath $probe -ArgumentList "/S _?=$installDir" -WindowStyle Hidden -PassThru
+                if (!$process.WaitForExit(120000)) { throw 'Locked uninstall timed out.' }
+                $process.Refresh()
+                Add-Step 'locked-uninstall-retryable' ($process.ExitCode -ne 0 -and
+                    (Get-V7InstalledProduct).directory -eq $installDir -and
+                    (Test-Path -LiteralPath $uninstaller) -and
+                    (Test-Path -LiteralPath (Join-Path $installDir 'app\resources\HLSDownloaderEngine.exe')) -and
+                    (Test-Path -LiteralPath (Join-Path $dataDir 'data.db'))) $process.ExitCode
+            } finally {
+                $guard.Dispose()
+            }
+        } finally {
+            Remove-Item -LiteralPath $probe -Force
+        }
     }
-    $uninstallExit = Invoke-V7Msi $removal (Join-Path $artifacts "$name-uninstall.log")
+    $uninstallExit = Invoke-V7ExeUninstall $installDir
     Add-Step 'uninstall-exit' ($uninstallExit -eq 0) $uninstallExit
-    Add-Step 'product-unregistered' ($null -eq (Get-V7InstalledProduct $upgradeCode)) $installedProductCode
-    $installedProductCode = $null
-    $remaining = @(Get-DirectoryListing $installDir)
-    if ($Scenario -eq 'UpgradeRemoval') {
-        $uiStateAfterRemoval = Get-UiState
-        Add-Step 'upgrade-removal-keeps-window-state' (
-            (($uiStateAfterRemoval.Values) -join ',') -eq (($uiStateBeforeRemoval.Values) -join ',') -and
-            (($remaining | Sort-Object) -join ',') -eq (($uiStateNames | Sort-Object) -join ',')
-        ) ([ordered]@{ files = $uiStateAfterRemoval; remaining = $remaining })
-        Remove-Item -LiteralPath $installDir -Recurse -Force
-    } else {
-        Add-Step 'install-directory-absent' (-not (Test-Path -LiteralPath $installDir)) ([ordered]@{ install_dir = $installDir; remaining = $remaining })
-    }
+    $installed = $false
+    Add-Step 'product-unregistered' ($null -eq (Get-V7InstalledProduct)) $installDir
+    $deadline = [DateTime]::UtcNow.AddSeconds(10)
+    while ((Test-Path -LiteralPath $installDir) -and [DateTime]::UtcNow -lt $deadline) { Start-Sleep -Milliseconds 200 }
+    Add-Step 'install-directory-absent' (-not (Test-Path -LiteralPath $installDir)) (Get-DirectoryListing $installDir)
     $dataMissing = @($dataBeforeRemoval | Where-Object { -not (Test-Path -LiteralPath (Join-Path $dataDir $_)) })
     Add-Step 'uninstall-keeps-user-data' ($dataBeforeRemoval.Count -gt 0 -and $dataMissing.Count -eq 0) ([ordered]@{ data_dir = $dataDir; entries = $dataBeforeRemoval.Count; missing = $dataMissing })
 
-    $result = [ordered]@{ schema = 1; scenario = $Scenario; status = 'passed'; source_commit = [string]$manifest.source_commit; candidate_manifest_sha256 = (Get-FileHash $manifestPath -Algorithm SHA256).Hash.ToLowerInvariant(); candidate_msi_sha256 = $candidateHash; candidate_version = $candidateVersion; old_msi_sha256 = $oldHash; install_dir = $installDir; data_dir = $dataDir; ui_state_sources = $uiStateSources; os = [string](Get-CimInstance Win32_OperatingSystem).Caption; os_architecture = [string](Get-CimInstance Win32_OperatingSystem).OSArchitecture; started_at = $started; finished_at = (Get-Date).ToUniversalTime().ToString('o'); steps = $steps }
+    $result = [ordered]@{ schema = 1; scenario = $Scenario; status = 'passed'; source_commit = [string]$manifest.source_commit; candidate_manifest_sha256 = (Get-FileHash $manifestPath -Algorithm SHA256).Hash.ToLowerInvariant(); candidate_exe_sha256 = $candidateHash; candidate_version = $candidateVersion; install_dir = $installDir; data_dir = $dataDir; ui_state_sources = $uiStateSources; os = [string](Get-CimInstance Win32_OperatingSystem).Caption; os_architecture = [string](Get-CimInstance Win32_OperatingSystem).OSArchitecture; started_at = $started; finished_at = (Get-Date).ToUniversalTime().ToString('o'); steps = $steps }
 } catch {
     $result = [ordered]@{ schema = 1; scenario = $Scenario; status = 'failed'; install_dir = $installDir; data_dir = $dataDir; started_at = $started; finished_at = (Get-Date).ToUniversalTime().ToString('o'); error = $_.Exception.Message; steps = $steps }
 } finally {
-    try { Stop-InstalledProcesses } catch { }
-    if ($installedProductCode) {
-        try { [void](Invoke-V7Msi @('/x', $installedProductCode, '/qn') (Join-Path $artifacts "$name-cleanup.log")) } catch { }
+    if ($installed) {
+        try { Stop-InstalledProcesses; [void](Invoke-V7ExeUninstall $installDir) } catch { $result.cleanup_error = $_.Exception.Message }
     }
     if (-not $ReportPath) { $ReportPath = Join-Path $artifacts "$name.json" }
     $report = Resolve-FullPath $ReportPath $repo

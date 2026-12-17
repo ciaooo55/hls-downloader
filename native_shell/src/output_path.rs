@@ -136,7 +136,75 @@ pub(crate) fn reject_path_escape(path: &str) -> Result<(), String> {
     Ok(())
 }
 
+pub(super) fn file_identity(file: &fs::File) -> Option<String> {
+    let meta = file.metadata().ok()?;
+    if !meta.is_file() || is_link_metadata(&meta) {
+        return None;
+    }
+    #[cfg(windows)]
+    let id = {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::Storage::FileSystem::{
+            GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION,
+        };
+        let mut info = std::mem::MaybeUninit::<BY_HANDLE_FILE_INFORMATION>::uninit();
+        // 同一卷内重命名保留文件编号，覆盖目标时编号随源文件移动。
+        // SAFETY: file 持有有效句柄，info 为该 API 要求的可写结构体空间。
+        if unsafe { GetFileInformationByHandle(file.as_raw_handle(), info.as_mut_ptr()) } == 0 {
+            return None;
+        }
+        // SAFETY: 调用成功后系统已填写整个 BY_HANDLE_FILE_INFORMATION。
+        let info = unsafe { info.assume_init() };
+        let index = (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow);
+        if index == 0 {
+            return None;
+        }
+        format!(
+            "{}:{index}:{}:{}",
+            info.dwVolumeSerialNumber,
+            info.ftCreationTime.dwHighDateTime,
+            info.ftCreationTime.dwLowDateTime
+        )
+    };
+    #[cfg(unix)]
+    let id = {
+        use std::os::unix::fs::MetadataExt;
+        format!("{}:{}", meta.dev(), meta.ino())
+    };
+    let modified = meta
+        .modified()
+        .ok()?
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()?
+        .as_nanos();
+    Some(format!("{id}:{}:{modified}", meta.len()))
+}
+
+pub(super) fn is_link_metadata(metadata: &fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        metadata.file_attributes() & 0x400 != 0
+    }
+    #[cfg(not(windows))]
+    {
+        metadata.file_type().is_symlink()
+    }
+}
+
 static OUTPUT_PUBLISH_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+
+/// 这些后缀可能只是下载入口；收到响应和内容后才能确定成品路径。
+pub(crate) fn provisional_extension(path: &Path) -> bool {
+    let ext = path
+        .extension()
+        .and_then(|value| value.to_str())
+        .unwrap_or_default();
+    matches!(
+        ext.to_ascii_lowercase().as_str(),
+        "" | "bin" | "dat" | "php" | "asp" | "aspx" | "jsp" | "cgi" | "html" | "htm"
+    )
+}
 
 pub fn typed_output_path(
     payload: &Path,
@@ -322,10 +390,7 @@ pub fn typed_output_path(
         } else {
             detected
         }
-    } else if matches!(
-        current.as_str(),
-        "" | "bin" | "dat" | "php" | "asp" | "aspx" | "jsp" | "cgi" | "html" | "htm"
-    ) {
+    } else if provisional_extension(requested) {
         if !mime_ext.is_empty() {
             mime_ext
         } else if is_dangerous_executable_extension(&server_ext) {
@@ -583,11 +648,10 @@ fn choose_output_path_inner(path: &Path, policy: &str) -> Result<(PathBuf, bool)
             dest.display()
         ));
     }
-    let size = if meta.is_file() { meta.len() } else { 1 };
-    if policy == "skip" && size > 0 {
+    if policy == "skip" {
         return Err(format!("target already exists: {}", dest.display()));
     }
-    if policy == "overwrite" || (policy == "skip" && size == 0) {
+    if policy == "overwrite" {
         return Ok((dest, true));
     }
     let stem = dest
@@ -632,14 +696,20 @@ fn is_cross_device_error(error: &std::io::Error) -> bool {
 }
 
 enum Published {
-    At(PathBuf),
+    At(PathBuf, Option<fs::File>),
     /// The payload is on another volume, so it cannot be renamed into place.
     CrossDevice,
 }
 
 /// Copies `source` into a fresh, synced staging file beside `dest`. Runs without the
-/// publication lock: a cross-volume copy can take minutes and cannot be cancelled.
-fn stage_copy(source: &Path, dest: &Path) -> Result<PathBuf, String> {
+/// publication lock: a cross-volume copy can take minutes and must respond to
+/// pause/cancel promptly between 1 MiB chunks.
+fn stage_copy(
+    source: &Path,
+    dest: &Path,
+    check_control: &dyn Fn() -> Result<(), String>,
+) -> Result<PathBuf, String> {
+    use std::io::Read;
     use std::sync::atomic::{AtomicU64, Ordering};
     static NEXT_STAGE: AtomicU64 = AtomicU64::new(1);
     let parent = dest.parent().unwrap_or_else(|| Path::new("."));
@@ -656,32 +726,57 @@ fn stage_copy(source: &Path, dest: &Path) -> Result<PathBuf, String> {
         .create_new(true)
         .open(&staging)
         .map_err(|error| format!("create output staging file: {error}"))?;
-    let copied = std::io::copy(&mut reader, &mut writer).and_then(|_| writer.sync_all());
+    let mut buf = vec![0u8; 1024 * 1024];
+    let copy_result: Result<(), String> = (|| {
+        loop {
+            check_control()?;
+            let n = reader
+                .read(&mut buf)
+                .map_err(|error| format!("publish completed output: {error}"))?;
+            if n == 0 {
+                break;
+            }
+            writer
+                .write_all(&buf[..n])
+                .map_err(|error| format!("publish completed output: {error}"))?;
+        }
+        check_control()?;
+        writer
+            .sync_all()
+            .map_err(|error| format!("publish completed output: {error}"))
+    })();
     drop(writer);
-    if let Err(error) = copied {
+    if let Err(error) = copy_result {
         let _ = fs::remove_file(&staging);
-        return Err(format!("publish completed output: {error}"));
+        return Err(error);
     }
     Ok(staging)
-}
-
-pub(crate) fn stage_copy_and_replace(source: &Path, dest: &Path) -> Result<(), String> {
-    let staging = stage_copy(source, dest)?;
-    if let Err(error) = crate::atomic_replace::replace_file(&staging, dest) {
-        let _ = fs::remove_file(&staging);
-        return Err(format!("publish completed output: {error}"));
-    }
-    Ok(())
 }
 
 /// Chooses the output name and renames `payload` onto it. The lock covers only
 /// name selection and the exclusive rename: two downloads finishing together must
 /// not pick the same rename suffix or replace each other's completed file.
-fn rename_into_place(payload: &Path, dest: &Path, policy: &str) -> Result<Published, String> {
+fn rename_into_place(
+    payload: &Path,
+    dest: &Path,
+    policy: &str,
+    expected: Option<&str>,
+    check_control: &dyn Fn() -> Result<(), String>,
+) -> Result<Published, String> {
     let _publish_guard = OUTPUT_PUBLISH_LOCK
         .get_or_init(|| Mutex::new(()))
         .lock()
         .map_err(|_| "output publication lock poisoned".to_string())?;
+    // 跨卷复制可能耗时很长，等临时文件就绪后再在发布锁内核对目标。
+    let mut policy = policy;
+    if let Some(expected) = expected {
+        let current = fs::File::open(dest)
+            .ok()
+            .and_then(|file| file_identity(&file));
+        if current.as_deref() != Some(expected) {
+            policy = "rename";
+        }
+    }
     for _ in 0..64 {
         let (chosen, allow_overwrite) = choose_output_path_inner(dest, policy)?;
         match fs::symlink_metadata(&chosen) {
@@ -707,13 +802,17 @@ fn rename_into_place(payload: &Path, dest: &Path, policy: &str) -> Result<Publis
                 return Err(format!("inspect output path {}: {error}", chosen.display()));
             }
         }
+        // 通过待发布文件的句柄识别成品，避免同名覆盖后重新打开路径认错文件。
+        let file = fs::File::open(payload).ok();
+        // 暂存复制或等待发布锁时任务可能已暂停、取消。
+        check_control()?;
         let moved = if allow_overwrite {
             crate::atomic_replace::replace_file(payload, &chosen)
         } else {
             crate::atomic_replace::move_file_exclusive(payload, &chosen)
         };
         match moved {
-            Ok(()) => return Ok(Published::At(chosen)),
+            Ok(()) => return Ok(Published::At(chosen, file)),
             Err(error) if !allow_overwrite && is_already_exists_error(&error) => {
                 if policy == "rename" {
                     continue;
@@ -736,6 +835,17 @@ pub fn publish_file(
     policy: &str,
     keep_temp: bool,
 ) -> Result<PathBuf, String> {
+    publish_tracked(source, dest, policy, keep_temp, None, &|| Ok(())).map(|(path, _)| path)
+}
+
+pub(crate) fn publish_tracked(
+    source: &Path,
+    dest: &Path,
+    policy: &str,
+    keep_temp: bool,
+    expected: Option<&str>,
+    check_control: &dyn Fn() -> Result<(), String>,
+) -> Result<(PathBuf, Option<fs::File>), String> {
     let policy = normalize_policy(policy);
     let forget_task_files = || {
         if let Some(parent) = source.parent() {
@@ -744,17 +854,19 @@ pub fn publish_file(
         }
     };
     if !keep_temp {
-        if let Published::At(chosen) = rename_into_place(source, dest, policy)? {
+        if let Published::At(chosen, file) =
+            rename_into_place(source, dest, policy, expected, check_control)?
+        {
             forget_task_files();
-            return Ok(chosen);
+            return Ok((chosen, file));
         }
     }
     // Keeping temporary files, or a work directory on another volume: copy beside
     // the destination first, so the locked step is always a same-volume rename and
     // partial copies are never exposed under the final name.
-    let staging = stage_copy(source, dest)?;
-    let chosen = match rename_into_place(&staging, dest, policy) {
-        Ok(Published::At(chosen)) => chosen,
+    let staging = stage_copy(source, dest, check_control)?;
+    let chosen = match rename_into_place(&staging, dest, policy, expected, check_control) {
+        Ok(Published::At(chosen, file)) => (chosen, file),
         Ok(Published::CrossDevice) => {
             let _ = fs::remove_file(&staging);
             return Err(
@@ -1328,6 +1440,38 @@ mod tests {
         assert_eq!(fs::read(&existing).unwrap(), b"original");
         assert_eq!(fs::read(&renamed_pub).unwrap(), b"replacement");
 
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn stage_copy_aborts_on_control_and_cleans_up() {
+        let dir = test_dir("stage-copy-control");
+        fs::create_dir_all(&dir).unwrap();
+        let src = dir.join("big.downloading");
+        let dst = dir.join("final.bin");
+        // Write > 2 MiB so chunked copy checks control multiple times.
+        fs::write(&src, vec![0x5Au8; 2 * 1024 * 1024 + 128]).unwrap();
+
+        let checks = std::cell::Cell::new(0usize);
+        let aborted = stage_copy(&src, &dst, &|| {
+            let n = checks.get() + 1;
+            checks.set(n);
+            if n >= 2 {
+                Err("canceled".into())
+            } else {
+                Ok(())
+            }
+        });
+        assert_eq!(aborted.unwrap_err(), "canceled");
+        assert!(checks.get() >= 2);
+        // No leaked .hls-stage-*.tmp file left behind.
+        assert!(fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(Result::ok)
+            .all(|entry| !entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with(".hls-stage-")));
         let _ = fs::remove_dir_all(dir);
     }
 }

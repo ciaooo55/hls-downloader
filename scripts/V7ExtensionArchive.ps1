@@ -34,5 +34,12 @@ function Assert-V7ExtensionArchive {
         if ($Browser -eq 'Firefox' -and [string]$manifest.browser_specific_settings.gecko.id -ne $FirefoxId) {
             throw 'Packaged Firefox extension id does not match store identity.'
         }
+        if ($Browser -eq 'Firefox') {
+            foreach ($resource in $manifest.web_accessible_resources) {
+                if ($resource.PSObject.Properties['use_dynamic_url']) {
+                    throw 'Firefox does not support web_accessible_resources.use_dynamic_url.'
+                }
+            }
+        }
     } finally { $zip.Dispose() }
 }

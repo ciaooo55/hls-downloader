@@ -58,8 +58,7 @@ def run(args):
                 assert response['type'] == 'snapshot', response
                 response = send(ipc, {'type':'store_settings','request_id':4,'values':{
                     'legal_terms_accepted':True,'legal_terms_version':'2026-12-11-cn-1',
-                    'download_complete_popup_enabled':False,'download_progress_window_enabled':False,
-                    'av_scan_enabled':False}})
+                    'download_complete_popup_enabled':False,'download_progress_window_enabled':False}})
                 assert response.get('type') != 'error', response
                 def create(filename):
                     response = send(ipc, {'type': 'command', 'request_id': 4,

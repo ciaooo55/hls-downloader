@@ -30,13 +30,13 @@ mod tests {
             .join("../target/audit-tests")
             .join(format!("production-updater-{}", std::process::id()));
         std::fs::create_dir_all(&root).unwrap();
-        let msi = root.join("unsigned.msi");
+        let installer = root.join("unsigned.exe");
         let result = root.join("result.json");
         let log = root.join("install.log");
-        std::fs::write(&msi, b"unsigned updater fixture").unwrap();
+        std::fs::write(&installer, b"unsigned updater fixture").unwrap();
         let exit = run([
-            "--msi".into(),
-            msi.into_os_string(),
+            "--installer".into(),
+            installer.into_os_string(),
             "--version".into(),
             "10.0.0".into(),
             "--core-pid".into(),

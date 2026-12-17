@@ -33,13 +33,6 @@ pub enum ResourceKind {
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
-pub struct AvScanStatus {
-    pub state: String,
-    pub engine: String,
-    pub detail: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct MirrorStatus {
     pub url: String,
     #[serde(default)]
@@ -206,8 +199,6 @@ pub struct TaskSnapshot {
     #[serde(default)]
     pub checksum_verified: Option<bool>,
     #[serde(default)]
-    pub av_scan: Option<AvScanStatus>,
-    #[serde(default)]
     pub max_workers: u32,
     #[serde(default)]
     pub mirrors: Vec<String>,
@@ -219,9 +210,8 @@ pub struct TaskSnapshot {
     pub source_page_url: String,
     #[serde(default)]
     pub paused_by_schedule: bool,
-    /// Original resource name for display; offline links still use the hashed filename.
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub crawl_source_name: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub refresh_armed: bool,
 }
 
 impl Default for TaskSnapshot {
@@ -267,14 +257,13 @@ impl Default for TaskSnapshot {
             checksum_algorithm: String::new(),
             checksum_actual: String::new(),
             checksum_verified: None,
-            av_scan: None,
             max_workers: 0,
             mirrors: Vec::new(),
             scheduled_start_at: String::new(),
             scheduled_stop_at: String::new(),
             source_page_url: String::new(),
             paused_by_schedule: false,
-            crawl_source_name: String::new(),
+            refresh_armed: false,
         }
     }
 }
@@ -302,43 +291,10 @@ pub struct ConnectionPart {
     pub state: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
-pub struct HarvestCandidate {
-    #[serde(default)]
-    pub url: String,
-    #[serde(default)]
-    pub filename: String,
-    #[serde(default)]
-    pub extension: String,
-    #[serde(default)]
-    pub category: String,
-    #[serde(default)]
-    pub size: u64,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct ZipEntryPreview {
-    pub path: String,
-    pub compressed_bytes: u64,
-    pub uncompressed_bytes: u64,
-    pub method: u16,
-    pub encrypted: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct ZipPreview {
-    pub entries: Vec<ZipEntryPreview>,
-    pub archive_bytes: u64,
-    pub metadata_bytes_read: u64,
-    pub zip64: bool,
-}
-
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub struct TaskSpec {
     #[serde(default)]
     pub origin_boundary: String,
-    #[serde(default)]
-    pub crawl_resource_key: String,
     /// Create without scheduling a worker; resume is a separate explicit action.
     #[serde(default)]
     pub start_paused: bool,
@@ -383,8 +339,6 @@ pub struct TaskSpec {
     #[serde(default)]
     pub body_path: String,
     #[serde(default)]
-    pub harvest: bool,
-    #[serde(default)]
     pub preferred_bandwidth: u64,
     #[serde(default)]
     pub preferred_height: u32,
@@ -427,7 +381,6 @@ impl Default for TaskSpec {
     fn default() -> Self {
         Self {
             start_paused: false,
-            crawl_resource_key: String::new(),
             origin_boundary: String::new(),
             url: String::new(),
             resource_kind: ResourceKind::File,
@@ -450,7 +403,6 @@ impl Default for TaskSpec {
             headers: std::collections::BTreeMap::new(),
             speed_limit_kib: 0,
             body_path: String::new(),
-            harvest: false,
             preferred_bandwidth: 0,
             preferred_height: 0,
             preferred_variant_id: String::new(),
@@ -707,16 +659,13 @@ pub enum CoreCommand {
         task_id: String,
         before_id: String,
     },
+    /// Resolve and validate every completed task before replacing the clipboard.
+    CopyTaskFiles {
+        task_ids: Vec<String>,
+    },
     AssignQueue {
         task_ids: Vec<String>,
         queue_id: String,
-    },
-    HarvestPage {
-        url: String,
-        #[serde(default)]
-        referer: String,
-        #[serde(default)]
-        probe_urls: Vec<String>,
     },
     GetTaskLog {
         task_id: String,
@@ -772,8 +721,8 @@ impl std::fmt::Debug for CoreCommand {
             Self::ImportPaths { .. } => "ImportPaths",
             Self::ExportTasks { .. } => "ExportTasks",
             Self::PlaceQueue { .. } => "PlaceQueue",
+            Self::CopyTaskFiles { .. } => "CopyTaskFiles",
             Self::AssignQueue { .. } => "AssignQueue",
-            Self::HarvestPage { .. } => "HarvestPage",
             Self::GetTaskLog { .. } => "GetTaskLog",
             Self::BrowserHello { .. } => "BrowserHello",
             Self::ControlCast { .. } => "ControlCast",
@@ -910,14 +859,6 @@ pub enum CoreEvent {
     },
     PowerActionCleared {
         message: String,
-    },
-    HarvestResult {
-        url: String,
-        links: Vec<HarvestCandidate>,
-    },
-    HarvestProbeResult {
-        url: String,
-        links: Vec<HarvestCandidate>,
     },
     TaskLog {
         task_id: String,
@@ -1157,14 +1098,13 @@ mod tests {
                 checksum_algorithm: String::new(),
                 checksum_actual: String::new(),
                 checksum_verified: None,
-                av_scan: None,
                 max_workers: 1,
                 mirrors: Vec::new(),
                 scheduled_start_at: String::new(),
                 scheduled_stop_at: String::new(),
                 source_page_url: String::new(),
                 paused_by_schedule: false,
-                crawl_source_name: String::new(),
+                refresh_armed: false,
             },
         };
         // 与下面那些测试保持同一种序列化方式：直接 to_value，不给 CoreEvent 另造一个

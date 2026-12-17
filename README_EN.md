@@ -29,15 +29,17 @@ Unlike downloaders whose transfers live inside the UI window, HLS Downloader run
 
 ## 🚀 Download
 
-For Windows x64, visit [GitHub Releases](https://github.com/ciaooo55/hls-downloader/releases/latest) and download **Windows-x64.exe** (or choose **MSI** for managed deployment, or **Portable ZIP** for no-install use). For browser download takeover and media sniffing, install the matching **Chromium** (Chrome / Edge) or **Firefox** extension from the same release.
+Download `HLSDownloader-<version>-Windows-x64.exe` from [GitHub Releases](https://github.com/ciaooo55/hls-downloader/releases/latest) for Windows x64. For browser download takeover and media detection, open the workbench menu (…) and select Browser extensions.
 
-The latest release is [11.0.2](docs/releases/v11.0.2.md). Windows installers are currently unsigned, so updates are installed manually by running the new installer; the Firefox extension is provided unsigned alongside its build source, as permanent installation in standard Firefox requires Mozilla signing.
+Windows installers are currently unsigned, so install updates manually. When migrating from WiX, back up your data and uninstall the old version first. If you already use the NSIS installer, run the new EXE directly to keep your settings and tasks.
 
-The setup wizard supports choosing a custom installation directory. By default, downloads are saved to your Windows `Downloads` Known Folder (including folders relocated to another drive) and can be changed in Settings or per download.
+The current source uses NSIS to build a single EXE installer. On first install, the wizard shows a dedicated page for choosing the installation folder. Downloaded files go to your Windows Downloads folder by default. You can change this in Settings or for each download.
 
 ### Installation and data
 
-Installed builds use `%LOCALAPPDATA%\HLS Downloader\v7`; Portable builds keep isolated data inside `data/` next to the executable. Before upgrading from 10.1.0, back up your data and finish any active torrent downloads: 11.0.0 no longer supports BitTorrent or magnet links.
+**When switching from a legacy WiX EXE or MSI to NSIS**, exit the app from the system tray, back up `%LOCALAPPDATA%\HLS Downloader\v7`, and uninstall the old version in Windows Settings → Apps. Uninstall keeps your task database and downloads. Run the new EXE to install. For subsequent NSIS upgrades, run the newer EXE directly.
+
+If you used a previous portable build, back up `data` and `downloads` before switching. The installer does not migrate portable tasks. Before upgrading from 10.1.0, finish any active torrent downloads. Version 11.0.0 dropped BitTorrent and magnet support.
 
 ### Requirements
 
@@ -46,7 +48,7 @@ Installed builds use `%LOCALAPPDATA%\HLS Downloader\v7`; Portable builds keep is
 | Operating system | Windows 10 or Windows 11 (64-bit) |
 | CPU architecture | **x64 only** (bundled native `ffmpeg`, `libmpv`, and `curl-impersonate` binaries target x64) |
 | Runtime | Pure native Rust + Slint — no Java / JRE or external runtime required |
-| Privileges | The EXE and MSI install to `%LOCALAPPDATA%\HLSDownloader` for the current user by default. Windows may prompt for elevation on first install. In-place upgrades require elevated installation privileges. To use the Portable ZIP, extract it to a folder you can write to. |
+| Privileges | NSIS installs for the current user in `%LOCALAPPDATA%\HLSDownloader` by default. Choose a folder your account can write to. |
 | Browser | Chrome, Edge (Chromium), or Firefox (Manifest V3) for browser integration |
 | Display | 560×360 minimum window; 1024×600 or larger recommended; automatic system DPI scaling with Light, Dark, and System themes |
 
@@ -56,8 +58,8 @@ Installed builds use `%LOCALAPPDATA%\HLS Downloader\v7`; Portable builds keep is
 | --- | --- |
 | ⚡ **Multi-connection speed & resume**<br>Dynamic HTTP Range tail splitting, breakpoint recovery, global and per-task speed limits, and expired presigned URL refresh without losing downloaded bytes. | 🎬 **HLS, DASH & dual-track muxing**<br>VOD/live HLS (`.m3u8`), DASH (`.mpd`), and split video+audio streams (such as Bilibili `.m4s`) with exact quality selection and lossless FFmpeg `.mp4` muxing. |
 | 🌐 **Seamless browser handoff**<br>On-video hover quality pills, popup search/category filtering, batch capture, confirmation dialog, and 1-click silent quick download. | 🧠 **Independent Rust Core**<br>Owns SQLite state and DPAPI-encrypted credentials independently of UI windows, with Win32 Job Object child-process cleanup. |
-| 📦 **One queue, every protocol**<br>HTTP/HTTPS, HLS/DASH, FTP/FTPS, SFTP (with HTTP/SOCKS proxy tunneling) share named queues and scheduling. | 🧩 **Productive desktop workbench**<br>Collapsible right-side Task Inspector Drawer (live speed curve & segment map), wildcard batch URLs, site crawl/sync, remote ZIP preview, and CLI. |
-| 📺 **Play-while-downloading & LAN cast**<br>A `libmpv` player in a separate window with play-while-downloading support, plus DLNA / Chromecast / TVBox LAN streaming. | 🛟 **Safe upgrades & rollback**<br>Installer flows coordinate running processes, register the Native Messaging Host, and roll back cleanly on failure to protect user data. |
+| 📦 **One queue, every protocol**<br>HTTP/HTTPS, HLS/DASH, FTP/FTPS, SFTP (with HTTP/SOCKS proxy tunneling) share named queues and scheduling. | 🧩 **Productive desktop workbench**<br>Collapsible right-side Task Inspector Drawer (live speed curve & segment map), wildcard batch URLs, and CLI. |
+| 📺 **Play-while-downloading & LAN cast**<br>A `libmpv` player in a separate window with play-while-downloading support, plus DLNA / Chromecast / TVBox LAN streaming. | 🛟 **Installation and data retention**<br>The installer coordinates running processes and registers the Native Messaging Host. Uninstalling keeps your task database and downloaded files. |
 
 ## 🔌 Supported workflows
 
@@ -69,14 +71,16 @@ Installed builds use `%LOCALAPPDATA%\HLS Downloader\v7`; Portable builds keep is
 | FTP / FTPS | ✅ | Multi-connection transfers, resume, HTTP CONNECT / SOCKS proxy tunneling |
 | SFTP | ✅ | Native SSH file transfer, host-key verification, and proxy tunneling |
 | Browser extensions | ✅ | Chromium (Chrome / Edge) and Firefox Manifest V3 + Native Messaging |
-| CLI, Site Crawl & ZIP Preview | ✅ | Headless CLI, static site crawl/sync, and HTTP Range remote ZIP preview ([Tools guide](docs/free-edition.md)) |
+| CLI | ✅ | Batch downloads, task management, and queue controls ([Tools guide](docs/free-edition.md)) |
 | Local playback | ✅ | Bundled `libmpv` player in a separate window, including play-while-downloading |
 | LAN casting | ✅ | LAN media proxy publishing, DLNA / Chromecast device selection, and TVBox push |
 | Subtitle translation | Optional | Real-time web video speech-to-subtitle translation with user API key ([QwenCloud guide](docs/guides/qwencloud-subtitles.md)) |
 
 ## 🧭 Get started in three steps
 
-1. Install the desktop app from [Releases](https://github.com/ciaooo55/hls-downloader/releases/latest), and load the matching Chromium or Firefox extension if you want browser takeover and media detection.
+1. Install the desktop app from [Releases](https://github.com/ciaooo55/hls-downloader/releases/latest), then choose the extension for your browser if you want download takeover and media detection.
+   - **Firefox** — Select **Add to Firefox** on [Mozilla Add-ons](https://addons.mozilla.org/zh-CN/firefox/addon/hls_downloader/).
+   - **Chrome / Edge** — Download the asset ending in `Chromium.zip` from [GitHub Releases](https://github.com/ciaooo55/hls-downloader/releases/latest) and extract it to a permanent folder. Open `chrome://extensions` or `edge://extensions`, enable Developer mode, and select **Load unpacked**. Choose the folder containing `manifest.json`.
 2. Click a download link, pick a stream quality pill from the on-page video overlay, or paste URLs / cURL commands and drop task files directly into the workbench.
 3. Inspect live speed and segment maps, pause/resume, play locally, or cast over LAN from the workbench — the background Core keeps transfers running even if you close the UI.
 
@@ -144,7 +148,7 @@ pnpm run build
 
 Further documentation:
 
-- [Documentation index](docs/README.md) · [CLI, site crawl/sync & remote ZIP preview](docs/free-edition.md)
+- [Documentation index](docs/README.md) · [CLI & browser takeover](docs/free-edition.md)
 - [Architecture review](docs/architecture/download-first-review/README.md) · [Five iteration implementation log](docs/architecture/download-first-review/iterations.md)
 - [Runtime architecture](docs/architecture/v7-architecture.md) · [Module map](docs/architecture/v7-module-map.md) · [Source layout & history](docs/architecture/source-layout-and-history.md)
 - [Installation, upgrades & user directories](docs/guides/v7-local-upgrade.md) · [Cache lifecycle & play-while-downloading](docs/guides/download-cache-and-playback.md)

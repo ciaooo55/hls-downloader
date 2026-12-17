@@ -111,7 +111,7 @@ export function installSubtitleContent(ctx: { onInvalidated(callback: () => void
       .tools:hover,.tools:focus-within{opacity:1}
       button{border:1px solid rgba(255,255,255,.16);border-radius:999px;padding:5px 11px;background:rgba(16,19,25,.82);backdrop-filter:blur(12px) saturate(150%);color:#f1f4f9;cursor:pointer;font:600 12px/1.2 "Segoe UI Variable Text","Segoe UI",system-ui;box-shadow:0 4px 12px rgba(0,0,0,.36);transition:background-color .14s ease,border-color .14s ease,transform .1s ease}
       button:hover:not(:disabled){background:rgba(36,42,55,.94);border-color:rgba(122,162,255,.55)}
-      button:active:not(:disabled){transform:scale(.96)}
+      @media(prefers-reduced-motion:no-preference){button:active:not(:disabled){transform:scale(.96)}}
       button[data-active=true]{background:rgba(46,91,234,.92);border-color:rgba(151,182,255,.68);color:#fff}
       button[data-active=true]:hover:not(:disabled){background:rgba(35,76,212,.96)}
       button:disabled{opacity:.52;cursor:default}

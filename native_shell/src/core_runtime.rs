@@ -5,8 +5,8 @@
 
 use crate::connection_parts::{paint_from_ranges, summarize};
 use crate::contract::{
-    AvScanStatus, CoreCommand, CoreEvent, EventEnvelope, MediaPushRequest, MirrorStatus,
-    ResourceKind, ResourceOffer, TaskFailure, TaskSnapshot, TaskSpec,
+    CoreCommand, CoreEvent, EventEnvelope, MediaPushRequest, MirrorStatus, ResourceKind,
+    ResourceOffer, TaskFailure, TaskSnapshot, TaskSpec,
 };
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
@@ -211,6 +211,7 @@ impl CoreRuntime {
             | CoreCommand::DownloadUpdate
             | CoreCommand::InstallUpdate { .. }
             | CoreCommand::ProbeUrl { .. }
+            | CoreCommand::CopyTaskFiles { .. }
             | CoreCommand::RefreshTaskRequest { .. }
             | CoreCommand::ArmTaskRefresh { .. }
             | CoreCommand::DiscoverCastDevices { .. }
@@ -222,7 +223,6 @@ impl CoreRuntime {
             | CoreCommand::SaveSiteProfile { .. }
             | CoreCommand::ImportPaths { .. }
             | CoreCommand::ExportTasks { .. }
-            | CoreCommand::HarvestPage { .. }
             | CoreCommand::ControlCast { .. }
             | CoreCommand::PresentHandoff { .. }
             | CoreCommand::ClearCompleted => {}
@@ -467,8 +467,17 @@ impl CoreRuntime {
     }
 
     fn create_task(&mut self, spec: TaskSpec) -> TaskSnapshot {
-        self.next_task += 1;
-        let task_id = format!("task-{}", self.next_task);
+        // 清空任务库或删除最后一个任务后，旧缓存目录可能仍在磁盘上。
+        // 只有新任务跳过占用的编号，重启恢复仍按原编号读取断点。
+        let task_id = loop {
+            self.next_task += 1;
+            let id = format!("task-{}", self.next_task);
+            if !crate::TaskPaths::task_dir_for(&id, &spec)
+                .is_ok_and(|dir| dir.is_absolute() && std::fs::symlink_metadata(dir).is_ok())
+            {
+                break id;
+            }
+        };
         let title = if spec.title.trim().is_empty() {
             crate::download_worker::provisional_task_name(&spec)
         } else {
@@ -526,18 +535,13 @@ impl CoreRuntime {
             checksum_algorithm: String::new(),
             checksum_actual: String::new(),
             checksum_verified: None,
-            av_scan: None,
             max_workers: spec.concurrency,
             mirrors: spec.mirrors.clone(),
             scheduled_start_at: spec.scheduled_start_at.clone(),
             scheduled_stop_at: spec.scheduled_stop_at.clone(),
             source_page_url: spec.source_page_url.clone(),
             paused_by_schedule: false,
-            crawl_source_name: if spec.crawl_resource_key.is_empty() {
-                String::new()
-            } else {
-                crate::download_worker::safe_filename("", &spec.url)
-            },
+            refresh_armed: false,
         };
         self.specs.insert(snapshot.task_id.clone(), Arc::new(spec));
         let mut snapshot = snapshot;
@@ -582,7 +586,8 @@ impl CoreRuntime {
             filename.to_string()
         };
         let queue_id = queue_id.trim();
-        let resource_key = if offer.local_source_path.is_some() {
+        let has_local_source = offer.local_source_path.is_some();
+        let resource_key = if has_local_source {
             String::new()
         } else if offer.resource_key.trim().is_empty() {
             crate::http_engine::canonical_url_key(&offer.url)
@@ -610,8 +615,11 @@ impl CoreRuntime {
             request_method: offer.request_method,
             credential_ref: offer.credential_ref,
             replay_context_ref: offer.replay_context_ref,
-            expected_size: (offer.audio_url.trim().is_empty() && offer.size > 0)
-                .then_some(offer.size),
+            expected_size: if has_local_source {
+                Some(offer.size)
+            } else {
+                (offer.audio_url.trim().is_empty() && offer.size > 0).then_some(offer.size)
+            },
             preferred_bandwidth: offer.preferred_bandwidth,
             preferred_height: offer.preferred_height,
             preferred_variant_id: offer.preferred_variant_id.clone(),
@@ -1193,14 +1201,6 @@ impl CoreRuntime {
             snapshot.checksum_algorithm = algorithm;
             snapshot.checksum_actual = actual;
             snapshot.checksum_verified = Some(verified);
-            let updated = snapshot.clone();
-            self.publish(CoreEvent::TaskUpdated { snapshot: updated });
-        }
-    }
-
-    pub fn set_av_scan_result(&mut self, task_id: &str, result: AvScanStatus) {
-        if let Some(snapshot) = self.tasks.get_mut(task_id).map(Arc::make_mut) {
-            snapshot.av_scan = Some(result);
             let updated = snapshot.clone();
             self.publish(CoreEvent::TaskUpdated { snapshot: updated });
         }

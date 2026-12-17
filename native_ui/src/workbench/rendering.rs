@@ -96,8 +96,6 @@ impl Workbench {
             self.window.set_inspector_mirrors("".into());
             self.window.set_inspector_checksum("".into());
             self.window.set_inspector_checksum_tone("".into());
-            self.window.set_inspector_av("".into());
-            self.window.set_inspector_av_tone("".into());
             self.window.set_inspector_diagnostic("".into());
             self.window.set_inspector_diagnostic_hint("".into());
             self.window.set_inspector_logs("".into());
@@ -130,8 +128,6 @@ impl Workbench {
             .set_inspector_checksum(telemetry.checksum_badge.into());
         self.window
             .set_inspector_checksum_tone(telemetry.checksum_tone.into());
-        self.window.set_inspector_av(telemetry.av_badge.into());
-        self.window.set_inspector_av_tone(telemetry.av_tone.into());
         self.window.set_inspector_diagnostic(
             task.error_message
                 .as_deref()
@@ -401,9 +397,6 @@ pub(super) struct TaskTelemetrySummary {
     pub(super) mirror_summary: String,
     pub(super) checksum_badge: String,
     pub(super) checksum_tone: &'static str,
-    pub(super) av_badge: String,
-    pub(super) av_tone: &'static str,
-    pub(super) av_detail: String,
 }
 
 pub(super) fn checksum_algorithm_label(raw: &str) -> String {
@@ -476,21 +469,6 @@ pub(super) fn summarize_task_telemetry(task: &TaskSnapshot) -> TaskTelemetrySumm
         }
     }
 
-    if let Some(scan) = task.av_scan.as_ref() {
-        let state = scan.state.trim();
-        let (badge, tone) = match state {
-            "clean" => ("安全扫描：通过".to_owned(), "success"),
-            "threat" => ("安全扫描：发现风险".to_owned(), "fail"),
-            "error" => ("安全扫描：异常".to_owned(), "warn"),
-            "skipped" => ("安全扫描：已跳过".to_owned(), "muted"),
-            "" => (String::new(), ""),
-            other => (format!("安全扫描：{other}"), "info"),
-        };
-        summary.av_badge = badge;
-        summary.av_tone = tone;
-        summary.av_detail = scan.detail.trim().to_owned();
-    }
-
     summary
 }
 
@@ -513,6 +491,9 @@ pub(super) fn row_note(task: &TaskSnapshot) -> String {
                 ("", Some(code)) => format!("HTTP {code}"),
                 (message, _) => message.to_owned(),
             }
+        }
+        Some(TaskStatus::Paused) if task.stage == "skipped_existing" => {
+            "同名文件已存在，已跳过".into()
         }
         Some(TaskStatus::Paused) if task.paused_by_schedule => "按计划暂停".into(),
         Some(TaskStatus::Completed) if task.output_missing => "文件已移除".into(),
@@ -547,11 +528,7 @@ pub(super) fn row(task: &TaskSnapshot, selected: bool) -> TaskRow {
         }
     };
     let extension = crate::file_extension(name);
-    let host = if task.crawl_source_name.is_empty() {
-        crate::url_host(&task.url)
-    } else {
-        format!("抓站 · {}", crate::safe_display_url(&task.url))
-    };
+    let host = crate::url_host(&task.url);
     let mut meta_parts = Vec::with_capacity(3);
     if protocol_badge.is_empty() {
         meta_parts.push(if matches!(scheme.as_str(), "HTTP" | "HTTPS") {

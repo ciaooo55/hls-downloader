@@ -16,15 +16,10 @@ pub(super) fn task_failure_from_error(
             "WORKER_PANIC".into(),
             "下载线程异常退出，请手动重试；若重复出现，请保留诊断日志".into(),
         )
-    } else if lower.starts_with("av_scan_error:") {
+    } else if error.starts_with("DASH 直播断点保存失败：") {
         (
-            "AV_SCAN_FAILED".into(),
-            "安全扫描未能完成，文件未发布；请检查扫描器配置后重试".into(),
-        )
-    } else if lower.starts_with("av_threat:") {
-        (
-            "AV_THREAT".into(),
-            "安全扫描发现风险，文件不会发布到最终目录".into(),
+            "CHECKPOINT_WRITE".into(),
+            "请检查临时目录的可用空间和写入权限，保留已有录制分片后再重试".into(),
         )
     } else if lower.starts_with("range response rejected:") {
         (
@@ -66,11 +61,6 @@ pub(super) fn task_failure_from_error(
         (
             "CHECKSUM_FAILED".into(),
             "文件校验未通过，请重新下载或确认发布方提供的校验值".into(),
-        )
-    } else if lower.contains("av_threat") || lower.contains("virus") || lower.contains("病毒") {
-        (
-            "AV_THREAT".into(),
-            "安全扫描发现风险，文件不会发布到最终目录".into(),
         )
     } else if lower.contains("no space")
         || lower.contains("disk full")
@@ -178,14 +168,13 @@ pub(super) fn is_auto_retryable_task_failure(failure_code: &str, error: &str) ->
     if matches!(
         code_upper.as_str(),
         "WORKER_PANIC"
+            | "CHECKPOINT_WRITE"
             | "DISK_FULL"
             | "OUTPUT_PERMISSION"
             | "RANGE_UNSUPPORTED"
             | "RESOURCE_CHANGED"
             | "MEDIA_MERGE_FAILED"
             | "FFMPEG_MISSING"
-            | "AV_THREAT"
-            | "AV_SCAN_FAILED"
             | "INVALID_URL"
             | "DRM_PROTECTED"
             | "NETWORK_POLICY"
@@ -201,8 +190,7 @@ pub(super) fn is_auto_retryable_task_failure(failure_code: &str, error: &str) ->
         }
     }
     let lower = error.to_ascii_lowercase();
-    if lower.starts_with("av_scan_error:")
-        || lower.starts_with("resource identity changed:")
+    if lower.starts_with("resource identity changed:")
         || lower.starts_with("range response rejected:")
         || lower.starts_with("ffmpeg ")
         || lower.contains("local playlist missing for ffmpeg")
@@ -228,9 +216,7 @@ pub(super) fn is_size_disagreement(lower: &str) -> bool {
 }
 pub(super) fn failure_stage(current: &str, error: &str) -> String {
     let lower = error.to_ascii_lowercase();
-    if lower.starts_with("av_scan_error:") || lower.starts_with("av_threat:") {
-        "av_scan".into()
-    } else if lower.starts_with("ffmpeg ")
+    if lower.starts_with("ffmpeg ")
         || is_missing_ffmpeg_error(&lower)
         || lower.contains("local playlist missing for ffmpeg")
     {
@@ -239,8 +225,6 @@ pub(super) fn failure_stage(current: &str, error: &str) -> String {
         "checksum".into()
     } else if is_size_disagreement(&lower) {
         "size".into()
-    } else if lower.contains("av_threat") || lower.contains("virus") || lower.contains("病毒") {
-        "av_scan".into()
     } else if current.trim().is_empty() || current == "finished" {
         "transfer".into()
     } else {

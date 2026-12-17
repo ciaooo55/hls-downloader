@@ -127,6 +127,14 @@ pub(super) fn is_pipe_transport_error(error: &str) -> bool {
         || lower.contains("failed to fill whole buffer")
 }
 
+pub(super) fn precommit_transport_error(error: String) -> String {
+    if is_pipe_transport_error(&error) {
+        format!("precommit:{error}")
+    } else {
+        error
+    }
+}
+
 pub(super) fn is_safe_to_retry_after_transport_error(message: &Value) -> bool {
     // Only strictly read-only / idempotent operations (and `activate`, which
     // only propagates a pipe transport error from its pre-spawn `Ping` probe)
@@ -134,8 +142,18 @@ pub(super) fn is_safe_to_retry_after_transport_error(message: &Value) -> bool {
     // `media_push`, `accept_handoff`, `reject_handoff`, etc.) can fail on a
     // follow-up write after step 1 already committed, so they must fail closed
     // and drop the dead session instead of replaying.
+    let op = message.get("op").and_then(Value::as_str).unwrap_or("");
+    if op == "subtitle" {
+        return matches!(
+            message
+                .get("request")
+                .and_then(|request| request.get("action"))
+                .and_then(Value::as_str),
+            Some("configuration" | "poll")
+        );
+    }
     matches!(
-        message.get("op").and_then(Value::as_str).unwrap_or(""),
+        op,
         "ping"
             | "activate"
             | "version"

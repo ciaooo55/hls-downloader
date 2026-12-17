@@ -1,26 +1,6 @@
 use super::*;
 
 #[test]
-fn installer_product_contract_matches_official_wix() {
-    let script = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../scripts/build/build-native-v7-installer.ps1");
-    if !script.is_file() {
-        return;
-    }
-    let script = std::fs::read_to_string(script).unwrap();
-    let wix = script
-        .lines()
-        .find(|line| line.contains("<Product "))
-        .unwrap();
-    assert!(wix.contains(&format!("Name=\"{EXPECTED_PRODUCT_NAME}\"")));
-    assert!(wix.to_ascii_uppercase().contains(&format!(
-        "UPGRADECODE=\"{}\"",
-        normalize_guid(EXPECTED_UPGRADE_CODE)
-    )));
-    assert!(script.contains("InstallScope=\"perUser\""));
-}
-
-#[test]
 fn installer_rejects_legacy_and_unrelated_product_names() {
     for name in ["HLSDownloader", "Unrelated Downloader"] {
         let identity = InstallerIdentity {
@@ -35,30 +15,8 @@ fn installer_rejects_legacy_and_unrelated_product_names() {
     }
 }
 
-#[cfg(windows)]
 #[test]
-fn installer_command_uses_system_directory_and_preserves_unicode_arguments() {
-    use std::os::windows::ffi::OsStringExt;
-    use windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW;
-    let mut directory = vec![0u16; 32768];
-    let length = unsafe { GetSystemDirectoryW(directory.as_mut_ptr(), directory.len() as u32) };
-    assert!(length > 0 && (length as usize) < directory.len());
-    let expected =
-        PathBuf::from(OsString::from_wide(&directory[..length as usize])).join("msiexec.exe");
-    let args = msiexec_args(
-        Path::new(r"C:\测试 更新\setup.msi"),
-        Path::new(r"C:\测试 更新\install.log"),
-    );
-    let command = msiexec_command(&args).unwrap();
-    assert_eq!(command.get_program(), expected.as_os_str());
-    assert_eq!(
-        command.get_args().collect::<Vec<_>>(),
-        args.iter().map(OsString::as_os_str).collect::<Vec<_>>()
-    );
-}
-
-#[test]
-fn verifier_rejection_is_recorded_before_msi_execution() {
+fn verifier_rejection_is_recorded_before_installer_execution() {
     for error in ["rejected signer", "missing primary thumbprint"] {
         let root = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../target/audit-tests")
@@ -72,8 +30,8 @@ fn verifier_rejection_is_recorded_before_msi_execution() {
             ));
         let result = root.join("last-install-result.json");
         let args = [
-            OsString::from("--msi"),
-            root.join("unverified.msi").into_os_string(),
+            OsString::from("--installer"),
+            root.join("unverified.exe").into_os_string(),
             "--version".into(),
             "10.0.0".into(),
             "--core-pid".into(),
@@ -90,7 +48,7 @@ fn verifier_rejection_is_recorded_before_msi_execution() {
             result.clone().into_os_string(),
         ];
         std::fs::create_dir_all(&root).unwrap();
-        std::fs::write(root.join("unverified.msi"), b"unsigned fixture").unwrap();
+        std::fs::write(root.join("unverified.exe"), b"unsigned fixture").unwrap();
         #[cfg(windows)]
         if error == "rejected signer" {
             for failure in [
@@ -101,7 +59,7 @@ fn verifier_rejection_is_recorded_before_msi_execution() {
             }
         }
         let failure = run_update_helper_with_verifier(args, |path| {
-            assert_eq!(path, root.join("unverified.msi"));
+            assert_eq!(path, root.join("unverified.exe"));
             Err(error.into())
         })
         .unwrap_err();
@@ -129,7 +87,7 @@ fn verifier_rejection_waits_for_running_product_shutdown_before_restarting() {
         ));
     let result = root.join("last-install-result.json");
     let args = HelperArgs {
-        msi: root.join("unverified.msi"),
+        installer: root.join("unverified.exe"),
         version: "10.0.0".into(),
         core_pid: 4242,
         workbench_pid: 4343,
@@ -151,7 +109,7 @@ fn verifier_rejection_waits_for_running_product_shutdown_before_restarting() {
             steps.borrow_mut().push("wait_shutdown");
             Ok(())
         },
-        |_, _| panic!("msiexec must not run after signer rejection"),
+        |_, _| panic!("installer must not run after signer rejection"),
         |_| steps.borrow_mut().push("restart"),
     )
     .unwrap_err();
@@ -175,7 +133,7 @@ fn verifier_rejection_waits_for_running_product_shutdown_before_restarting() {
             shutdown_calls += 1;
             Err("shutdown timeout".into())
         },
-        |_, _| panic!("msiexec must not run after shutdown failure"),
+        |_, _| panic!("installer must not run after shutdown failure"),
         |_| restarted = true,
     )
     .unwrap_err();
@@ -248,48 +206,11 @@ fn auxiliary_process_selection_is_confined_to_install_components() {
         ));
     }
 }
-#[test]
-fn cover_install_uses_passive_msi_without_forcing_a_reboot() {
-    let msi = Path::new(r"C:\测试 更新\HLSDownloader-7.1.0-Windows-x64.msi");
-    let log = Path::new(r"C:\测试 更新\HLSDownloader-7.1.0-Windows-x64.install.log");
-    let args: Vec<String> = msiexec_args(msi, log)
-        .into_iter()
-        .map(|item| item.to_string_lossy().into_owned())
-        .collect();
-    assert_eq!(args[0], "/i");
-    assert_eq!(args[1], msi.display().to_string());
-    assert!(args.contains(&"/passive".into()));
-    assert!(args.contains(&"/norestart".into()));
-    assert!(args.contains(&"REBOOT=ReallySuppress".into()));
-    assert_eq!(args.last().unwrap(), &log.display().to_string());
-}
-
-#[cfg(windows)]
-#[test]
-#[ignore = "invokes Windows Installer on the local machine"]
-fn current_user_installer_returns_the_real_exit_code() {
-    use std::os::windows::ffi::OsStrExt;
-    use windows_sys::Win32::System::ApplicationInstallationAndServicing::{
-        MsiQueryProductStateW, INSTALLSTATE_UNKNOWN,
-    };
-    let product = OsString::from("{68FD814E-9C02-44F9-996D-0C0712157452}");
-    let wide: Vec<u16> = product.encode_wide().chain(Some(0)).collect();
-    assert_eq!(
-        unsafe { MsiQueryProductStateW(wide.as_ptr()) },
-        INSTALLSTATE_UNKNOWN
-    );
-    // 未安装的产品只返回 1605，不会改动现有产品；同时覆盖参数和进程等待。
-    assert_eq!(
-        run_msiexec_once(&["/x".into(), product, "/qn".into(), "/norestart".into()]).unwrap(),
-        1605
-    );
-}
-
 #[cfg(windows)]
 #[test]
 fn authenticode_rejects_unsigned_update_payload() {
     let path = std::env::temp_dir().join(format!(
-        "hls-updater-unsigned-{}-{}.msi",
+        "hls-updater-unsigned-{}-{}.exe",
         std::process::id(),
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -332,42 +253,18 @@ fn installer_identity_rejects_another_product_version_or_upgrade_family() {
 }
 
 #[test]
-fn installer_exit_codes_preserve_success_reboot_busy_and_fatal_results() {
+fn only_nsis_success_is_reported_as_an_upgrade() {
     assert_eq!(installer_exit_status(0).0, "success");
-    assert_eq!(installer_exit_status(3010).0, "success");
-    assert_eq!(installer_exit_status(1641).0, "success");
-    assert!(installer_exit_status(1618).1.contains("另一项"));
-    assert!(installer_exit_status(1603).1.contains("安装日志"));
-    assert_eq!(installer_exit_status(5).0, "failed");
-}
-
-#[test]
-fn installer_waits_for_busy_windows_installer_and_stops_on_fatal_exit() {
-    let mut busy_then_success = vec![1618, 1618, 0].into_iter();
-    let mut waits = 0;
-    let result =
-        run_installer_with(|| Ok(busy_then_success.next().unwrap()), || waits += 1).unwrap();
-    assert_eq!(result, 0);
-    assert_eq!(waits, 2);
-
-    let mut calls = 0;
-    let result = run_installer_with(
-        || {
-            calls += 1;
-            Ok(1603)
-        },
-        || panic!("fatal installer exit must not be retried"),
-    )
-    .unwrap();
-    assert_eq!(result, 1603);
-    assert_eq!(calls, 1);
+    for code in [1, 2, -1, 3010, 1641] {
+        assert_eq!(installer_exit_status(code).0, "failed");
+    }
 }
 
 #[cfg(windows)]
 #[test]
 fn windows_signer_extraction_rejects_unsigned_payload() {
     let path = std::env::temp_dir().join(format!(
-        "hls-updater-signer-unsigned-{}-{}.msi",
+        "hls-updater-signer-unsigned-{}-{}.exe",
         std::process::id(),
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -385,12 +282,12 @@ fn windows_signer_extraction_rejects_unsigned_payload() {
 }
 
 #[test]
-fn helper_gate_reads_the_msi_argument_without_changing_argument_order() {
+fn helper_gate_reads_the_installer_argument_without_changing_argument_order() {
     let args = [
         "--version",
         "7.0.2",
-        "--msi",
-        r"C:\Temp\HLSDownloader.msi",
+        "--installer",
+        r"C:\Temp\HLSDownloader.exe",
         "--core-pid",
         "0",
         "--workbench-pid",
@@ -405,15 +302,15 @@ fn helper_gate_reads_the_msi_argument_without_changing_argument_order() {
         "result.json",
     ];
     let parsed = parse_helper_args(args.into_iter().map(OsString::from)).unwrap();
-    assert_eq!(parsed.msi, Path::new(r"C:\Temp\HLSDownloader.msi"));
+    assert_eq!(parsed.installer, Path::new(r"C:\Temp\HLSDownloader.exe"));
 }
 
 #[test]
 fn helper_arguments_keep_unicode_paths_and_reject_missing_values() {
     let args = parse_helper_args(
         [
-            "--msi",
-            r"A:\测试\更新.msi",
+            "--installer",
+            r"A:\测试\更新.exe",
             "--version",
             "7.1.0",
             "--core-pid",
@@ -433,10 +330,10 @@ fn helper_arguments_keep_unicode_paths_and_reject_missing_values() {
         .map(OsString::from),
     )
     .unwrap();
-    assert_eq!(args.msi, PathBuf::from(r"A:\测试\更新.msi"));
+    assert_eq!(args.installer, PathBuf::from(r"A:\测试\更新.exe"));
     assert_eq!(args.core_pid, 10);
     assert_eq!(args.workbench_pid, 11);
-    assert!(parse_helper_args([OsString::from("--msi")]).is_err());
+    assert!(parse_helper_args([OsString::from("--installer")]).is_err());
 }
 
 #[test]
@@ -511,22 +408,13 @@ fn an_install_result_interrupted_mid_publish_is_still_reported() {
 
 #[cfg(windows)]
 #[test]
-fn real_msi_identity_is_verified_when_fixture_is_configured() {
-    let Some(path) = std::env::var_os("HLS_TEST_UPDATE_MSI").map(PathBuf::from) else {
+fn real_exe_identity_is_verified_when_fixture_is_configured() {
+    let Some(path) = std::env::var_os("HLS_TEST_UPDATE_EXE").map(PathBuf::from) else {
         return;
     };
-    let version = std::env::var("HLS_TEST_UPDATE_VERSION").unwrap_or_else(|_| "7.0.0".into());
-    let identity = read_msi_identity(&path).unwrap();
-    assert_eq!(identity.product_name, EXPECTED_PRODUCT_NAME);
-    assert_eq!(identity.product_version, version);
-    if std::env::var("HLS_TEST_EXPECT_PER_USER").ok().as_deref() == Some("1") {
-        assert!(verify_installer_identity(&path, &version).is_ok());
-    } else {
-        assert!(!identity.per_user);
-        assert!(verify_installer_identity(&path, &version)
-            .unwrap_err()
-            .contains("每用户安装上下文"));
-    }
+    let version = std::env::var("HLS_TEST_UPDATE_VERSION").unwrap();
+    let identity = read_exe_identity(&path).unwrap();
+    validate_installer_identity_fields(&identity, &version).unwrap();
 }
 
 #[test]
@@ -544,14 +432,6 @@ fn release_signer_requires_a_valid_primary_and_reviewed_rollovers() {
     assert!(authorize_release_signer(other, Some(primary), &policy.to_string()).is_ok());
     policy["rollover_signers"][0]["reason"] = serde_json::json!("");
     assert!(authorize_release_signer(primary, Some(primary), &policy.to_string()).is_err());
-}
-
-#[test]
-fn per_machine_and_ambiguous_dual_context_msi_are_rejected() {
-    assert!(msi_properties_are_per_user(None, None));
-    assert!(msi_properties_are_per_user(Some("2"), Some("1")));
-    assert!(!msi_properties_are_per_user(Some("2"), None));
-    assert!(!msi_properties_are_per_user(Some("1"), Some("1")));
 }
 
 #[test]

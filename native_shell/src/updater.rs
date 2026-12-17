@@ -98,11 +98,10 @@ pub fn pick_installer_asset(
     release: &serde_json::Value,
     latest: &str,
 ) -> (String, String, String, u64) {
+    let expected_exe = format!("HLSDownloader-{latest}-Windows-x64.exe");
     let Some(assets) = release.get("assets").and_then(|item| item.as_array()) else {
         return Default::default();
     };
-    let expected_name = format!("HLSDownloader-{latest}-Windows-x64.msi").to_ascii_lowercase();
-    let mut ranked: Vec<(u8, String, String, String, u64)> = Vec::new();
     for asset in assets {
         let name = asset
             .get("name")
@@ -131,25 +130,11 @@ pub fn pick_installer_asset(
         {
             continue;
         }
-        let lower = name.to_ascii_lowercase();
-        if !lower.ends_with(".msi") || !lower.contains("windows-x64") {
-            continue;
+        if name.eq_ignore_ascii_case(&expected_exe) {
+            return (url, name, digest, size);
         }
-        let rank = if lower == expected_name {
-            0
-        } else if lower.starts_with("hlsdownloader-") {
-            1
-        } else {
-            2
-        };
-        ranked.push((rank, url, name, digest, size));
     }
-    ranked.sort_by_key(|(rank, _, _, _, _)| *rank);
-    ranked
-        .into_iter()
-        .next()
-        .map(|(_, url, name, digest, size)| (url, name, digest, size))
-        .unwrap_or_default()
+    Default::default()
 }
 
 fn parse_sha256_digest(value: &str) -> Option<String> {
@@ -193,10 +178,10 @@ pub fn download_installer_with_proxy(info: &UpdateInfo, proxy: &str) -> Result<P
         );
     }
     let name = sanitize_installer_name(&info.installer_name, &info.latest);
-    if std::path::Path::new(&name).components().count() != 1
-        || !name.to_ascii_lowercase().ends_with(".msi")
+    if name != info.installer_name
+        || !name.eq_ignore_ascii_case(&format!("HLSDownloader-{}-Windows-x64.exe", info.latest))
     {
-        return Err("自动升级只接受 Windows x64 MSI 安装包".into());
+        return Err("自动升级只接受 Windows x64 EXE 安装包".into());
     }
     let _download_guard = download_lock()
         .lock()
@@ -392,7 +377,7 @@ fn is_windows_reserved_stem(name: &str) -> bool {
 }
 
 pub(crate) fn sanitize_installer_name(name: &str, latest: &str) -> String {
-    let fallback = format!("HLSDownloader-{}-Windows-x64.msi", sanitize_version(latest));
+    let fallback = format!("HLSDownloader-{}-Windows-x64.exe", sanitize_version(latest));
     let base = name
         .trim()
         .rsplit(['/', '\\'])
@@ -414,10 +399,10 @@ pub(crate) fn sanitize_installer_name(name: &str, latest: &str) -> String {
         return fallback;
     }
     let lower = trimmed.to_ascii_lowercase();
-    if lower.ends_with(".msi") {
+    if lower.ends_with(".exe") {
         trimmed.to_string()
     } else {
-        format!("{trimmed}.msi")
+        format!("{trimmed}.exe")
     }
 }
 
@@ -502,8 +487,8 @@ mod tests {
             assert!(!installer_url_allowed(url));
         }
         assert_eq!(
-            sanitize_installer_name("NUL.msi", ".."),
-            "HLSDownloader-unknown-Windows-x64.msi"
+            sanitize_installer_name("NUL.exe", ".."),
+            "HLSDownloader-unknown-Windows-x64.exe"
         );
         assert!(is_newer_version("1.0-rc.1", "1.0-beta.9"));
         assert!(is_newer_version("1.0", "1.0-rc.99"));
@@ -533,11 +518,11 @@ mod tests {
 
     #[test]
     fn parses_github_payload() {
-        let json = r#"{"tag_name":"v7.1.0","html_url":"https://github.com/ciaooo55/hls-downloader/releases/tag/v7.1.0","body":"fixes","assets":[{"name":"HLSDownloader-7.1.0-Windows-x64-Setup.exe","browser_download_url":"https://github.com/ciaooo55/hls-downloader/releases/download/v7.1.0/Setup.exe","size":5,"digest":"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},{"name":"HLSDownloader-7.1.0-Windows-x64.msi","browser_download_url":"https://github.com/ciaooo55/hls-downloader/releases/download/v7.1.0/HLSDownloader.msi","size":154453055,"digest":"sha256:a761c958bffea479f736c987be5e335bce6914ddb0267ef6fdd1a3673ac661b0"}]}"#;
+        let json = r#"{"tag_name":"v7.1.0","html_url":"https://github.com/ciaooo55/hls-downloader/releases/tag/v7.1.0","body":"fixes","assets":[{"name":"HLSDownloader-7.1.0-Windows-x64-Setup.exe","browser_download_url":"https://github.com/ciaooo55/hls-downloader/releases/download/v7.1.0/Setup.exe","size":5,"digest":"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},{"name":"HLSDownloader-7.1.0-Windows-x64.exe","browser_download_url":"https://github.com/ciaooo55/hls-downloader/releases/download/v7.1.0/HLSDownloader.exe","size":154453055,"digest":"sha256:a761c958bffea479f736c987be5e335bce6914ddb0267ef6fdd1a3673ac661b0"}]}"#;
         let info = parse_github_release(json, "6.0.0-dev").unwrap();
         assert_eq!(info.latest, "7.1.0");
         assert!(info.newer);
-        assert!(info.installer_name.ends_with(".msi"));
+        assert!(info.installer_name.ends_with(".exe"));
         assert_eq!(info.installer_size, 154453055);
         assert_eq!(
             info.expected_sha256,
@@ -545,7 +530,7 @@ mod tests {
         );
         assert_eq!(
             info.installer_url,
-            "https://github.com/ciaooo55/hls-downloader/releases/download/v7.1.0/HLSDownloader.msi"
+            "https://github.com/ciaooo55/hls-downloader/releases/download/v7.1.0/HLSDownloader.exe"
         );
     }
 
@@ -565,8 +550,31 @@ mod tests {
     }
 
     #[test]
+    fn only_the_matching_exe_is_eligible_for_update() {
+        let asset = |name: &str| {
+            serde_json::json!({
+                "name": name,
+                "browser_download_url": format!("https://github.com/ciaooo55/hls-downloader/releases/download/v11.0.3/{name}"),
+                "size": 1024,
+                "digest": format!("sha256:{}", "a".repeat(64))
+            })
+        };
+        let name = "HLSDownloader-11.0.3-Windows-x64.exe";
+        let mut release = serde_json::json!({
+            "assets": [
+                asset("HLSDownloader-11.0.3-Windows-x64.msi"),
+                asset("HLSDownloader-11.0.2-Windows-x64.exe"),
+                asset("HLSDownloader-11.0.3-Windows-arm64.exe")
+            ]
+        });
+        assert!(pick_installer_asset(&release, "11.0.3").0.is_empty());
+        release["assets"].as_array_mut().unwrap().push(asset(name));
+        assert_eq!(pick_installer_asset(&release, "11.0.3").1, name);
+    }
+
+    #[test]
     fn automatic_update_rejects_assets_without_digest_or_size() {
-        let json = r#"{"tag_name":"v7.1.0","assets":[{"name":"HLSDownloader-7.1.0-Windows-x64.msi","browser_download_url":"https://github.com/ciaooo55/hls-downloader/releases/download/v7.1.0/HLSDownloader.msi","size":0},{"name":"HLSDownloader-7.1.0-Windows-x64-Setup.exe","browser_download_url":"https://github.com/ciaooo55/hls-downloader/releases/download/v7.1.0/Setup.exe","size":9,"digest":"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}]}"#;
+        let json = r#"{"tag_name":"v7.1.0","assets":[{"name":"HLSDownloader-7.1.0-Windows-x64.exe","browser_download_url":"https://github.com/ciaooo55/hls-downloader/releases/download/v7.1.0/HLSDownloader.exe","size":0},{"name":"HLSDownloader-7.1.0-Windows-x64-Setup.exe","browser_download_url":"https://github.com/ciaooo55/hls-downloader/releases/download/v7.1.0/Setup.exe","size":9,"digest":"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}]}"#;
         let info = parse_github_release(json, "7.0.0").unwrap();
         assert!(info.newer);
         assert!(info.installer_url.is_empty());
@@ -576,7 +584,7 @@ mod tests {
     #[test]
     fn cached_installer_is_reused_only_when_size_and_sha256_match() {
         let path =
-            std::env::temp_dir().join(format!("hls-updater-cache-test-{}.msi", std::process::id()));
+            std::env::temp_dir().join(format!("hls-updater-cache-test-{}.exe", std::process::id()));
         std::fs::write(&path, b"abc").unwrap();
         let sha256 = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
         assert!(installer_matches(&path, 3, sha256).unwrap());
@@ -595,15 +603,15 @@ mod tests {
         ));
         assert!(!installer_url_allowed("https://evil.example/Setup.exe"));
         assert_eq!(
-            sanitize_installer_name(r"..\..\Startup\evil.msi", "7.1.0"),
-            "evil.msi"
+            sanitize_installer_name(r"..\..\Startup\evil.exe", "7.1.0"),
+            "evil.exe"
         );
         assert_eq!(
-            sanitize_installer_name(r"C:\Windows\payload.msi", "7.1.0"),
-            "payload.msi"
+            sanitize_installer_name(r"C:\Windows\payload.exe", "7.1.0"),
+            "payload.exe"
         );
         assert_eq!(
-            std::path::Path::new(&sanitize_installer_name(r"..\..\Startup\evil.msi", "7.1.0"))
+            std::path::Path::new(&sanitize_installer_name(r"..\..\Startup\evil.exe", "7.1.0"))
                 .components()
                 .count(),
             1

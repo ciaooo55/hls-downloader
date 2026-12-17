@@ -9,6 +9,14 @@ export class SessionListStore<T> {
 
   constructor(private readonly storage: SessionListStorageArea) {}
 
+  read(key: string): Promise<T[]> {
+    const previous = this.tails.get(key) || Promise.resolve()
+    return previous.catch(() => undefined).then(async () => {
+      const stored = await this.storage.get(key)
+      return Array.isArray(stored[key]) ? stored[key] as T[] : []
+    })
+  }
+
   update(key: string, updater: (current: T[]) => T[]): Promise<T[]> {
     const previous = this.tails.get(key) || Promise.resolve()
     const operation = previous.catch(() => undefined).then(async () => {

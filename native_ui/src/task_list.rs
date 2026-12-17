@@ -186,8 +186,9 @@ impl TaskList {
             .filter(|task| self.matches(task))
             .collect();
         let descending = self.sort.ends_with(":desc");
+        let column = self.sort.split(':').next().unwrap_or("queue");
         rows.sort_by(|a, b| {
-            let order = match self.sort.split(':').next().unwrap_or("queue") {
+            let order = match column {
                 "name" => crate::task_display_name(a)
                     .to_lowercase()
                     .cmp(&crate::task_display_name(b).to_lowercase()),
@@ -253,12 +254,9 @@ impl TaskList {
         };
         filter
             && (self.query.is_empty()
-                || format!(
-                    "{} {} {} {}",
-                    task.filename, task.title, task.url, task.crawl_source_name
-                )
-                .to_lowercase()
-                .contains(&self.query.to_lowercase()))
+                || format!("{} {} {}", task.filename, task.title, task.url)
+                    .to_lowercase()
+                    .contains(&self.query.to_lowercase()))
     }
 
     pub fn is_visible(&self, id: &str) -> bool {
@@ -440,23 +438,6 @@ mod tests {
             ..Default::default()
         }
     }
-    #[test]
-    fn name_sort_uses_crawl_names_and_search_still_finds_the_disk_name() {
-        let mut list = TaskList {
-            sort: "name:asc".into(),
-            ..Default::default()
-        };
-        let mut crawl = task("01a3", 0);
-        crawl.crawl_source_name = "video.mp4".into();
-        list.replace(vec![crawl, task("lesson", 1)], 1);
-        assert_eq!(list.visible, ["lesson", "01a3"]);
-        for query in ["video", "01a3"] {
-            list.query = query.into();
-            list.rebuild();
-            assert_eq!(list.visible, ["01a3"]);
-        }
-    }
-
     #[test]
     fn selection_is_stable_and_pruned_after_filtering() {
         let mut list = TaskList::default();

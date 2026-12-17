@@ -73,7 +73,7 @@ impl Workbench {
                 labels.push(track.label.clone().into());
                 names.push(track.name.trim().into());
             }
-            let current = editor.get_audio();
+            let current = editor.get_preferred_audio();
             let current = current.trim();
             let index = names
                 .iter()
@@ -84,7 +84,6 @@ impl Workbench {
                     names.push(current.into());
                     names.len() - 1
                 });
-            editor.set_audio(names[index].clone());
             editor.set_audio_index(index as i32);
         } else {
             editor.set_audio_index(0);
@@ -319,6 +318,7 @@ impl Workbench {
                         .clone()
                         .filter(|offer| !offer.handoff_id.is_empty());
                     let mode = editor.get_mode().to_string();
+                    let mut batch_submit: Option<SubmittedBatch> = None;
                     let commands = match mode.as_str() {
                         "curl" => {
                             let mut cmds = Vec::new();
@@ -335,8 +335,9 @@ impl Workbench {
                             cmds
                         }
                         "batch" => {
+                            let raw_url = editor.get_url().to_string();
                             let expansion = crate::wildcard::expand_batch(
-                                &editor.get_url(),
+                                &raw_url,
                                 crate::wildcard::MAX_BATCH_URLS,
                             );
                             if expansion.urls.is_empty() {
@@ -350,6 +351,10 @@ impl Workbench {
                                 editor.set_result(warning.into());
                                 return;
                             }
+                            batch_submit = Some(SubmittedBatch {
+                                raw_url,
+                                urls: expansion.urls.clone(),
+                            });
                             let mut cmds = Vec::with_capacity(expansion.urls.len() + 1);
                             if let Some(ref offer) = pending_handoff {
                                 cmds.push(CoreCommand::RejectHandoff {
@@ -389,6 +394,11 @@ impl Workbench {
                         WorkbenchJob::Batch(request_id, commands),
                     );
                     if ok {
+                        if let Some(submitted_batch) = batch_submit {
+                            self.editor_batch_submit
+                                .borrow_mut()
+                                .insert(request_id, submitted_batch);
+                        }
                         if matches!(mode.as_str(), "curl" | "batch") {
                             self.editor_handoff.borrow_mut().take();
                         } else if let Some(offer) = pending_handoff {
@@ -528,7 +538,7 @@ pub(super) fn editor_spec(
         preferred_variant_id: probed_variant
             .map(|value| value.name.trim().to_owned())
             .unwrap_or_default(),
-        preferred_audio: editor.get_audio().into(),
+        preferred_audio: editor.get_preferred_audio().into(),
         scheduled_start_at: editor.get_start_at().trim().into(),
         scheduled_stop_at: editor.get_stop_at().trim().into(),
         queue_id: {
@@ -555,8 +565,11 @@ pub(super) fn editor_spec(
                 spec.audio_url = offer.audio_url.clone();
                 spec.mime_type = offer.mime_type.clone();
                 spec.resource_key = offer.resource_key.clone();
-                spec.expected_size =
-                    (offer.audio_url.trim().is_empty() && offer.size > 0).then_some(offer.size);
+                spec.expected_size = if offer.local_source_path.is_some() {
+                    Some(offer.size)
+                } else {
+                    (offer.audio_url.trim().is_empty() && offer.size > 0).then_some(offer.size)
+                };
                 match probed_variant {
                     None => {
                         spec.preferred_variant_id = offer.preferred_variant_id.clone();

@@ -3,7 +3,7 @@
 
 use hls_native_clients::{
     install_root, spawn_core, CoreCommand, CoreEvent, CoreIpcClient, CorePipeRequest,
-    CorePipeResponse, CrawlRequest, CrawlSpec, EventEnvelope, ResourceKind, TaskSnapshot, TaskSpec,
+    CorePipeResponse, EventEnvelope, ResourceKind, TaskSnapshot, TaskSpec,
 };
 use serde_json::{json, Value};
 use std::io::{Read, Write};
@@ -19,10 +19,6 @@ const HELP: &str = "HLSDownloaderCli [--json] COMMAND
   queue start|stop QUEUE_ID
   import FILE...
   export [--format json|csv|urls] [--output FILE] [TASK_ID...]
-  zip SOURCE  (local path or HTTP(S) URL, directory preview only)
-  crawl create --spec FILE|-  (CrawlSpec JSON; discovery only)
-  crawl list | crawl get|pause|resume|sync PROJECT_ID
-  crawl enqueue PROJECT_ID [URL...]  (empty list selects all discovered resources)
 Exit codes: 0 success, 2 usage, 3 Core connection, 4 rejected/failed, 5 local I/O.
 Default output excludes URLs and request headers. Use context stdin for secrets.
 --paused creates a paused task atomically. Without it Core schedules normally.
@@ -255,7 +251,6 @@ fn run(args: &[String]) -> Result<Value> {
     let mut output = None;
     let mut ids = Vec::new();
     let mut delete_files = false;
-    let mut crawl = None;
     match op {
         "add" => {
             let mut i = 1;
@@ -305,33 +300,6 @@ fn run(args: &[String]) -> Result<Value> {
             delete_files = args.len() == 3;
         }
         "queue" if args.len() == 3 && matches!(args[1].as_str(), "start" | "stop") => {}
-        "zip" if args.len() == 2 => {}
-        "crawl" => {
-            crawl = Some(match args.get(1).map(String::as_str) {
-                Some("create") if args.len() == 4 && args[2] == "--spec" => {
-                    let spec: CrawlSpec = serde_json::from_slice(&read_input(&args[3])?)
-                        .map_err(|_| usage("抓站项目 JSON 无效"))?;
-                    CrawlRequest::Create { spec }
-                }
-                Some("list") if args.len() == 2 => CrawlRequest::List,
-                Some(action)
-                    if args.len() == 3 && matches!(action, "get" | "pause" | "resume" | "sync") =>
-                {
-                    let project_id = args[2].clone();
-                    match action {
-                        "get" => CrawlRequest::Get { project_id },
-                        "pause" => CrawlRequest::Pause { project_id },
-                        "resume" => CrawlRequest::Resume { project_id },
-                        _ => CrawlRequest::Sync { project_id },
-                    }
-                }
-                Some("enqueue") if args.len() >= 3 => CrawlRequest::Enqueue {
-                    project_id: args[2].clone(),
-                    urls: args[3..].to_vec(),
-                },
-                _ => return Err(usage("crawl 参数无效，请查看 --help")),
-            });
-        }
         "import" if args.len() > 1 => {
             for path in &args[1..] {
                 ids.push(absolute(path)?);
@@ -356,8 +324,6 @@ fn run(args: &[String]) -> Result<Value> {
     }
     let mut client = connect()?;
     let capability = match op {
-        "zip" => Some("preview_zip"),
-        "crawl" => Some("crawl_projects"),
         "add" if spec.start_paused => Some("create_task_paused"),
         _ => None,
     };
@@ -372,37 +338,6 @@ fn run(args: &[String]) -> Result<Value> {
         }
     }
     match op {
-        "crawl" => match client
-            .request(&CorePipeRequest::Crawl {
-                request_id: 1,
-                request: crawl.ok_or_else(|| usage("抓站参数缺失"))?,
-            })
-            .map_err(|_| rejected("抓站请求失败"))?
-        {
-            CorePipeResponse::Crawl { projects, .. } => Ok(json!({"projects":projects})),
-            CorePipeResponse::Error { message, .. } => Err(rejected(message)),
-            _ => Err(rejected("抓站响应无效")),
-        },
-        "zip" => {
-            let source = if args[1].starts_with("http://") || args[1].starts_with("https://") {
-                args[1].clone()
-            } else {
-                absolute(&args[1])?
-            };
-            match client
-                .request(&CorePipeRequest::PreviewZip {
-                    request_id: 1,
-                    source,
-                })
-                .map_err(|_| rejected("ZIP 预览请求失败"))?
-            {
-                CorePipeResponse::ZipPreview { preview, .. } => {
-                    serde_json::to_value(preview).map_err(|_| rejected("ZIP 结果无效"))
-                }
-                CorePipeResponse::Error { message, .. } => Err(rejected(message)),
-                _ => Err(rejected("ZIP 预览响应无效")),
-            }
-        }
         "add" => Ok(event_result(&command(
             &mut client,
             CoreCommand::CreateTask { spec },

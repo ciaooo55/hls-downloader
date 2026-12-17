@@ -104,8 +104,8 @@ pub(super) fn cleanup_released_cast_cache(
                 return Ok(());
             }
         }
-        let keep_subtitles =
-            download_subtitles && copy_subtitle_sidecars(&paths.task_dir(), &published).is_err();
+        let keep_subtitles = download_subtitles
+            && publish_subtitle_sidecars(&paths.task_dir(), &published, false).is_err();
         cleanup_completed_media(&paths, &published, keep_subtitles)?;
         if !keep_subtitles {
             cleanup_task_metadata(&paths)?;
@@ -244,7 +244,13 @@ pub(super) fn cast_task(
     let loopback = mount_task_url(coordinator, task_id, server)?;
     let token = media_token_from_url(&loopback).ok_or_else(|| "播放地址无效".to_string())?;
     server.enable_lan();
-    let location = crate::cast::lan_media_url(server, &token, &host)?;
+    let location = match crate::cast::lan_media_url(server, &token, &host) {
+        Ok(location) => location,
+        Err(error) => {
+            release_cast_media_mount(coordinator, &token, task_id);
+            return Err(error);
+        }
+    };
     let title = crate::player::sanitize_title(if spec.title.trim().is_empty() {
         &spec.filename
     } else {
@@ -287,7 +293,13 @@ pub(super) fn cast_to_device(
     let loopback = mount_task_url(coordinator, task_id, server)?;
     let token = media_token_from_url(&loopback).ok_or_else(|| "播放地址无效".to_string())?;
     server.enable_lan();
-    let location = crate::cast::lan_media_url(server, &token, &host)?;
+    let location = match crate::cast::lan_media_url(server, &token, &host) {
+        Ok(location) => location,
+        Err(error) => {
+            release_cast_media_mount(coordinator, &token, task_id);
+            return Err(error);
+        }
+    };
     let title = if spec.title.is_empty() {
         spec.filename.clone()
     } else {
@@ -504,7 +516,13 @@ pub(super) fn push_task_tvbox(
     let loopback = mount_task_url(coordinator, task_id, server)?;
     let token = media_token_from_url(&loopback).ok_or_else(|| "播放地址无效".to_string())?;
     server.enable_lan();
-    let url = crate::cast::lan_media_url(server, &token, &host)?;
+    let url = match crate::cast::lan_media_url(server, &token, &host) {
+        Ok(url) => url,
+        Err(error) => {
+            release_cast_media_mount(coordinator, &token, task_id);
+            return Err(error);
+        }
+    };
     let title = if spec.title.is_empty() {
         spec.filename
     } else {

@@ -46,8 +46,19 @@ pub(super) fn execute_workbench_job<C>(
                 }),
             WorkbenchJob::Batch(request_id, commands) => {
                 let mut events = Vec::new();
-                let multiple = commands.len() > 1;
-                for (index, command) in commands.into_iter().enumerate() {
+                // 切换到批量/cURL 模式时前置的 RejectHandoff 属于清理旧交接，不计入用户提交项编号。
+                let item_count = commands
+                    .iter()
+                    .filter(|command| !matches!(command, CoreCommand::RejectHandoff { .. }))
+                    .count();
+                let multiple = item_count > 1;
+                let mut item_index = 0usize;
+                for command in commands {
+                    let is_cleanup_reject =
+                        item_count > 0 && matches!(command, CoreCommand::RejectHandoff { .. });
+                    if !is_cleanup_reject {
+                        item_index += 1;
+                    }
                     match send(
                         client,
                         &CorePipeRequest::Command {
@@ -58,30 +69,49 @@ pub(super) fn execute_workbench_job<C>(
                         Ok(CorePipeResponse::Events {
                             events: mut result, ..
                         }) => {
-                            if multiple {
+                            if is_cleanup_reject {
+                                // 旧交接已由编辑器放弃；过滤其错误或 HandoffResolved，避免污染本次批次结果。
+                                result.retain(|event| {
+                                    !matches!(
+                                        event.event,
+                                        CoreEvent::Error { .. } | CoreEvent::HandoffResolved { .. }
+                                    )
+                                });
+                            } else if multiple {
                                 for event in &mut result {
                                     if let CoreEvent::DuplicateOffered { message, .. }
                                     | CoreEvent::Error { message, .. } = &mut event.event
                                     {
-                                        *message = format!("第 {} 项：{message}", index + 1);
+                                        *message = format!("第 {item_index} 项：{message}");
                                     }
                                 }
                             }
                             events.extend(result);
                         }
                         Ok(CorePipeResponse::Error { message, .. }) => {
+                            if is_cleanup_reject {
+                                continue;
+                            }
                             events.push(EventEnvelope {
                                 sequence: 0,
                                 event: CoreEvent::Error {
                                     code: "batch_item_failed".into(),
-                                    message: format!("第 {} 项：{message}", index + 1),
+                                    message: if multiple {
+                                        format!("第 {item_index} 项：{message}")
+                                    } else {
+                                        message
+                                    },
                                 },
                             });
                         }
                         Ok(_) => {
                             transport_broken = true;
-                            let message = format!("第 {} 项响应不兼容，后续项目未提交", index + 1);
-                            if index == 0 {
+                            let message = if multiple && !is_cleanup_reject {
+                                format!("第 {item_index} 项响应不兼容，后续项目未提交")
+                            } else {
+                                "引擎响应不兼容，请重试".into()
+                            };
+                            if item_index <= 1 {
                                 return Err(message);
                             }
                             events.push(EventEnvelope {
@@ -96,9 +126,12 @@ pub(super) fn execute_workbench_job<C>(
                         Err(error) => {
                             // Never replay the remaining batch after transport failure.
                             transport_broken = true;
-                            let message =
-                                format!("第 {} 项未能确认接收，后续项目未提交：{error}", index + 1);
-                            if index == 0 {
+                            let message = if multiple && !is_cleanup_reject {
+                                format!("第 {item_index} 项未能确认接收，后续项目未提交：{error}")
+                            } else {
+                                format!("未能确认引擎是否已接收请求：{error}")
+                            };
+                            if item_index <= 1 {
                                 return Err(message);
                             }
                             events.push(EventEnvelope {

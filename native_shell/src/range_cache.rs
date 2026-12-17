@@ -32,6 +32,7 @@ const MAX_ENTRIES: usize = 512;
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub(crate) struct RangeCheckpointView {
     pub version: Option<u64>,
+    pub resource_key: Option<String>,
     pub total: Option<u64>,
     pub ranges: Vec<(u64, u64)>,
 }
@@ -50,6 +51,10 @@ impl RangeCheckpointView {
             .collect();
         Some(Self {
             version: value.get("version").and_then(serde_json::Value::as_u64),
+            resource_key: value
+                .get("resource_key")
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_owned),
             total: value.get("total").and_then(serde_json::Value::as_u64),
             ranges,
         })

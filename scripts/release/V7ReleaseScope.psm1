@@ -39,7 +39,7 @@ function Resolve-V7PackageFile([string]$Root, [string]$RelativePath, [string]$Ex
     return $path
 }
 
-function Get-V7MsiFirstPartyExecutables {
+function Get-V7InstalledExecutables {
     'HLSDownloader.exe'
     foreach ($name in @('Engine', 'NativeHost', 'Updater', 'Presenter', 'Cli')) {
         "app/resources/HLSDownloader$name.exe"
@@ -47,8 +47,8 @@ function Get-V7MsiFirstPartyExecutables {
 }
 
 function Get-V7PortableExecutables {
-    Get-V7MsiFirstPartyExecutables
+    Get-V7InstalledExecutables
     'scripts/HLSDownloaderPreflight.exe'
 }
 
-Export-ModuleMember -Function Get-V7ReleaseExclusions, Resolve-V7PackageFile, Get-V7MsiFirstPartyExecutables, Get-V7PortableExecutables
+Export-ModuleMember -Function Get-V7ReleaseExclusions, Resolve-V7PackageFile, Get-V7InstalledExecutables, Get-V7PortableExecutables

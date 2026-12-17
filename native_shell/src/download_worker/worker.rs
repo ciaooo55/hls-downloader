@@ -84,15 +84,17 @@ impl CoreCoordinator {
                     }
                 })
                 .unwrap_or(crate::http_engine::Control::Run);
-            let status = if matches!(control, crate::http_engine::Control::Cancel)
-                || error == "canceled"
-            {
-                "canceled"
-            } else if matches!(control, crate::http_engine::Control::Pause) || error == "paused" {
-                "paused"
-            } else {
-                "failed"
-            };
+            let checkpoint_failed = error.starts_with("DASH 直播断点保存失败：");
+            let status =
+                if matches!(control, crate::http_engine::Control::Cancel) || error == "canceled" {
+                    "canceled"
+                } else if !checkpoint_failed
+                    && (matches!(control, crate::http_engine::Control::Pause) || error == "paused")
+                {
+                    "paused"
+                } else {
+                    "failed"
+                };
             let relay_core = Arc::clone(core);
             // 结束事件的文件事实同样在取锁前采集（任务登记已随 worker 返回而注销）。
             let _facts = crate::progress_facts::prepare_for(core, task_id);
@@ -105,6 +107,7 @@ impl CoreCoordinator {
                         current.status.as_str(),
                         "canceled" | "cancelled" | "completed" | "done"
                     ) || (current.status == "paused"
+                        && !checkpoint_failed
                         && status != "canceled");
                     if !terminal_or_ignored {
                         let downloaded = current.downloaded_bytes;

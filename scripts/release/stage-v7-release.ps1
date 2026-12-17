@@ -55,15 +55,14 @@ function Copy-ReleaseAsset([string]$Source, [string]$Name) {
 
 try {
     $exe = Resolve-V7PackageFile $packageRoot $manifest.artifacts.exe.path $manifest.artifacts.exe.sha256
-    $msi = Resolve-V7PackageFile $packageRoot $manifest.artifacts.msi.path $manifest.artifacts.msi.sha256
     $portable = Resolve-V7PackageFile $packageRoot $manifest.artifacts.portable.path $manifest.artifacts.portable.sha256
     [void](Copy-ReleaseAsset $exe "HLSDownloader-$version-Windows-x64.exe")
-    [void](Copy-ReleaseAsset $msi "HLSDownloader-$version-Windows-x64.msi")
-    [void](Copy-ReleaseAsset $portable "HLSDownloader-$version-Windows-x64-Portable.zip")
+    $manifest.artifacts.exe.path = "HLSDownloader-$version-Windows-x64.exe"
     foreach ($browser in @('Chromium', 'Firefox')) {
         $entry = $manifest.extensions.$browser
         $source = Resolve-V7PackageFile $packageRoot $entry.path $entry.sha256
         [void](Copy-ReleaseAsset $source "HLSDownloader-Extension-$version-$browser.zip")
+        $entry.path = "HLSDownloader-Extension-$version-$browser.zip"
     }
     if (-not [String]::IsNullOrWhiteSpace($FirefoxSources)) {
         $source = (Resolve-Path -LiteralPath $FirefoxSources).Path
@@ -72,7 +71,9 @@ try {
 
     $feature = Resolve-V7PackageFile $packageRoot $manifest.feature_parity_path $manifest.feature_parity_sha256
     [void](Copy-ReleaseAsset $feature 'FEATURE-PARITY.json')
-    [void](Copy-ReleaseAsset $manifestFullPath 'ARTIFACT-MANIFEST.json')
+    # 内部清单保留签名与验收所需的全部路径。公开清单只列出可下载的程序包。
+    $manifest.artifacts = [ordered]@{ exe = $manifest.artifacts.exe }
+    [IO.File]::WriteAllText((Join-Path $stage 'ARTIFACT-MANIFEST.json'), ($manifest | ConvertTo-Json -Depth 12), [Text.UTF8Encoding]::new($false))
     $releaseEvidence = Join-Path $repo 'artifacts\v7-productization\release-evidence.json'
     if (-not (Test-Path -LiteralPath $releaseEvidence -PathType Leaf)) { throw 'Release evidence is missing.' }
     [void](Copy-ReleaseAsset $releaseEvidence 'RELEASE-EVIDENCE.json')
@@ -94,12 +95,14 @@ try {
     $notes = @"
 HLS Downloader $version
 
+Windows x64 安装和升级只需下载 HLSDownloader-$version-Windows-x64.exe。
+
 源码提交：$currentCommit
 源码树：$currentTree
 
 本版本从同一个冻结的源码提交构建。已执行的发布门禁和用户明确排除的项目分别记录在 RELEASE-EVIDENCE.json 和 FEATURE-PARITY.json 中。实体投屏、真实电视上的 TVBox 和需要账户的在线字幕翻译质量不在验收范围内，不计为通过。Windows 发布包未签名，请手动安装更新；自动更新要求受信任的签名。再次分发前，请按 SHA256SUMS.txt 校验每个下载的文件。
 
-Firefox 扩展 ZIP 未签名，可用于临时载入和后续提交 Mozilla 签名。在标准版 Firefox 中永久安装需要已签名的 XPI。本版本未完成签名或永久安装验收。
+Firefox 请从 https://addons.mozilla.org/zh-CN/firefox/addon/hls_downloader/ 安装，商店版本以 Mozilla 页面为准。Chrome / Edge 请在 GitHub 发布页下载以 Chromium.zip 结尾的扩展包。
 "@
     $changesPath = Join-Path $repo "docs\releases\v$version.md"
     if (Test-Path -LiteralPath $changesPath -PathType Leaf) {

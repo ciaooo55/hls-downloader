@@ -1039,15 +1039,6 @@ fn verification_and_mirror_results_survive_core_restart() {
         core.handle(CoreCommand::CreateTask { spec }).unwrap();
         core.set_checksum_result("task-1", "SHA-256".into(), "def".into(), false)
             .unwrap();
-        core.set_av_scan_result(
-            "task-1",
-            AvScanStatus {
-                state: "clean".into(),
-                engine: "Windows Defender".into(),
-                detail: "scan completed".into(),
-            },
-        )
-        .unwrap();
         core.set_mirror_result(
             "task-1",
             vec![MirrorStatus {
@@ -1065,7 +1056,6 @@ fn verification_and_mirror_results_survive_core_restart() {
     assert_eq!(task.checksum_algorithm, "SHA-256");
     assert_eq!(task.checksum_actual, "def");
     assert_eq!(task.checksum_verified, Some(false));
-    assert_eq!(task.av_scan.as_ref().unwrap().state, "clean");
     assert_eq!(task.mirror_status[0].state, "active");
     assert!(task.mirror_status[0].ranges);
     // 见 `file_store_restores_tasks_after_core_restart`：先释放 owner 再删除。

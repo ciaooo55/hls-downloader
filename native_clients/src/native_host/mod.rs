@@ -37,7 +37,8 @@ const _: () = assert!(MAX_OUTBOUND_MESSAGE_BYTES <= 1024 * 1024);
 const DEFAULT_POPUP_SPEED_LIMIT_KIB: u64 = 1024;
 const RECOMMENDED_EXTENSION_VERSION: &str = env!("CARGO_PKG_VERSION");
 const MINIMUM_EXTENSION_VERSION: &str = env!("CARGO_PKG_VERSION");
-const EXTENSION_RELEASE_URL: &str = "https://github.com/ciaooo55/hls-downloader/releases";
+const FIREFOX_ADDON_URL: &str = "https://addons.mozilla.org/zh-CN/firefox/addon/hls_downloader/";
+const CHROMIUM_RELEASE_URL: &str = "https://github.com/ciaooo55/hls-downloader/releases/latest";
 static NEXT_HANDOFF: AtomicU64 = AtomicU64::new(1);
 
 static NEXT_WORKBENCH: AtomicU64 = AtomicU64::new(1);
@@ -145,7 +146,7 @@ impl<B: HostBackend> NativeHostSession<B> {
                     .unwrap_or(""));
                 self.core.subtitle(request)
             }
-            "ping" => self.ping(),
+            "ping" => self.ping(message),
             "activate" => self.activate(),
             "workbench_status" => self.workbench_status(message),
             "offer" => self.offer(message, false),
@@ -246,11 +247,35 @@ impl<B: HostBackend> NativeHostSession<B> {
         }))
     }
 
-    fn ping(&mut self) -> Result<Value, String> {
+    fn ping(&mut self, message: &Value) -> Result<Value, String> {
         self.core.handle(CoreCommand::Ping)?;
+        let browser = match message["browser"]
+            .as_str()
+            .unwrap_or_default()
+            .to_ascii_lowercase()
+            .as_str()
+        {
+            "firefox" => "Firefox",
+            "chrome" => "Chrome",
+            "edge" => "Edge",
+            "chromium" => "Chromium",
+            "brave" => "Brave",
+            "vivaldi" => "Vivaldi",
+            "opera" => "Opera",
+            _ => "",
+        };
+        // 旧插件可能没有上报版本。响应中的 version 仍表示 Native Host 版本。
+        let version = message["version"]
+            .as_str()
+            .filter(|v| {
+                v.len() <= 32
+                    && v.bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b".-+".contains(&b))
+            })
+            .unwrap_or_default();
         let _ = self.core.handle(CoreCommand::BrowserHello {
-            version: env!("CARGO_PKG_VERSION").into(),
-            browser: "extension".into(),
+            version: version.into(),
+            browser: browser.into(),
         });
         let settings = self.core.popup_settings()?;
         Ok(json!({
@@ -266,12 +291,15 @@ impl<B: HostBackend> NativeHostSession<B> {
             "tvbox_configured": settings.tvbox_configured,
             "recommended_extension_version": RECOMMENDED_EXTENSION_VERSION,
             "minimum_extension_version": MINIMUM_EXTENSION_VERSION,
-            "extension_release_url": EXTENSION_RELEASE_URL,
+            "extension_release_url": if browser == "Firefox" { FIREFOX_ADDON_URL } else { CHROMIUM_RELEASE_URL },
         }))
     }
 
     fn set_takeover_settings(&mut self, message: &Value) -> Result<Value, String> {
-        let current = self.core.popup_settings()?;
+        let current = self
+            .core
+            .popup_settings()
+            .map_err(precommit_transport_error)?;
         let mut updates = std::collections::BTreeMap::new();
         if let Some(enabled) = message
             .get("enabled")
@@ -401,7 +429,12 @@ fn public_handoff(handoff: &Handoff, task: Option<&TaskSnapshot>) -> Value {
         value["task_stage"] = json!(task.stage);
         value["task_downloaded_bytes"] = json!(task.downloaded_bytes);
         value["task_total_bytes"] = json!(task.total_bytes);
-        value["task_error_code"] = json!(task.error_code);
+        value["task_error_code"] = json!(if task.refresh_armed {
+            Some("refresh_armed")
+        } else {
+            task.error_code.as_deref()
+        });
+        value["refresh_armed"] = json!(task.refresh_armed);
     }
     value
 }

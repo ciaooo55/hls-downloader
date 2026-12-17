@@ -2,8 +2,8 @@
 
 use crate::url_credentials::redact_urls;
 use crate::{
-    AvScanStatus, CoreCommand, CoreRuntime, CoreStore, EventEnvelope, MirrorStatus, TaskFailure,
-    TaskSnapshot, TaskSpec,
+    CoreCommand, CoreRuntime, CoreStore, EventEnvelope, MirrorStatus, TaskFailure, TaskSnapshot,
+    TaskSpec,
 };
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::path::Path;
@@ -268,7 +268,7 @@ impl PersistentCore {
                 && hls_client::request_validation::validate_local_source_path(
                     url,
                     local,
-                    (offer.size > 0).then_some(offer.size),
+                    Some(offer.size),
                 )
                 .is_ok()
         } else {
@@ -1151,17 +1151,6 @@ impl PersistentCore {
         let sequence = self.runtime.latest_sequence();
         self.runtime
             .set_checksum_result(task_id, algorithm, actual, verified);
-        self.persist_runtime_events(before, sequence)
-    }
-
-    pub fn set_av_scan_result(
-        &mut self,
-        task_id: &str,
-        result: AvScanStatus,
-    ) -> Result<Vec<EventEnvelope>, String> {
-        let before = self.runtime.clone();
-        let sequence = self.runtime.latest_sequence();
-        self.runtime.set_av_scan_result(task_id, result);
         self.persist_runtime_events(before, sequence)
     }
 

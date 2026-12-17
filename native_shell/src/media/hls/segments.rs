@@ -2,6 +2,111 @@
 
 use super::*;
 
+/// FFmpeg 流复制时可能跳过坏包仍返回成功。在拼接前检查点播 TS，
+/// 只采样首尾，遇到时间戳相同的候选才比较完整内容。
+pub(super) fn validate_vod_ts(
+    entries: &[TimelineEntry],
+    vod: &mut VodCheckpoint,
+    dir: &Path,
+    control: &Path,
+) -> Result<(), String> {
+    use super::super::start_time::ts_clock_range;
+    use crate::checksum::{hash_file, Algorithm::Sha256};
+    use std::io::{Read, Seek, SeekFrom};
+    const PACKET: usize = 188;
+    const WINDOW: usize = PACKET * 128;
+    let mut buffer = vec![0; 2 * WINDOW];
+    let mut invalid = Vec::new();
+    for group in entries.chunk_by(|_, next| !next.discontinuity) {
+        let mut starts = HashMap::new();
+        let mut unknown = Vec::new();
+        let mut short = Vec::new();
+        let mut has_regular_timing = false;
+        for entry in group {
+            if entry.init_map_path.is_some()
+                || entry.part_index.is_some()
+                || !extension(&entry.uri).eq_ignore_ascii_case("ts")
+            {
+                continue;
+            }
+            check_live_control(control)?;
+            let mut file = fs::File::open(&entry.path).map_err(|e| e.to_string())?;
+            let size = file.metadata().map_err(|e| e.to_string())?.len();
+            let whole = size <= buffer.len() as u64;
+            let sample = if whole {
+                let sample = &mut buffer[..size as usize];
+                file.read_exact(sample).map_err(|e| e.to_string())?;
+                sample
+            } else {
+                // 高码率分片的开头可能只有一帧，需要尾部时间戳才能估算跨度。
+                file.read_exact(&mut buffer[..WINDOW])
+                    .and_then(|_| file.seek(SeekFrom::End(-(WINDOW as i64))))
+                    .and_then(|_| file.read_exact(&mut buffer[WINDOW..]))
+                    .map_err(|e| e.to_string())?;
+                &mut buffer[..]
+            };
+            if sample.iter().all(|&b| b == 0) {
+                invalid.push(entry);
+                continue;
+            }
+            // 部分站点用 .ts 网址提供其他封装，不对未识别的数据套用 TS 时钟规则。
+            if sample.len() < PACKET * 2 || sample[0] != 0x47 || sample[PACKET] != 0x47 {
+                unknown.push(entry);
+                continue;
+            }
+            if !size.is_multiple_of(PACKET as u64)
+                || sample.chunks_exact(PACKET).any(|p| p[0] != 0x47)
+            {
+                invalid.push(entry);
+                continue;
+            }
+            let Some((start, span)) = ts_clock_range(sample) else {
+                if whole {
+                    unknown.push(entry);
+                }
+                continue;
+            };
+            if entry.duration >= 0.75 {
+                let fraction = span as f64 / (entry.duration * 90_000.0);
+                has_regular_timing |= fraction >= 0.5;
+                if fraction < 0.25
+                    && (whole
+                        || sample
+                            .chunks_exact(WINDOW)
+                            .all(|window| ts_clock_range(window).is_some()))
+                {
+                    short.push(entry);
+                }
+            }
+            if let Some(previous) = starts.insert((start, size), entry) {
+                if previous.uri != entry.uri
+                    && hash_file(&previous.path, Sha256)? == hash_file(&entry.path, Sha256)?
+                {
+                    invalid.extend([previous, entry]);
+                }
+            }
+        }
+        if !starts.is_empty() {
+            invalid.extend(unknown);
+        }
+        // 低帧率视频可能每段只有一帧，需有同一连续区间的正常时间跨度作对照。
+        if has_regular_timing {
+            invalid.extend(short);
+        }
+    }
+    if let Some(first) = invalid.first() {
+        // 只撤销可疑分片的复用资格。下次重试会重新请求它们。
+        let ids: HashSet<_> = invalid.iter().map(|item| item.identity.as_str()).collect();
+        vod.records.retain(|_, (id, _)| !ids.contains(id.as_str()));
+        vod.save(dir)?;
+        return Err(format!(
+            "HLS 分片损坏、截断或异常重复（序号 {}），请重试下载",
+            first.media_sequence
+        ));
+    }
+    Ok(())
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn prepare_segments(
     segments: Vec<Segment>,

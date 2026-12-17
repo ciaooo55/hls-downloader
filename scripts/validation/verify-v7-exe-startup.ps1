@@ -76,14 +76,13 @@ public static class HlsStartupWindow {
     exit 0
 }
 
-. (Join-Path $PSScriptRoot 'V7MsiInspection.ps1')
+. (Join-Path $PSScriptRoot 'V7ExeExecution.ps1')
 Import-Module (Join-Path $PSScriptRoot '..\release\V7ReleaseScope.psm1') -Force
 $artifacts = Join-Path $repo 'artifacts\v7-productization\exe-startup'
 $fixture = Join-Path $repo '.tool-cache\test-tmp\exe-startup'
 if (Test-Path -LiteralPath $fixture) { throw "EXE startup requires a fresh fixture: $fixture" }
 New-Item -ItemType Directory -Force -Path $artifacts, $fixture | Out-Null
-$upgradeCode = '{1C80D5F7-A1EC-4BAE-A4A6-E010C5A3EE6B}'
-if ($null -ne (Get-V7InstalledProduct $upgradeCode)) { throw 'EXE startup requires no existing HLS installation.' }
+if ($null -ne (Get-V7InstalledProduct)) { throw 'EXE startup requires no existing HLS installation.' }
 $nativeKey = 'HKCU:\Software\HLS Downloader\Native'
 if (Test-Path -LiteralPath $nativeKey) { throw 'EXE startup requires no existing native installation settings.' }
 $result = [ordered]@{ schema = 1; passed = $false; scenarios = @(); scope = 'Frozen EXE install, real Start Menu shortcut, visible responsive workbench; isolated hosted Windows only.' }
@@ -91,18 +90,8 @@ if ($CheckBrowserLaunch) {
     $result.scope += ' Matching Edge and Firefox extensions verify cold launch and reactivation.'
 }
 $ownedInstallDir = $null
-$bundle = $null
+$installer = $null
 $installed = $false
-
-function Invoke-Bundle([string]$Action, [string]$Log, [string]$InstallFolder = '') {
-    $arguments = @($Action, '/quiet', '/norestart', '/log', ('"' + $Log + '"'))
-    if ($InstallFolder) { $arguments += ('InstallFolder="' + $InstallFolder + '"') }
-    $process = Start-Process -FilePath $bundle -ArgumentList $arguments -PassThru
-    if (-not $process.WaitForExit(120000)) { throw 'Burn operation timed out; installation evidence was retained.' }
-    $process.Refresh()
-    if ($process.ExitCode -notin @(0, 3010, 1641)) { throw "Burn $Action failed with exit code $($process.ExitCode)." }
-    return $process.ExitCode
-}
 
 function Stop-TestApplication {
     if (-not $ownedInstallDir) { return }
@@ -122,12 +111,8 @@ function Stop-TestApplication {
 try {
     $manifestPath = (Resolve-Path -LiteralPath $CandidateManifestPath).Path
     $manifest = [IO.File]::ReadAllText($manifestPath, [Text.Encoding]::UTF8) | ConvertFrom-Json
-    $bundle = Join-Path (Split-Path $manifestPath -Parent) $manifest.artifacts.exe.path
-    $msi = Join-Path (Split-Path $manifestPath -Parent) $manifest.artifacts.msi.path
-    $exeHash = (Get-FileHash -LiteralPath $bundle -Algorithm SHA256).Hash.ToLowerInvariant()
-    if ($exeHash -ne $manifest.artifacts.exe.sha256) { throw 'Candidate EXE SHA256 mismatch.' }
-    if ((Get-FileHash -LiteralPath $msi -Algorithm SHA256).Hash.ToLowerInvariant() -ne $manifest.artifacts.msi.sha256) { throw 'Candidate MSI SHA256 mismatch.' }
-    $productCode = Get-V7MsiProperty $msi 'ProductCode'
+    $installer = Resolve-V7PackageFile (Split-Path $manifestPath -Parent) $manifest.artifacts.exe.path $manifest.artifacts.exe.sha256
+    $exeHash = $manifest.artifacts.exe.sha256
     $result.source_commit = $manifest.source_commit
     $result.candidate_manifest_sha256 = (Get-FileHash -LiteralPath $manifestPath -Algorithm SHA256).Hash.ToLowerInvariant()
     $result.candidate_exe_sha256 = $exeHash
@@ -137,10 +122,6 @@ try {
         New-Item -ItemType Directory -Force -Path $scenarioRoot | Out-Null
         $ownedInstallDir = if ($scenario -eq 'fresh-default') { Join-Path $env:LOCALAPPDATA 'HLSDownloader' } else { Join-Path $fixture ("$scenario\HLS " + [char]0x4e0b + [char]0x8f7d + [char]0x5668) }
         if (Test-Path -LiteralPath (Join-Path $ownedInstallDir 'HLSDownloader.exe')) { throw 'Refusing to replace an existing installation.' }
-        if ($scenario -in @('legacy-custom-path', 'unsupported-schema')) {
-            New-Item -Path $nativeKey -Force | Out-Null
-            New-ItemProperty -LiteralPath $nativeKey -Name InstallDir -Value $ownedInstallDir -PropertyType String -Force | Out-Null
-        }
         $data = Join-Path $scenarioRoot 'data'
         New-Item -ItemType Directory -Force -Path $data | Out-Null
         if ($scenario -in @('legacy-custom-path', 'unsupported-schema')) {
@@ -154,11 +135,12 @@ with sqlite3.connect(pathlib.Path(sys.argv[2]) / 'data.db') as connection:
             if ($LASTEXITCODE -ne 0) { throw 'Legacy profile fixture failed.' }
         }
         $databaseBefore = if ($scenario -eq 'unsupported-schema') { (Get-FileHash -LiteralPath (Join-Path $data 'data.db') -Algorithm SHA256).Hash } else { $null }
+        $selectedFolder = if ($scenario -eq 'fresh-default') { '' } else { $ownedInstallDir }
+        $installExit = Invoke-V7ExeInstall $installer $selectedFolder
+        if ($installExit -ne 0) { throw "EXE installation failed: $installExit" }
         $installed = $true
-        $selectedFolder = if ($scenario -eq 'fresh-custom') { $ownedInstallDir } else { '' }
-        $installExit = Invoke-Bundle '/install' (Join-Path $scenarioRoot 'install.log') $selectedFolder
-        $product = Get-V7InstalledProduct $upgradeCode
-        if (-not $product -or $product.product_code -ne $productCode) { throw 'EXE did not register the exact candidate MSI.' }
+        $product = Get-V7InstalledProduct
+        if (!$product -or $product.version -ne $manifest.product_version) { throw 'EXE did not register the expected version.' }
         $actualDir = (Get-ItemProperty -LiteralPath $nativeKey -Name InstallDir).InstallDir
         if ($actualDir.TrimEnd('\') -ne $ownedInstallDir.TrimEnd('\')) { throw "Unexpected installation path: $actualDir" }
         $portableComponents = @(Get-V7PortableExecutables)
@@ -167,7 +149,7 @@ with sqlite3.connect(pathlib.Path(sys.argv[2]) / 'data.db') as connection:
                 throw "Unexpected manifest component outside release scope: $($component.Name)"
             }
         }
-        foreach ($name in Get-V7MsiFirstPartyExecutables) {
+        foreach ($name in Get-V7InstalledExecutables) {
             $expectedHash = [string]$manifest.components.$name
             if ([String]::IsNullOrWhiteSpace($expectedHash)) {
                 throw "Candidate manifest is missing installed component hash: $name"
@@ -239,8 +221,8 @@ with sqlite3.connect(pathlib.Path(sys.argv[2]) / 'data.db') as connection:
             if ((Get-FileHash -LiteralPath (Join-Path $data 'data.db') -Algorithm SHA256).Hash -ne $databaseBefore) { throw 'Failed startup modified the unsupported database.' }
             $result.scenarios[-1].database_bytes_preserved = $true
         }
-        $uninstallExit = Invoke-Bundle '/uninstall' (Join-Path $scenarioRoot 'uninstall.log')
-        if ($null -ne (Get-V7InstalledProduct $upgradeCode)) { throw 'Bundle uninstall left the product registered.' }
+        $uninstallExit = Invoke-V7ExeUninstall $ownedInstallDir
+        if ($null -ne (Get-V7InstalledProduct)) { throw 'EXE uninstall left the product registered.' }
         $installed = $false
         $result.scenarios[-1].uninstall_exit = $uninstallExit
     }
@@ -249,8 +231,8 @@ with sqlite3.connect(pathlib.Path(sys.argv[2]) / 'data.db') as connection:
 finally {
     try { Stop-TestApplication }
     catch { $result.cleanup_error = $_.Exception.Message; $result.passed = $false }
-    if ($installed -and $bundle) {
-        try { [void](Invoke-Bundle '/uninstall' (Join-Path $artifacts 'cleanup.log')) }
+    if ($installed -and $installer) {
+        try { [void](Invoke-V7ExeUninstall $ownedInstallDir) }
         catch { $result.cleanup_error = $_.Exception.Message; $result.passed = $false }
     }
     [IO.File]::WriteAllText((Join-Path $artifacts 'result.json'), ($result | ConvertTo-Json -Depth 7), $utf8)

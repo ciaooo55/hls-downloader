@@ -73,7 +73,7 @@ def run(args):
             with (args.report.with_suffix('.core.log')).open('wb') as log:
                 process=subprocess.Popen([str(args.engine.resolve())],env=env,stdout=log,stderr=log,creationflags=subprocess.CREATE_NO_WINDOW)
             with connect(port) as ipc:
-                r=send(ipc,{'type':'store_settings','request_id':1,'values':{'legal_terms_accepted':True,'legal_terms_version':'2026-12-11-cn-1','download_complete_popup_enabled':False,'download_progress_window_enabled':False,'av_scan_enabled':False}})
+                r=send(ipc,{'type':'store_settings','request_id':1,'values':{'legal_terms_accepted':True,'legal_terms_version':'2026-12-11-cn-1','download_complete_popup_enabled':False,'download_progress_window_enabled':False}})
                 assert r['type']!='error',r
                 def download(route,filename='fixture.mp4',**extras):
                     spec={'url':f'http://127.0.0.1:{server.server_port}{route}','resource_kind':'file','filename':filename,'allow_duplicate':True,'concurrency':1,**extras}
@@ -106,9 +106,17 @@ def run(args):
                 send(ipc,{'type':'command','request_id':4,'command':{'kind':'task_action','task_id':task['task_id'],'action':'retry'}})
                 correct(wait_task(ipc,task['task_id'],lambda t:t['status'] in ('completed','failed'),60))
                 record('actual-http-connection-loss-visible-error-and-retry-sha256')
+                # A failed task may expose its retry payload as output_path. Check
+                # the actual published files, including renamed or overwritten ones.
+                def published_files():
+                    return {p.name: hashlib.sha256(p.read_bytes()).digest()
+                            for p in (root/'downloads').iterdir() if p.is_file()}
+                before_login=published_files()
                 task=download('/login',filename='login-response.mp4')
                 assert task['status']=='failed' and 'HTML' in task.get('error_message',''), task
-                assert not task.get('output_path') or not Path(task['output_path']).is_file()
+                if task.get('output_path') and Path(task['output_path']).is_file():
+                    assert Path(task['output_path']).resolve() == (root/'downloads'/'.hls-tasks'/task['task_id']/'payload.downloading').resolve(),task
+                assert published_files()==before_login,task
                 record('login-html-never-published-as-video')
                 task=download('/login',filename='opaque-download',mime_type='video/mp4')
                 assert task['status']=='failed' and 'HTML' in task.get('error_message',''), task
@@ -127,6 +135,7 @@ def run(args):
                 task=wait_task(ipc,task['task_id'],lambda t:t['status'] in ('completed','failed'),60)
                 assert task['status']=='failed' and 'HTML' in task.get('error_message',''),task
                 assert not (root/'downloads/opaque-offer').exists()
+                assert published_files()==before_login,task
                 record('offer-confirmation-preserves-media-mime-and-rejects-html-without-extension')
                 task=download('/login',filename='saved-page.html')
                 assert task['status']=='completed' and Path(task['output_path']).read_bytes().startswith(b'<!doctype html')

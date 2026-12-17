@@ -342,6 +342,8 @@ fn progress_uses_work_directory_and_keeps_worker_count_separate_from_painted_par
         ..task()
     };
     let paths = crate::TaskPaths::for_task("task-1", &spec).unwrap();
+    let mut runtime = CoreRuntime::new();
+    runtime.handle(CoreCommand::CreateTask { spec });
     paths.prepare().unwrap();
     std::fs::write(
         paths.progress.with_file_name("native-engine.ranges.json"),
@@ -353,8 +355,6 @@ fn progress_uses_work_directory_and_keeps_worker_count_separate_from_painted_par
         r#"{"ranges":[[4,6],[6,8]]}"#,
     )
     .unwrap();
-    let mut runtime = CoreRuntime::new();
-    runtime.handle(CoreCommand::CreateTask { spec });
     runtime.handle(CoreCommand::UpdateProgress {
         task_id: "task-1".into(),
         downloaded_bytes: 4,
