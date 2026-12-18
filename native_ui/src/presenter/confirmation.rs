@@ -34,8 +34,24 @@ pub(crate) fn sync_confirm_save_preview(item: &ConfirmWindow) {
     item.set_save_preview(preview.into());
 }
 
+pub(crate) fn toggle_confirm_details(item: &ConfirmWindow) {
+    if item.get_busy() {
+        return;
+    }
+    item.set_details_expanded(!item.get_details_expanded());
+    let window = item.window();
+    let width = window.size().to_logical(window.scale_factor()).width;
+    item.set_expansion_lift(resize_popup(
+        window,
+        width,
+        item.get_dialog_height(),
+        item.get_expansion_lift(),
+    ));
+}
+
 // 仅在真实确认或 fixture 的 show() 成功后调用；离屏预热不参与尺寸适配。
 pub(crate) fn fit_confirm_window(confirm: &ConfirmWindow) {
+    confirm.set_expansion_lift(0);
     #[cfg(windows)]
     {
         let weak = confirm.as_weak();

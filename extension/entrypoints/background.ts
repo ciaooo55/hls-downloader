@@ -627,7 +627,7 @@ interface TrackedHandoff {
 const trackedHandoffs = new Map<string, TrackedHandoff>()
 const MAX_TRACKED_HANDOFFS = 128
 const TRACKED_HANDOFF_RETENTION_MS = 10 * 60_000
-let handoffTrackerHydrated = false
+let handoffTrackerHydration: Promise<void> | undefined
 let handoffTrackerPolling = false
 let handoffTrackerTimer: ReturnType<typeof setTimeout> | null = null
 let lastDesktopPingAt = 0
@@ -875,9 +875,12 @@ async function rememberHandoffSuppression(value: unknown, kind?: MediaResource['
   })
 }
 
-async function hydrateHandoffTracker(): Promise<void> {
-  if (handoffTrackerHydrated) return
-  handoffTrackerHydrated = true
+function hydrateHandoffTracker(): Promise<void> {
+  // 后台唤醒和弹窗查询可能同时到达，必须等同一次读取完成。
+  return handoffTrackerHydration ??= restoreHandoffTracker()
+}
+
+async function restoreHandoffTracker(): Promise<void> {
   const stored: Record<string, unknown> = await browser.storage.session
     .get(HANDOFF_TRACKER_STORAGE_KEY)
     .catch(() => ({})) as Record<string, unknown>
@@ -1068,8 +1071,8 @@ async function trackHandoff(handoffId: string, resource?: MediaResource, selecti
 }
 
 async function pollTrackedHandoffs(): Promise<void> {
-  if (handoffTrackerPolling) return
   await hydrateHandoffTracker()
+  if (handoffTrackerPolling) return
   const next = [...trackedHandoffs.values()]
     .filter(item => !handoffTerminalStatus(item.status)
       && (!item.failures || Date.now() - item.checkedAt >= PAUSED_FOLLOW_UP_RECHECK_MS))

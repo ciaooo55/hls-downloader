@@ -103,21 +103,12 @@ pub(crate) fn progress_window_logical_size(expanded: bool, failed: bool) -> (f32
 pub(crate) fn resize_progress_window(item: &ProgressWindow, expanded: bool) {
     let (width, height) = progress_window_logical_size(expanded, item.get_failed());
     item.set_expanded(expanded);
-    native_window::set_window_logical_size(item.window(), width, height);
-    round_native_window(item.window());
-    native_window::fit_to_work_area(item.window());
-    item.window().request_redraw();
-    let weak = item.as_weak();
-    let _ = slint::invoke_from_event_loop(move || {
-        let Some(item) = weak.upgrade() else {
-            return;
-        };
-        let (width, height) = progress_window_logical_size(item.get_expanded(), item.get_failed());
-        native_window::set_window_logical_size(item.window(), width, height);
-        round_native_window(item.window());
-        native_window::fit_to_work_area(item.window());
-        item.window().request_redraw();
-    });
+    item.set_expansion_lift(resize_popup(
+        item.window(),
+        width,
+        height,
+        item.get_expansion_lift(),
+    ));
 }
 
 pub(crate) fn clear_progress_hud_task_state(
@@ -808,6 +799,7 @@ pub(crate) fn render_progress_hud(
         round_native_window(item.window());
         let moved = user_moved.is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Relaxed));
         if !moved {
+            item.set_expansion_lift(0);
             native_window::position_bottom_right_hud(item.window(), 16.0, 36.0);
             #[cfg(windows)]
             {

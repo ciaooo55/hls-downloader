@@ -141,6 +141,8 @@ pub(crate) fn apply_complete_command_result(
             complete_shown_at.set(None);
             let _ = item.hide();
         }
+        // 打开文件或目录不会取消后台电源动作，保留倒计时和取消入口。
+        Ok(()) if has_active_power_countdown(item) => {}
         Ok(()) => {
             complete_shown_at.set(None);
             let _ = item.hide();

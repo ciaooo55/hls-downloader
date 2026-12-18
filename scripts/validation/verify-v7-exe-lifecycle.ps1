@@ -256,10 +256,23 @@ try {
             Remove-Item -LiteralPath $marker -ErrorAction SilentlyContinue
         }
 
-        # The sorted payload publishes the icon before the notices. Denying the
-        # later rename forces rollback after preflight and file replacement.
         [IO.File]::WriteAllText($icon, [guid]::NewGuid().ToString())
         $iconBefore = (Get-FileHash -LiteralPath $icon).Hash
+        # The shortcut is written after the entire payload has been replaced.
+        $shortcut = Join-Path ([Environment]::GetFolderPath('Programs')) 'HLS Downloader\HLS Downloader.lnk'
+        $shortcutBefore = (Get-FileHash -LiteralPath $shortcut).Hash
+        $guard = [IO.File]::Open($shortcut, 'Open', 'Read', 'Read')
+        try {
+            $exit = Invoke-V7ExeInstall $candidate $InstallDir
+        } finally {
+            $guard.Dispose()
+        }
+        Add-Step 'locked-shortcut-rollback' ($exit -ne 0 -and
+            (Get-FileHash -LiteralPath $shortcut).Hash -eq $shortcutBefore -and
+            (Get-FileHash -LiteralPath $icon).Hash -eq $iconBefore) $exit
+
+        # The sorted payload publishes the icon before the notices. Denying the
+        # later rename forces rollback after preflight and file replacement.
         $watcher = [IO.FileSystemWatcher]::new((Split-Path $icon), (Split-Path $icon -Leaf))
         $eventId = 'icon-' + [guid]::NewGuid().ToString()
         $guard = $null

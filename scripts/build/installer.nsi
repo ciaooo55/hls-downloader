@@ -25,6 +25,7 @@ VIAddVersionKey "ProductVersion" "${VERSION}"
 !define ARP "Software\Microsoft\Windows\CurrentVersion\Uninstall\HLSDownloader"
 !define Native "Software\HLS Downloader\Native"
 !define Engine "$INSTDIR\app\resources\HLSDownloaderEngine.exe"
+!define Shortcut "$SMPROGRAMS\HLS Downloader\HLS Downloader.lnk"
 !define MUI_ICON "${ROOT}\assets\app-icon.ico"
 !define MUI_UNICON "${ROOT}\assets\app-icon.ico"
 !define MUI_ABORTWARNING
@@ -42,6 +43,8 @@ UninstPage custom un.ConfirmRemoval un.SaveRemovalChoice
 !insertmacro MUI_LANGUAGE "SimpChinese"
 
 Var Previous
+Var PreviousVersion
+Var CreateNewShortcut
 Var Stage
 Var RemoveProfile
 Var ProfileCheckbox
@@ -52,20 +55,20 @@ Function .onInit
   ${EndIf}
   SetRegView 64
   ReadRegStr $Previous HKCU "${Native}" "InstallDir"
-  ReadRegStr $0 HKCU "${ARP}" "DisplayVersion"
+  ReadRegStr $PreviousVersion HKCU "${ARP}" "DisplayVersion"
   ${If} $Previous != ""
-  ${AndIf} $0 == ""
+  ${AndIf} $PreviousVersion == ""
     MessageBox MB_ICONSTOP "请先在 Windows 的“已安装的应用”中卸载旧版 HLS Downloader。若有清除本机数据的选项，请取消勾选以保留任务和设置。" /SD IDOK
     Abort
   ${EndIf}
-  ${If} $0 != ""
+  ${If} $PreviousVersion != ""
     ReadRegStr $2 HKCU "${ARP}" "InstallLocation"
     ${If} $Previous == ""
     ${OrIf} $Previous != $2
       MessageBox MB_ICONSTOP "原安装位置登记不一致，请先检查已安装的应用。" /SD IDOK
       Abort
     ${EndIf}
-    ${VersionCompare} $0 "${VERSION}" $1
+    ${VersionCompare} $PreviousVersion "${VERSION}" $1
     ${If} $1 == 1
       MessageBox MB_ICONSTOP "已安装更高版本，不能降级。" /SD IDOK
       Abort
@@ -109,7 +112,11 @@ FunctionEnd
 !macroend
 
 !macro CheckRemoval File
-  !insertmacro CheckFile "${File}"
+  !insertmacro CheckRemovalPath "$INSTDIR\${File}"
+!macroend
+
+!macro CheckRemovalPath Path
+  !insertmacro CheckPath "${Path}" 0
   ${If} $0 != -1
     ; 删除权限和共享锁必须在清除任务库和系统登记前检查。
     IntOp $2 $0 & 1
@@ -128,6 +135,8 @@ Function CheckDirectory
   ${EndIf}
   !insertmacro CheckFolders
   !insertmacro Payload CheckFile
+  !insertmacro CheckFolder "$SMPROGRAMS\HLS Downloader"
+  !insertmacro CheckPath "${Shortcut}" 0
   ClearErrors
   ExecWait '"$PLUGINSDIR\HLSDownloaderPreflight.exe" --check-target "$INSTDIR\."' $0
   ${If} ${Errors}
@@ -181,8 +190,12 @@ FunctionEnd
 !macroend
 
 !macro Remove File
-  StrCpy $1 "$INSTDIR\${File}"
-  Delete "$INSTDIR\${File}"
+  !insertmacro RemovePath "$INSTDIR\${File}"
+!macroend
+
+!macro RemovePath Path
+  StrCpy $1 "${Path}"
+  Delete "$1"
   IfErrors removalFailed
 !macroend
 
@@ -211,10 +224,14 @@ Section
   SetOutPath "$INSTDIR"
   IfErrors cleanup
   !insertmacro Payload Publish
-  ExecWait '"${Engine}" --register-native-host' $0
+  ClearErrors
+  CreateDirectory "$SMPROGRAMS\HLS Downloader"
   IfErrors rollback
-  StrCmp $0 0 +2
-    Goto rollback
+  ${IfNot} ${FileExists} "${Shortcut}"
+    StrCpy $CreateNewShortcut 1
+  ${EndIf}
+  CreateShortcut "${Shortcut}" "$INSTDIR\HLSDownloader.exe"
+  IfErrors rollback
   WriteRegStr HKCU "${Native}" "InstallDir" "$INSTDIR"
   WriteRegStr HKCU "${ARP}" "DisplayName" "HLS Downloader"
   WriteRegStr HKCU "${ARP}" "DisplayVersion" "${VERSION}"
@@ -224,8 +241,11 @@ Section
   WriteRegStr HKCU "${ARP}" "QuietUninstallString" '"$INSTDIR\Uninstall.exe" /S'
   WriteRegDWORD HKCU "${ARP}" "NoModify" 1
   WriteRegDWORD HKCU "${ARP}" "NoRepair" 1
-  CreateDirectory "$SMPROGRAMS\HLS Downloader"
-  CreateShortcut "$SMPROGRAMS\HLS Downloader\HLS Downloader.lnk" "$INSTDIR\HLSDownloader.exe"
+  IfErrors registrationFailed
+  ExecWait '"${Engine}" --register-native-host' $0
+  IfErrors hostFailed
+  StrCmp $0 0 +2
+    Goto hostFailed
   ; 旧版 11.0.3 本地安装包附带这两个文件。仅在升级成功后移除，保留其他文件。
   ${If} $Previous != ""
     StrCpy $1 "$INSTDIR\app\resources\extensions"
@@ -239,12 +259,36 @@ Section
   ${EndIf}
   RMDir /r "$Stage"
   Goto done
+hostFailed:
+  ; 原地升级时浏览器仍指向原路径，不能注销旧版的登记。
+  ${If} $Previous == ""
+    ExecWait '"${Engine}" --unregister-native-host' $0
+  ${EndIf}
+registrationFailed:
+  ${If} $Previous == ""
+    DeleteRegKey HKCU "${ARP}"
+    DeleteRegValue HKCU "${Native}" "InstallDir"
+    DeleteRegKey /ifempty HKCU "${Native}"
+    DeleteRegKey /ifempty HKCU "Software\HLS Downloader"
+  ${Else}
+    ; 原地升级不改变路径和卸载命令。
+    WriteRegStr HKCU "${ARP}" "DisplayVersion" "$PreviousVersion"
+  ${EndIf}
 rollback:
+  ClearErrors
+  ${If} $CreateNewShortcut == 1
+    Delete "${Shortcut}"
+    RMDir "$SMPROGRAMS\HLS Downloader"
+    ClearErrors
+  ${EndIf}
   !insertmacro Payload Restore
+  ${If} $Previous == ""
+    !insertmacro RemoveFolders
+  ${EndIf}
 cleanup:
   RMDir /r "$Stage"
 failed:
-  MessageBox MB_ICONSTOP "安装失败，请检查目录权限、可用空间和程序占用情况。" /SD IDOK
+  MessageBox MB_ICONSTOP "安装失败，请检查目录、注册表和开始菜单权限、可用空间及程序占用情况。" /SD IDOK
   Abort
 recovery:
   MessageBox MB_ICONSTOP "无法完全恢复原文件。已保留备份目录 $Stage。" /SD IDOK
@@ -274,51 +318,37 @@ Function un.SaveRemovalChoice
   ${NSD_GetState} $ProfileCheckbox $RemoveProfile
 FunctionEnd
 
-Function un.RemoveLocalData
-  ; 不进入重解析目录，也不递归删除用户自行存放的文件。
-  StrCpy $1 "$LOCALAPPDATA\HLS Downloader"
-  System::Call 'kernel32::GetFileAttributesW(w r1) i .r0'
-  IntOp $0 $0 & 0x400
-  StrCmp $0 0 0 done
-  StrCpy $1 "$1\v7"
-  System::Call 'kernel32::GetFileAttributesW(w r1) i .r0'
-  IntOp $0 $0 & 0x400
-  StrCmp $0 0 0 done
-  ClearErrors
-  Delete "$1\data.db"
-  IfErrors locked
-  Delete "$1\data.db-wal"
-  Delete "$1\data.db-shm"
-  Delete "$1\data.db-journal"
-  Delete "$1\instance.lock"
-  Delete "$1\presenter.lock"
-  Delete "$1\user-shutdown.marker"
-  Delete "$1\known_hosts"
-  Delete "$1\known_hosts.ssh"
-  Delete "$1\cast-tls-pins.json"
-  Delete "$1\cast-tls-pins.lock"
-  Delete "$1\cast-tls-pins.tmp"
-  IfErrors locked
-  StrCpy $2 "$1\logs"
-  System::Call 'kernel32::GetFileAttributesW(w r2) i .r0'
-  IntOp $0 $0 & 0x400
-  ${If} $0 == 0
-    Delete "$2\core.jsonl"
-    Delete "$2\core.1.jsonl"
-    Delete "$2\core.2.jsonl"
-    Delete "$2\core.3.jsonl"
-    Delete "$2\presenter-startup.json"
-    IfErrors locked
-    RMDir "$2"
-  ${EndIf}
-  RMDir "$1"
-  RMDir "$LOCALAPPDATA\HLS Downloader"
-  Goto done
-locked:
-  MessageBox MB_ICONSTOP "未能完整删除本机数据，已停止卸载。请关闭占用文件的程序后重试。目录：$1" /SD IDOK
-  Abort
-done:
-FunctionEnd
+!define Profile "$LOCALAPPDATA\HLS Downloader\v7"
+
+; 预检与清理共用同一份清单，不递归删除用户自行存放的文件。
+!macro ProfileFiles Operation
+  !insertmacro ${Operation} "${Profile}\data.db"
+  !insertmacro ${Operation} "${Profile}\data.db-wal"
+  !insertmacro ${Operation} "${Profile}\data.db-shm"
+  !insertmacro ${Operation} "${Profile}\data.db-journal"
+  !insertmacro ${Operation} "${Profile}\instance.lock"
+  !insertmacro ${Operation} "${Profile}\presenter.lock"
+  !insertmacro ${Operation} "${Profile}\user-shutdown.marker"
+  !insertmacro ${Operation} "${Profile}\known_hosts"
+  !insertmacro ${Operation} "${Profile}\known_hosts.ssh"
+  !insertmacro ${Operation} "${Profile}\cast-tls-pins.json"
+  !insertmacro ${Operation} "${Profile}\cast-tls-pins.lock"
+  !insertmacro ${Operation} "${Profile}\cast-tls-pins.tmp"
+  !insertmacro ${Operation} "${Profile}\logs\core.jsonl"
+  !insertmacro ${Operation} "${Profile}\logs\core.1.jsonl"
+  !insertmacro ${Operation} "${Profile}\logs\core.2.jsonl"
+  !insertmacro ${Operation} "${Profile}\logs\core.3.jsonl"
+  !insertmacro ${Operation} "${Profile}\logs\presenter-startup.json"
+!macroend
+
+; 在清理缓存和注销浏览器之前，检查 64 位注册表视图的删除权限。
+!macro CheckRegistry Key Access
+  StrCpy $1 "${Key}"
+  System::Call 'advapi32::RegOpenKeyExW(p 0x80000001, w r1, i 0, i ${Access}, *p .r2) i .r0'
+  StrCmp $0 0 +2
+    Goto registryFailed
+  System::Call 'advapi32::RegCloseKey(p r2)'
+!macroend
 
 Section "Uninstall"
   SetRegView 64
@@ -341,7 +371,15 @@ Section "Uninstall"
     Abort
   ${EndIf}
   !insertmacro Payload CheckRemoval
+  !insertmacro CheckRegistry "${ARP}" 0x10100
+  !insertmacro CheckRegistry "${Native}" 0x102
+  !insertmacro CheckFolder "$SMPROGRAMS\HLS Downloader"
+  !insertmacro CheckRemovalPath "${Shortcut}"
   ${If} $RemoveProfile == ${BST_CHECKED}
+    !insertmacro CheckFolder "$LOCALAPPDATA\HLS Downloader"
+    !insertmacro CheckFolder "${Profile}"
+    !insertmacro CheckFolder "${Profile}\logs"
+    !insertmacro ProfileFiles CheckRemovalPath
     ; 没有任务库时也可能存在更新缓存。
     ClearErrors
     ExecWait '"${Engine}" --cleanup-uninstall-cache' $0
@@ -364,9 +402,14 @@ unregisterFailed:
   Abort
 unregistered:
   ${If} $RemoveProfile == ${BST_CHECKED}
-    Call un.RemoveLocalData
+    ClearErrors
+    !insertmacro ProfileFiles RemovePath
+    RMDir "${Profile}\logs"
+    RMDir "${Profile}"
+    RMDir "$LOCALAPPDATA\HLS Downloader"
   ${EndIf}
-  Delete "$SMPROGRAMS\HLS Downloader\HLS Downloader.lnk"
+  ClearErrors
+  !insertmacro RemovePath "${Shortcut}"
   RMDir "$SMPROGRAMS\HLS Downloader"
   ClearErrors
   !insertmacro Payload Remove
@@ -380,11 +423,16 @@ unregistered:
     RMDir "$1"
   ${EndIf}
   RMDir "$INSTDIR"
+  ClearErrors
   DeleteRegKey HKCU "${ARP}"
   DeleteRegValue HKCU "${Native}" "InstallDir"
+  IfErrors registryFailed
   DeleteRegKey /ifempty HKCU "${Native}"
   DeleteRegKey /ifempty HKCU "Software\HLS Downloader"
   Goto done
+registryFailed:
+  MessageBox MB_ICONSTOP "无法移除安装登记，请检查当前用户的注册表权限。若程序文件已移除，请重新安装后重试卸载。" /SD IDOK
+  Abort
 unsafePath:
   MessageBox MB_ICONSTOP "卸载路径无法访问、类型不符或包含目录联接，已停止卸载。请检查 $1。" /SD IDOK
   Abort

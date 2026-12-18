@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createHash } from 'node:crypto'
 import { pageResourceKey } from './resources'
+import { HANDOFF_SUPPRESSION_STORAGE_KEY } from './handoffSuppression'
 
 const mocks = vi.hoisted(() => {
   ;(globalThis as Record<string, unknown>).defineBackground = (main: unknown) => ({ main })
@@ -2518,6 +2519,33 @@ describe('browser download ownership through registered event listeners', () => 
     expect(mocks.browser.cookies.getAll.mock.calls.every(([q]) => q.storeId === 'firefox-container-private')).toBe(true)
   })
 
+  it('waits for saved download states when the popup wakes the background worker', async () => {
+    vi.clearAllTimers()
+    vi.resetModules()
+    let release!: (value: Record<string, unknown>) => void
+    const stored = new Promise<Record<string, unknown>>(resolve => { release = resolve })
+    mocks.browser.storage.session.get.mockImplementation(async key =>
+      key === 'handoff-tracker-v1' ? stored : { ...session })
+    const background = await import('../entrypoints/background')
+    ;(background.default as unknown as { main(): void }).main()
+    const states = new Promise<unknown>(resolve => listener(mocks.browser.runtime.onMessage)(
+      { type: 'download-states', tabId: 7 }, {}, resolve,
+    ))
+    await flush()
+    release({ 'handoff-tracker-v1': [
+      { id: 'saved', tabId: 7, status: 'accepted', taskStatus: 'completed', checkedAt: Date.now() },
+    ] })
+    expect(await states).toMatchObject([{ id: 'saved', taskStatus: 'completed' }])
+  })
+
+  it.each([false, true])('honors the site file suppression unless Ctrl is held (ctrlForce=%s)', async ctrlForce => {
+    local[HANDOFF_SUPPRESSION_STORAGE_KEY] = [{ host: 'site.test', kind: 'file' }]
+    const { blocked } = await firefoxFileRequest({ requestHeaders: [] }, { ctrlForce })
+    await vi.advanceTimersByTimeAsync(1500)
+    expect(await blocked).toEqual(ctrlForce ? { cancel: true } : undefined)
+    expect(mocks.native.mock.calls.some(([message]) => message.op === 'offer')).toBe(ctrlForce)
+  })
+
   it('preserves ctrlForce across fallback re-emission, disabled downloads.onCreated, and Firefox interceptors (BUG-M7-4)', async () => {
     const { readFileSync } = await import('node:fs')
     const { fileURLToPath } = await import('node:url')
@@ -2528,7 +2556,7 @@ describe('browser download ownership through registered event listeners', () => 
     local.enabled = false
     local.minimumBytes = 100 * 1024 * 1024
     local.excludedHosts = ['site.test', 'cdn.test']
-    local['handoff-suppressions-v1'] = [{ host: 'site.test', kind: 'file', createdAt: Date.now() }]
+    local[HANDOFF_SUPPRESSION_STORAGE_KEY] = [{ host: 'site.test', kind: 'file' }]
     mocks.native.mockImplementation(async message => {
       if (message.op === 'ping') {
         return { ok: false, code: 'core_unreachable', error_code: 'user_shutdown', user_shutdown: true, error: '已退出' }
@@ -2741,7 +2769,7 @@ describe('browser download ownership through registered event listeners', () => 
       { type: 'download-now', resource }, { url: resource.pageUrl, tab: { id: 7 }, frameId: 0 }, resolve,
     ))
     await vi.advanceTimersByTimeAsync(1_500)
-    expect(local.autoHandoffSuppressions).toEqual([{ host: 'site.test', kind }])
+    expect(local[HANDOFF_SUPPRESSION_STORAGE_KEY]).toEqual([{ host: 'site.test', kind }])
   })
 
   it('evicts superseded canceled/failed trackedHandoffs on non-forceResend retry and returns newest active state first in download-states (G8-1)', async () => {

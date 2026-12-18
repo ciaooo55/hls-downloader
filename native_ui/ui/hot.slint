@@ -61,9 +61,10 @@ export component ConfirmWindow inherits Window {
     min-width: 360px;
     min-height: 240px;
     preferred-width: 520px;
-    out property <length> dialog-height: root.details_expanded ? 560px
+    private property <length> queue-height: root.queue_names.length > 1 ? 40px : 0px;
+    out property <length> dialog-height: root.details_expanded ? 540px + root.queue-height + (root.compact ? 16px : 0px)
         : root.duplicate_text != "" || root.error_text != "" || root.free_space_low ? 468px
-        : root.queue_names.length > 1 ? 410px : 370px;
+        : 340px + root.queue-height;
     preferred-height: root.dialog-height;
     background: Tokens.dialog;
     in property <string> window_title;
@@ -96,6 +97,7 @@ export component ConfirmWindow inherits Window {
     in-out property <string> duplicate_task_id;
     in-out property <string> remaining;
     in-out property <bool> details_expanded: false;
+    in-out property <int> expansion-lift;
     in property <[string]> queue_names: ["默认队列"];
     in-out property <int> queue_index: 0;
     in property <[string]> recent_dirs;
@@ -338,6 +340,22 @@ export component ConfirmWindow inherits Window {
                             }
                         }
 
+                        if (root.details_expanded || root.suppress_site_kind) && root.source_host != "" : CheckRow {
+                            label: "取消时，忽略本站同类下载提示";
+                            enabled: !root.busy;
+                            checked <=> root.suppress_site_kind;
+                            toggled(value) => { root.suppress_site_kind = value; }
+                        }
+                        if root.details_expanded && !root.is_local_payload: HorizontalLayout {
+                            spacing: 6px;
+                            Text { text: "请求头、代理、限速与计划"; color: Tokens.muted; font-size: Tokens.text-caption; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
+                            AppButton {
+                                label: "在主窗口编辑";
+                                icon: "settings";
+                                enabled: !root.busy;
+                                clicked => { root.command("open_editor"); }
+                            }
+                        }
                         Rectangle {
                             height: root.details_expanded ? details.preferred-height : 0px;
                             opacity: root.details_expanded ? 1 : 0;
@@ -364,34 +382,20 @@ export component ConfirmWindow inherits Window {
                                 Text { text: root.request_details; color: Tokens.muted; font-size: Tokens.text-caption; wrap: word-wrap; }
                             }
                         }
-
-                        if root.details_expanded && root.source_host != "" : CheckRow {
-                            label: "取消并忽略此站点的同类自动提示";
-                            enabled: !root.busy;
-                            checked <=> root.suppress_site_kind;
-                            toggled(value) => { root.suppress_site_kind = value; }
-                        }
                     }
                 }
                 Rectangle { height: 1px; background: Tokens.line; }
                 HorizontalLayout {
                     height: Tokens.control-height;
                     spacing: root.compact ? 6px : 8px;
-                    if !root.compact: AppButton {
-                        label: root.details_expanded ? "收起详情" : "详情";
+                    AppButton {
+                        label: root.details_expanded ? "收起" : "更多";
+                        icon-only: root.compact;
                         icon: root.details_expanded ? "chevron-up" : "chevron-down";
-                        enabled: !root.busy;
-                        clicked => { detail_scroll.viewport-y = 0px; root.command("toggle_details"); }
-                    }
-                    if root.compact: AppButton { icon-only: true;
-                        icon: root.details_expanded ? "chevron-up" : "details";
-                        label: root.details_expanded ? "收起下载详情" : "展开下载详情";
                         checked: root.details_expanded;
                         enabled: !root.busy;
-                        clicked => { detail_scroll.viewport-y = 0px; root.command("toggle_details"); }
+                        clicked => { detail_scroll.viewport-y = 0px; root.command("more"); }
                     }
-                    if !root.compact && !root.is_local_payload: AppButton { label: "更多设置"; icon: "settings"; enabled: !root.busy; clicked => { root.command("more"); } }
-                    if root.compact && !root.is_local_payload: AppButton { icon-only: true; icon: "settings"; label: "更多设置"; enabled: !root.busy; clicked => { root.command("more"); } }
                     Rectangle { horizontal-stretch: 1; }
                     AppButton { label: "取消"; busy-label: "正在取消"; min-width: root.compact ? 56px : 64px; busy: root.busy && root.rejecting; enabled: !root.busy; clicked => { root.command("reject"); } }
                     AppButton { label: root.is_local_payload ? "暂存列表" : root.live-recording ? "稍后录制" : "稍后下载"; busy-label: "正在加入"; min-width: root.compact ? 72px : 78px; busy: root.busy && !root.rejecting && root.busy_action == "accept_paused"; enabled: !root.busy && root.filename != ""; clicked => { root.command("accept_paused"); } }
@@ -432,6 +436,7 @@ export component ProgressWindow inherits Window {
     in-out property <bool> action_error: false;
     in-out property <string> action_text;
     in-out property <bool> expanded: false;
+    in-out property <int> expansion-lift;
     in-out property <bool> paused: false;
     in-out property <bool> failed: false;
     in-out property <int> task_index: 1;
@@ -657,7 +662,7 @@ export component CompleteWindow inherits Window {
     in-out property <string> power_action_label;
     in-out property <int> power_seconds: 0;
     in-out property <string> task_id;
-    private property <string> pending-action;
+    out property <string> pending-action;
     in-out property <bool> entered: true;
     in-out property <bool> action_busy;
     in-out property <string> action_text;
@@ -778,8 +783,8 @@ export component CompleteWindow inherits Window {
             HorizontalLayout {
                 spacing: 8px;
                 Rectangle { horizontal-stretch: 1; }
-                AppButton { label: "打开目录"; icon: "folder"; busy-label: "正在打开"; busy: root.action_busy && root.pending-action == "open_folder"; enabled: !root.action_busy; clicked => { root.pending-action = "open_folder"; root.command("open_folder"); } }
-                AppButton { label: "打开文件"; icon: "file"; busy-label: "正在打开"; busy: root.action_busy && root.pending-action == "open_file"; enabled: !root.action_busy; primary: true; clicked => { root.pending-action = "open_file"; root.command("open_file"); } }
+                AppButton { label: "打开目录"; icon: "folder"; busy-label: "正在打开"; busy: root.action_busy && root.pending-action == "open_folder"; enabled: root.task_id != "" && !root.action_busy; clicked => { root.pending-action = "open_folder"; root.command("open_folder"); } }
+                AppButton { label: "打开文件"; icon: "file"; busy-label: "正在打开"; busy: root.action_busy && root.pending-action == "open_file"; enabled: root.task_id != "" && !root.action_busy; primary: true; clicked => { root.pending-action = "open_file"; root.command("open_file"); } }
             }
         }
     }

@@ -1688,8 +1688,9 @@ fn frameless_window_proc_strips_ws_caption_and_ignores_null_stylestruct() {
 }
 
 #[test]
-fn confirm_more_transfers_remote_handoff_without_rejecting_and_guards_local_payload() {
+fn confirm_more_keeps_edits_until_explicit_editor_transfer_and_guards_local_payload() {
     use hls_client::{ResourceKind, ResourceOffer};
+    use slint::ComponentHandle;
     use std::{collections::VecDeque, sync::Mutex};
 
     crate::offscreen::OffscreenPlatform::init_test();
@@ -1750,6 +1751,21 @@ fn confirm_more_transfers_remote_handoff_without_rejecting_and_guards_local_payl
     confirm.set_download_dir(r"  D:\Courses  ".into());
     confirm.set_queue_index(0); // "vip" after priority ordering
 
+    let compact = confirm.get_dialog_height();
+    confirm
+        .window()
+        .set_size(slint::LogicalSize::new(520.0, compact));
+    super::toggle_confirm_details(&confirm);
+    assert!(confirm.get_details_expanded());
+    assert!(confirm.get_dialog_height() > compact);
+    confirm.set_suppress_site_kind(true);
+    super::toggle_confirm_details(&confirm);
+    assert!(!confirm.get_details_expanded());
+    assert_eq!(confirm.get_dialog_height(), compact);
+    assert!(confirm.get_suppress_site_kind());
+    assert_eq!(pending.lock().unwrap().len(), 2);
+    assert_eq!(active.lock().unwrap().as_deref(), Some("h-remote-1"));
+
     let (taken_offer, filename, dir, queue_id) =
         super::take_offer_for_workbench_editor(&confirm, &pending, &active, &settings)
             .expect("not local")
@@ -1802,6 +1818,26 @@ fn power_countdown_syncs_across_complete_toast_and_workbench_and_clears_stale_hi
     complete.set_power_seconds(45);
     complete.set_action_busy(true);
     assert!(super::has_active_power_countdown(&complete));
+
+    // Opening the file does not stop the scheduled power action.
+    complete.show().unwrap();
+    super::apply_complete_command_result(
+        &complete,
+        Some(&workbench),
+        &shown_at,
+        true,
+        super::CompleteCommandResult {
+            cancel_power: false,
+            confirm_power: false,
+            task_id: Some("t-done".into()),
+            result: Ok(()),
+        },
+    );
+    assert!(complete.window().is_visible());
+    assert!(!complete.get_action_busy());
+    assert!(workbench.window.get_power_action_pending());
+    assert_eq!(complete.get_power_seconds(), 45);
+    complete.set_action_busy(true);
 
     super::apply_complete_command_result(
         &complete,

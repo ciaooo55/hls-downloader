@@ -4,6 +4,44 @@ import argparse,hashlib,json,os,subprocess,threading,time,traceback,uuid
 from http.server import SimpleHTTPRequestHandler,ThreadingHTTPServer
 from smoke_v7_portable_app import Pipe,wait
 
+def wait_for_paused_audio(snapshot, checkpoint, kind, requests):
+    # active_workers is a UI counter reset by Pause. Drain the fixture responses
+    # first, then allow the final progress report and checkpoint to catch up.
+    def drained():
+        state = requests()
+        return state if state[0] == 0 else None
+
+    idle = wait(drained, 'Media responses did not drain after pause', 15)
+    previous = None
+    stable_since = None
+
+    def settled():
+        nonlocal previous, stable_since
+        current = snapshot()
+        assert current['status'] == 'paused', 'Pause incorrectly published a terminal or running state'
+        assert current['active_workers'] == 0 and current['speed_bytes_per_sec'] == 0, current
+        assert requests() == idle, 'Paused task requested another media segment'
+        if not checkpoint.is_file():
+            previous = None
+            return False
+        data = checkpoint.read_bytes()
+        saved = json.loads(data)
+        if kind == 'hls':
+            audio = saved['segments'].values()
+        else:
+            audio = (record for path, record in saved['files'].items() if path.startswith('audio/seg-'))
+        if not any(record['size'] > 0 for record in audio):
+            previous = None
+            return False
+        progress = (current['downloaded_bytes'], current['completed_ranges'], data)
+        if progress != previous:
+            previous = progress
+            stable_since = time.monotonic()
+            return False
+        return time.monotonic() - stable_since >= 1
+
+    wait(settled, 'Paused audio progress and checkpoint never stabilized', 15)
+
 def run(runtime,report_path,ffprobe):
     assert os.environ.get('HLS_VM_ACCEPTANCE')=='1','Run only in the acceptance VM'
     report_path.parent.mkdir(parents=True,exist_ok=True)
@@ -25,6 +63,11 @@ def run(runtime,report_path,ffprobe):
         (fixture/'master.m3u8').write_text('#EXTM3U\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="a",NAME="main",DEFAULT=YES,AUTOSELECT=YES,URI="audio.m3u8"\n#EXT-X-STREAM-INF:BANDWIDTH=500000,AUDIO="a"\nvideo.m3u8\n',encoding='utf-8')
         ffmpeg(['-f','lavfi','-i','testsrc2=size=320x180:rate=25','-f','lavfi','-i','sine=frequency=660:sample_rate=48000','-t','8','-map','0:v','-map','1:a','-c:v','libx264','-g','25','-c:a','aac','-seg_duration','1','-f','dash',str(fixture/'dash.mpd')])
         gate=threading.Event();requested=threading.Event();gates.append(gate)
+        lock = threading.Lock()
+        pending = count = 0
+        def requests():
+            with lock:
+                return pending, count
         class Handler(SimpleHTTPRequestHandler):
             def __init__(self,*args,**kwargs):super().__init__(*args,directory=str(fixture),**kwargs)
             def log_message(self,*_):pass
@@ -34,11 +77,19 @@ def run(runtime,report_path,ffprobe):
                     print('Missing fixture URL: '+self.path,flush=True)
                 super().send_error(code,message,explain)
             def do_GET(self):
-                name=self.path.split('?')[0].rsplit('/',1)[-1]
-                if name.startswith('audio-') or name.startswith('chunk-stream1-'):
-                    requested.set();gate.wait(40);time.sleep(.8)
-                elif name.startswith('video-') or name.startswith('chunk-stream0-'):time.sleep(.25)
-                super().do_GET()
+                nonlocal pending, count
+                with lock:
+                    pending += 1
+                    count += 1
+                try:
+                    name=self.path.split('?')[0].rsplit('/',1)[-1]
+                    if name.startswith('audio-') or name.startswith('chunk-stream1-'):
+                        requested.set();gate.wait(40);time.sleep(.8)
+                    elif name.startswith('video-') or name.startswith('chunk-stream0-'):time.sleep(.25)
+                    super().do_GET()
+                finally:
+                    with lock:
+                        pending -= 1
         server=ThreadingHTTPServer(('127.0.0.1',0),Handler)
         threading.Thread(target=server.serve_forever,daemon=True).start()
         for manifest,kind in [('master.m3u8','hls'),('dash.mpd','dash')]:
@@ -61,20 +112,7 @@ def run(runtime,report_path,ffprobe):
                 if current['status']=='failed':raise AssertionError(current['error_message'])
                 if not paused and current['completed_ranges']>=video_done['completed_ranges']+2 and current['status']=='downloading':
                     action(tid,'pause')
-                    def checkpointed():
-                        snapshot=task(tid)
-                        if snapshot['status']!='paused' or snapshot['active_workers']!=0 or not checkpoint.is_file():
-                            return None
-                        saved=json.loads(checkpoint.read_text(encoding='utf-8'))
-                        if kind=='hls':
-                            audio_segments=saved['segments'].values()
-                        else:
-                            audio_segments=(record for path,record in saved['files'].items() if path.startswith('audio/seg-'))
-                        return snapshot if any(record['size']>0 for record in audio_segments) else None
-                    settled=wait(checkpointed,'Audio worker did not finish saving its pause checkpoint',15)
-                    time.sleep(1)
-                    assert task(tid)['status']=='paused','Pause incorrectly published a truncated success'
-                    assert task(tid)['downloaded_bytes']==settled['downloaded_bytes'],'Paused task kept advancing'
+                    wait_for_paused_audio(lambda: task(tid), checkpoint, kind, requests)
                     action(tid,'resume');paused=True
                 if current['status']=='completed':break
                 time.sleep(.2)

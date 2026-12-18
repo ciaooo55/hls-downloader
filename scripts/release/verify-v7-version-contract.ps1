@@ -62,6 +62,14 @@ $resolvedVersion = Resolve-V7CandidateVersion -RepositoryRoot $repo -CandidateMa
 Assert-Version $version $resolvedVersion 'EXE lifecycle canonical candidate'
 if ($RequireUpgrade) {
     $published = Read-Utf8 'docs\validation\current-evidence.json' | ConvertFrom-Json
+    # 发布后索引可能尚未更新。候选工作流同时核对 GitHub 正式版，忽略草稿和预发布版。
+    if ($env:GITHUB_ACTIONS -eq 'true') {
+        $tag = gh api "repos/$env:GITHUB_REPOSITORY/releases/latest" --jq '.tag_name'
+        if ($LASTEXITCODE -ne 0 -or $tag -notmatch '^v([0-9]+\.[0-9]+\.[0-9]+)$') {
+            throw 'Cannot determine the latest published GitHub release.'
+        }
+        [void](Resolve-V7CandidateVersion -RepositoryRoot $repo -CandidateManifest $syntheticManifest -BaselineVersion $Matches[1])
+    }
     [void](Resolve-V7CandidateVersion -RepositoryRoot $repo -CandidateManifest $syntheticManifest -BaselineVersion $published.version)
 }
 if (-not (Assert-V7CandidateExeVersion -ExpectedVersion $resolvedVersion -ExeProductVersion "$version.0")) {

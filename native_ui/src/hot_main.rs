@@ -230,6 +230,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         let weak = confirm.as_weak();
         move |dx, dy| {
             if let Some(item) = weak.upgrade() {
+                item.set_expansion_lift(0);
                 move_window(item.window(), dx, dy);
             }
         }
@@ -242,6 +243,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         move |dx, dy| {
             moved.store(true, std::sync::atomic::Ordering::Relaxed);
             if let Some(item) = weak.upgrade() {
+                item.set_expansion_lift(0);
                 move_window(item.window(), dx, dy);
             }
         }
@@ -737,6 +739,14 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                 *completed_task.borrow_mut() = None;
                                 if let Some(item) = complete.upgrade() {
                                     item.set_task_id("".into());
+                                    // 旧任务的打开结果会被丢弃，不能让它一直占用电源操作按钮。
+                                    if matches!(
+                                        item.get_pending_action().as_str(),
+                                        "open_file" | "open_folder"
+                                    ) {
+                                        item.set_action_busy(false);
+                                        item.set_action_text("".into());
+                                    }
                                     if !has_active_power_countdown(&item) {
                                         complete_shown_at.set(None);
                                         let _ = item.hide();

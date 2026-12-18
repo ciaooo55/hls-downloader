@@ -37,7 +37,7 @@ try {
     }
     $reportPath = Join-Path $evidence 'failurerollback.json'
     $report.scenario = 'FailureRollback'
-    $names = $common + @('portable-rejected', 'forced-failure-exit', 'replaced-file-restored', 'old-registration-preserved', 'old-engine-preserved', 'database-bytes-preserved', 'task-and-data-preserved', 'registration-preserved', 'old-application-launches')
+    $names = $common + @('portable-rejected', 'locked-shortcut-rollback', 'forced-failure-exit', 'replaced-file-restored', 'old-registration-preserved', 'old-engine-preserved', 'database-bytes-preserved', 'task-and-data-preserved', 'registration-preserved', 'old-application-launches')
     $report.steps = @($names | ForEach-Object { @{ name = $_; passed = $true } })
     Write-Json $reportPath $report
     & (Join-Path $PSScriptRoot 'verify-v7-received-exe.ps1') -Scenario FailureRollback -CandidateManifestPath $manifestPath -EvidenceRoot $evidence | Out-Null

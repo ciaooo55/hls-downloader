@@ -865,7 +865,7 @@ fn ui_show_new_download_and_clipboard_offer_open_prefilled_editor_with_queue_com
         );
     }
 
-    // ConfirmWindow "更多设置" handoff -> prefilled single editor with offer fields & queue.
+    // Explicit editor transfer keeps the offer fields and queue.
     let offer = hls_client::ResourceOffer {
         url: "https://cdn.example.test/stream/index.m3u8?sig=abc".into(),
         resource_kind: ResourceKind::Hls,

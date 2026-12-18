@@ -118,6 +118,29 @@ pub(crate) fn round_native_window(window: &slint::Window) {
     let _ = window;
 }
 
+// 无边框浮窗先向下展开。记录为了避开任务栏而上移的距离，收起时还原。
+pub(crate) fn resize_popup(window: &slint::Window, width: f32, height: f32, lift: i32) -> i32 {
+    let pos = window.position();
+    let origin = (pos.x, pos.y + lift);
+    let scale = window.scale_factor();
+    let size = slint::LogicalSize::new(width, height).to_physical(scale);
+    let (target, size) = match native_window::hwnd(window)
+        .and_then(|handle| native_window::work_area(Some(handle)))
+    {
+        Some(work) => {
+            native_window::clamp_window_to_work_area(work, origin, (size.width, size.height))
+        }
+        None => (origin, (size.width, size.height)),
+    };
+    native_window::set_window_logical_size(window, size.0 as f32 / scale, size.1 as f32 / scale);
+    if target != (pos.x, pos.y) {
+        window.set_position(slint::PhysicalPosition::new(target.0, target.1));
+    }
+    round_native_window(window);
+    window.request_redraw();
+    (origin.1 - target.1).max(0)
+}
+
 pub(crate) fn move_window(window: &slint::Window, dx: f32, dy: f32) {
     let position = window.position();
     let scale = window.scale_factor();

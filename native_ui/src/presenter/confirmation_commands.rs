@@ -330,10 +330,9 @@ pub(crate) fn bind_confirm_commands(
                     }
                     return;
                 }
-                "toggle_details" => {
+                "more" => {
                     if let Some(item) = window.upgrade() {
-                        item.set_details_expanded(!item.get_details_expanded());
-                        fit_confirm_window(&item);
+                        toggle_confirm_details(&item);
                     }
                     return;
                 }
@@ -454,7 +453,7 @@ pub(crate) fn bind_confirm_commands(
                     }
                     return;
                 }
-                "more" => {
+                "open_editor" => {
                     let Some(item) = window.upgrade() else {
                         return;
                     };

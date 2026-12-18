@@ -348,10 +348,9 @@ pub(crate) fn run_visual_fixture(kind: &str, dark: bool) -> Result<(), Box<dyn s
             window.on_command({
                 let weak = window.as_weak();
                 move |command| {
-                    if command == "toggle_details" {
+                    if command == "more" {
                         if let Some(item) = weak.upgrade() {
-                            item.set_details_expanded(!item.get_details_expanded());
-                            fit_confirm_window(&item);
+                            toggle_confirm_details(&item);
                         }
                         return;
                     }
@@ -454,6 +453,7 @@ pub(crate) fn run_visual_fixture(kind: &str, dark: bool) -> Result<(), Box<dyn s
                 }
             });
             window.set_window_title(COMPLETE.into());
+            window.set_task_id("fixture-complete".into());
             crate::native_window::apply_theme(&window, dark);
             window
                 .global::<Tokens>()
