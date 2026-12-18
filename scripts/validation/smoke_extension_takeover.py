@@ -1177,42 +1177,34 @@ def run_real(args) -> dict[str, Any]:
                 accepted_case('generated_data',expected_bytes=LOCAL_DOWNLOAD_PAYLOAD,filename='generated-data.bin')
                 rejected_blob_filename='generated-blob-rejected.bin'
                 tasks_before_rejection={task['task_id'] for task in tasks()}
+                driver.switch_to.window(inspector)
+                event_count=driver.execute_script('return window.takeoverDownloadEvents.length')
                 _click_download(driver,page,'generated_blob_reject')
                 wait(lambda:presenter_window(runtime=runtime),'Generated Blob rejection confirmation missing',20)
+                def blob_handoffs():
+                    return [handoff for encoded in core({'type':'load_handoffs','request_id':7})['items']
+                        if (handoff:=json.loads(encoded))['id'] not in initial_handoffs
+                        and handoff.get('offer',{}).get('filename')==rejected_blob_filename]
+                pending=blob_handoffs()
+                assert len(pending)==1 and pending[0]['status']=='pending', pending
+                offer=pending[0]['offer']
+                assert 'browser_inline_export' in offer['evidence'], offer
+                staged=Path(offer['local_source_path'])
+                assert staged.read_bytes()==LOCAL_DOWNLOAD_PAYLOAD, staged
                 click_download_confirmation(accept=False,
                     evidence_path=args.report.with_name('generated-blob-reject-click.json'), runtime=runtime)
-                def rejected_blob_completed():
-                    matches=[item for item in _download_items(driver,inspector)
-                        if Path(str(item.get('filename',''))).name==rejected_blob_filename]
-                    if len(matches)>1:
-                        raise AssertionError(f'Duplicate browser downloads for rejected Blob: {matches}')
-                    if not matches or matches[0].get('state')!='complete':
-                        return None
-                    output=Path(str(matches[0].get('filename','')))
-                    if not output.is_file():
-                        return None
-                    return matches[0]
-                rejected_blob=wait(rejected_blob_completed,
-                    'Rejected Blob did not complete in the browser',30)
-                rejected_blob_path=Path(rejected_blob['filename'])
-                rejected_blob_sha256=hashlib.sha256(LOCAL_DOWNLOAD_PAYLOAD).hexdigest()
-                assert rejected_blob.get('bytesReceived')==len(LOCAL_DOWNLOAD_PAYLOAD), rejected_blob
-                assert rejected_blob_path.stat().st_size==len(LOCAL_DOWNLOAD_PAYLOAD), rejected_blob_path
-                assert hashlib.sha256(rejected_blob_path.read_bytes()).hexdigest()==rejected_blob_sha256
-                browser_blob_files=list(downloads.glob(f'{rejected_blob_filename}*'))
-                assert browser_blob_files==[rejected_blob_path], browser_blob_files
-                assert tasks_before_rejection=={task['task_id'] for task in tasks()}, \
-                    'Rejected local Blob created a desktop task'
-                rejected_blob_handoffs=[handoff for encoded in core({'type':'load_handoffs','request_id':7})['items']
-                    if (handoff:=json.loads(encoded))['id'] not in initial_handoffs
-                    and handoff.get('offer',{}).get('filename')==rejected_blob_filename]
-                assert len(rejected_blob_handoffs)==1 and rejected_blob_handoffs[0]['status']=='rejected', \
-                    f'Expected one rejected local Blob handoff: {rejected_blob_handoffs}'
-                record('generated-blob-rejection-keeps-browser-file-sha256', {
-                    'handoff_id':rejected_blob_handoffs[0]['id'],
-                    'browser_filename':rejected_blob_filename,
-                    'size':len(LOCAL_DOWNLOAD_PAYLOAD),
-                    'sha256':rejected_blob_sha256,
+                wait(lambda:not staged.exists(),'Rejected Blob staging file remained',10)
+                rejected=blob_handoffs()
+                assert len(rejected)==1 and rejected[0]['id']==pending[0]['id'] and rejected[0]['status']=='rejected', rejected
+                assert tasks_before_rejection=={task['task_id'] for task in tasks()}, 'Rejected Blob created a desktop task'
+                assert not any(Path(str(item.get('filename',''))).name==rejected_blob_filename
+                    for item in _download_items(driver,inspector)), 'Rejected Blob created a browser download'
+                assert driver.execute_script('return window.takeoverDownloadEvents.length')==event_count, 'Browser started a download'
+                assert not list(downloads.glob(f'{rejected_blob_filename}*')), 'Rejected Blob left a browser file'
+                record('generated-blob-rejection-removes-staging-without-browser-download', {
+                    'handoff_id':rejected[0]['id'],
+                    'staging_removed':True,
+                    'browser_download_absent':True,
                     'desktop_tasks_unchanged':True,
                 })
                 alt_blob_filename='generated-blob-alt.bin'
