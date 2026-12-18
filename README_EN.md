@@ -1,169 +1,235 @@
 <div align="center">
-  <img src="assets/app-icon.png" alt="HLS Downloader" width="112" />
+  <img src="assets/app-icon.png" alt="HLS Downloader" width="96" />
 
   <h1>HLS Downloader</h1>
 
-  <p><strong>A native Windows downloader with playback during download and casting.</strong></p>
-  <p>Multi-connection HTTP · HLS · DASH · Dual-track muxing · FTP/SFTP · Browser handoff · Local playback · LAN casting</p>
+  <p><strong>A fast, lightweight native Windows downloader built for streaming video and everyday files</strong></p>
+
+  <p>
+    Multi-connection HTTP · HLS / DASH · Dual-track Muxing · Browser Handoff · Play While Downloading · LAN Casting
+  </p>
+
+  <p>
+    <a href="https://github.com/ciaooo55/hls-downloader/releases/latest"><img src="https://img.shields.io/github/v/release/ciaooo55/hls-downloader?style=flat-square&logo=github&label=Release&color=2563eb" alt="Latest Release" /></a>
+    <a href="https://github.com/ciaooo55/hls-downloader/releases"><img src="https://img.shields.io/github/downloads/ciaooo55/hls-downloader/total?style=flat-square&logo=github&label=Downloads&color=10b981" alt="Total Downloads" /></a>
+    <a href="https://github.com/ciaooo55/hls-downloader/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/ciaooo55/hls-downloader/ci.yml?branch=main&style=flat-square&logo=githubactions&logoColor=white&label=CI" alt="CI Status" /></a>
+    <a href="LICENSE"><img src="https://img.shields.io/github/license/ciaooo55/hls-downloader?style=flat-square&color=6366f1" alt="License" /></a>
+    <a href="https://github.com/ciaooo55/hls-downloader/stargazers"><img src="https://img.shields.io/github/stars/ciaooo55/hls-downloader?style=flat-square&logo=github&color=f59e0b" alt="GitHub Stars" /></a>
+  </p>
+
+  <p>
+    <img src="https://img.shields.io/badge/Windows_10%2F11-x64-0078D4?style=flat-square" alt="Windows 10/11 x64" />
+    <img src="https://img.shields.io/badge/Rust_%2B_Slint-Native-18181b?style=flat-square&logo=rust&logoColor=white" alt="Rust + Slint" />
+    <a href="https://addons.mozilla.org/zh-CN/firefox/addon/hls_downloader/"><img src="https://img.shields.io/badge/Firefox-Add--on-FF7139?style=flat-square&logo=firefox&logoColor=white" alt="Firefox Add-on" /></a>
+    <a href="https://github.com/ciaooo55/hls-downloader/releases/latest"><img src="https://img.shields.io/badge/Chrome_%2F_Edge-MV3_Extension-4285F4?style=flat-square&logo=googlechrome&logoColor=white" alt="Chrome / Edge Extension" /></a>
+  </p>
 
   <p>
     <a href="README.md">简体中文</a> · <strong>English</strong>
+    &nbsp;|&nbsp;
+    <a href="https://github.com/ciaooo55/hls-downloader/releases/latest">📥 Download</a> ·
+    <a href="CHANGELOG.md">📝 Changelog</a> ·
+    <a href="docs/README.md">📖 Docs</a> ·
+    <a href="https://github.com/ciaooo55/hls-downloader/issues">💬 Issues</a>
   </p>
 
-  <p>
-    <a href="https://github.com/ciaooo55/hls-downloader/releases/latest"><img src="https://img.shields.io/badge/Download-GitHub%20Releases-2ea44f?style=for-the-badge&logo=github" alt="Download" /></a>
-    <a href="https://github.com/ciaooo55/hls-downloader/actions/workflows/ci.yml"><img src="https://img.shields.io/badge/CI-GitHub%20Actions-2088FF?style=flat-square&logo=githubactions&logoColor=white" alt="CI" /></a>
-    <a href="LICENSE"><img src="https://img.shields.io/github/license/ciaooo55/hls-downloader?style=flat-square" alt="License" /></a>
-    <img src="https://img.shields.io/badge/platform-Windows%20x64-0078D4?style=flat-square&logo=windows11&logoColor=white" alt="Windows x64" />
-    <img src="https://img.shields.io/badge/core-Rust%20%2B%20Slint-000000?style=flat-square&logo=rust&logoColor=white" alt="Rust + Slint" />
-  </p>
+  <br />
+
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/workbench-dark.png" />
+    <source media="(prefers-color-scheme: light)" srcset="docs/images/workbench-light.png" />
+    <img src="docs/images/workbench-light.png" alt="HLS Downloader Desktop Workbench" width="940" />
+  </picture>
 </div>
+
+<br />
+
+**HLS Downloader** is a native **Rust + Slint** desktop download manager for Windows (no Electron, no Java runtime). It brings multi-connection file downloads, HLS/DASH stream capture and lossless muxing, FTP/SFTP transfers, and browser download handoff into one clean, responsive workbench.
+
+Active downloads live inside an independent background **Rust Core** — **closing the main window, video player, or browser never interrupts ongoing transfers**. Start watching a video while it downloads, or cast it straight to a TV on your local network.
 
 ---
 
-HLS Downloader is a native Windows desktop download manager that brings multi-connection HTTP/HTTPS file acceleration, HLS/DASH and dual-track streaming media, FTP/FTPS, SFTP, and browser download handoff into one recoverable, persistent task queue.
+## ✨ Key Features
 
-Downloading is the primary workflow. Start a download from a web video, then play or cast the same task when needed. Closing the player or stopping casting leaves the download running.
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <strong>⚡ Multi-Connection Speed &amp; Resume</strong><br />
+      <sub>Dynamic HTTP Range tail splitting, global and per-task speed limits, and seamless expired presigned URL refresh without losing downloaded bytes.</sub>
+    </td>
+    <td width="50%" valign="top">
+      <strong>🎬 HLS, DASH &amp; Dual-Track Muxing</strong><br />
+      <sub>VOD/live HLS (<code>.m3u8</code>), DASH (<code>.mpd</code>), and split video+audio streams (such as Bilibili <code>.m4s</code>) with quality/track picking and lossless FFmpeg <code>.mp4</code> muxing.</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <strong>🌐 Seamless Browser Handoff</strong><br />
+      <sub>Hover quality pills on web videos, interactive confirmation or 1-click silent quick download, safe one-time <code>POST</code> / <code>Blob</code> handling, and instant <code>Alt</code>-click bypass.</sub>
+    </td>
+    <td width="50%" valign="top">
+      <strong>📺 Play While Downloading &amp; LAN Cast</strong><br />
+      <sub>Built-in standalone <code>libmpv</code> player supports playback during download, plus local media proxy casting to DLNA, Chromecast, and TVBox devices.</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <strong>📦 One Queue for Every Protocol</strong><br />
+      <sub>HTTP/HTTPS, HLS/DASH, FTP/FTPS, and SFTP (with HTTP CONNECT / SOCKS proxy tunneling) share named queues, schedules, wildcard batch URLs, and cURL import.</sub>
+    </td>
+    <td width="50%" valign="top">
+      <strong>🧠 Independent Rust Core</strong><br />
+      <sub>SQLite persistence, Windows DPAPI credential encryption, Win32 Job Object child cleanup, real-time speed graphs, segment maps, and a full CLI.</sub>
+    </td>
+  </tr>
+</table>
 
-Unlike downloaders whose transfers live inside the UI window, HLS Downloader runs active jobs inside an independent background **Rust Core**. The native Rust + Slint workbench, browser extension, and lightweight confirmation/progress windows connect to that Core as clients — so closing the main window, video player, or browser never interrupts active downloads.
+---
 
-## 🚀 Download
+## 🖼️ Interface Preview
 
-Download `HLSDownloader-<version>-Windows-x64.exe` from [GitHub Releases](https://github.com/ciaooo55/hls-downloader/releases/latest) for Windows x64. For browser download takeover and media detection, open the workbench menu (…) and select Browser extensions.
+<table>
+  <tr>
+    <td width="50%" align="center">
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="docs/images/details-dark.png" />
+        <source media="(prefers-color-scheme: light)" srcset="docs/images/details-light.png" />
+        <img src="docs/images/details-light.png" alt="Real-time speed graph and segment monitor" width="100%" />
+      </picture>
+      <sub><strong>📊 Real-Time Speed Curve &amp; Segment Monitor</strong></sub>
+    </td>
+    <td width="50%" align="center">
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="docs/images/hud-dark.png" />
+        <source media="(prefers-color-scheme: light)" srcset="docs/images/hud-light.png" />
+        <img src="docs/images/hud-light.png" alt="Browser handoff confirmation dialog and floating progress HUD" width="100%" />
+      </picture>
+      <sub><strong>🫧 Handoff Confirmation &amp; Floating Progress HUD</strong></sub>
+    </td>
+  </tr>
+</table>
 
-Windows installers are currently unsigned, so install updates manually. When migrating from WiX, back up your data and uninstall the old version first. If you already use the NSIS installer, run the new EXE directly to keep your settings and tasks.
+> [!TIP]
+> Supports **Light, Dark, and System** themes with automatic high-DPI scaling (the previews above automatically adapt to your GitHub color theme).
 
-The current source uses NSIS to build a single EXE installer. On first install, the wizard shows a dedicated page for choosing the installation folder. Downloaded files go to your Windows Downloads folder by default. You can change this in Settings or for each download.
+---
 
-### Installation and data
+## 📥 Quick Download
 
-**When switching from a legacy WiX EXE or MSI to NSIS**, exit the app from the system tray, back up `%LOCALAPPDATA%\HLS Downloader\v7`, and uninstall the old version in Windows Settings → Apps. Uninstall keeps your task database and downloads. Run the new EXE to install. For subsequent NSIS upgrades, run the newer EXE directly.
+| Component | Target | How to Install |
+| :--- | :--- | :--- |
+| 🖥️ **Windows Desktop App** | Windows 10 / 11 (x64) | Download `HLSDownloader-*-Windows-x64.exe` from [GitHub Releases](https://github.com/ciaooo55/hls-downloader/releases/latest) |
+| 🦊 **Firefox Extension** | Firefox Desktop | Click **Add to Firefox** on [Mozilla Add-ons](https://addons.mozilla.org/zh-CN/firefox/addon/hls_downloader/) |
+| 🧩 **Chrome / Edge Extension** | Chromium Browsers | Download `*-Chromium.zip` from [GitHub Releases](https://github.com/ciaooo55/hls-downloader/releases/latest), unzip, enable **Developer mode**, and **Load unpacked** (select the folder containing `manifest.json`) |
 
-If you used a previous portable build, back up `data` and `downloads` before switching. The installer does not migrate portable tasks. Before upgrading from 10.1.0, finish any active torrent downloads. Version 11.0.0 dropped BitTorrent and magnet support.
+> [!NOTE]
+> - The desktop app works standalone — browser extensions are optional and only needed for automatic takeover and web media detection. Reload open tabs after installing or updating an extension.
+> - Windows installers are currently unsigned; SmartScreen warnings are expected on first run, and checksums are provided in `SHA256SUMS.txt`.
+> - Existing NSIS users (`11.0.3` and later) can run the newer EXE directly to upgrade in place while keeping tasks, settings, and downloaded files.
 
-### Requirements
+<details>
+<summary>🔄 Migrating from older versions (11.0.2 &amp; earlier WiX / Portable / 10.1.0)</summary>
+
+- **Switching from legacy WiX EXE / MSI (`11.0.2` or earlier)**: Exit the app from the system tray, back up `%LOCALAPPDATA%\HLS Downloader\v7`, uninstall the old version in Windows **Settings → Apps** (your task database and downloads are preserved), then run the new EXE installer. See the [11.0.3 migration guide](docs/releases/v11.0.3.md) and [upgrade notes](docs/guides/v7-local-upgrade.md).
+- **Previous portable builds**: Exit from the tray and back up `data` and `downloads`; the installer uses a separate user directory and does not auto-migrate portable tasks.
+- **Upgrading from `10.1.0` or earlier**: BitTorrent / Magnet support was removed in `11.0.0`. Finish any active torrent tasks before upgrading.
+
+</details>
+
+---
+
+## 🔌 Supported Capabilities
+
+| Feature | Support | Notes |
+| :--- | :---: | :--- |
+| **HTTP / HTTPS** | ✅ | Multi-connection segmented acceleration, dynamic tail split, resume, presigned URL refresh |
+| **HLS (`.m3u8`)** | ✅ | VOD / Live, AES-128 decryption, quality &amp; audio track selection, lossless `.mp4` muxing |
+| **DASH (`.mpd` / `.m4s`)** | ✅ | Multi-representation &amp; dual-track video+audio concurrent download with FFmpeg `.mp4` muxing |
+| **FTP / FTPS / SFTP** | ✅ | Multi-connection transfers, resume, SSH host-key verification, HTTP CONNECT / SOCKS proxy tunneling |
+| **Browser Extensions (MV3)** | ✅ | Chrome / Edge / Firefox media capture, direct GET handoff, safe `POST` / `Blob` preservation, `Alt` bypass |
+| **Local Playback &amp; LAN Cast** | ✅ | Standalone `libmpv` play-while-downloading, plus DLNA / Chromecast / TVBox streaming |
+| **CLI** | ✅ | Scriptable batch downloads, queue controls, task import/export ([Tools guide](docs/free-edition.md)) |
+| **Subtitle Translation** | Optional | Real-time web video speech-to-subtitle with your own API key ([QwenCloud guide](docs/guides/qwencloud-subtitles.md)) |
+
+---
+
+## 🧭 Reference & Development
+
+<details>
+<summary>💻 System Requirements</summary>
 
 | Item | Requirement |
-| --- | --- |
-| Operating system | Windows 10 or Windows 11 (64-bit) |
-| CPU architecture | **x64 only** (bundled native `ffmpeg`, `libmpv`, and `curl-impersonate` binaries target x64) |
-| Runtime | Pure native Rust + Slint — no Java / JRE or external runtime required |
-| Privileges | NSIS installs for the current user in `%LOCALAPPDATA%\HLSDownloader` by default. Choose a folder your account can write to. |
-| Browser | Chrome, Edge (Chromium), or Firefox (Manifest V3) for browser integration |
-| Display | 560×360 minimum window; 1024×600 or larger recommended; automatic system DPI scaling with Light, Dark, and System themes |
+| :--- | :--- |
+| **OS** | Windows 10 or Windows 11 (64-bit) |
+| **Architecture** | **x64 only** (bundled `ffmpeg`, `libmpv`, and `curl-impersonate` target x64) |
+| **Runtime** | Pure native Rust + Slint — no Java / JRE or external runtimes needed |
+| **Install Scope** | Per-user NSIS installer (default: `%LOCALAPPDATA%\HLSDownloader`; custom writable folders supported) |
+| **Display** | 560×360 minimum; 1024×600+ recommended; automatic DPI scaling with Light / Dark / System themes |
 
-## ✨ Why HLS Downloader
+</details>
 
-| | |
-| --- | --- |
-| ⚡ **Multi-connection speed & resume**<br>Dynamic HTTP Range tail splitting, breakpoint recovery, global and per-task speed limits, and expired presigned URL refresh without losing downloaded bytes. | 🎬 **HLS, DASH & dual-track muxing**<br>VOD/live HLS (`.m3u8`), DASH (`.mpd`), and split video+audio streams (such as Bilibili `.m4s`) with exact quality selection and lossless FFmpeg `.mp4` muxing. |
-| 🌐 **Seamless browser handoff**<br>On-video hover quality pills, popup search/category filtering, batch capture, confirmation dialog, and 1-click silent quick download. | 🧠 **Independent Rust Core**<br>Owns SQLite state and DPAPI-encrypted credentials independently of UI windows, with Win32 Job Object child-process cleanup. |
-| 📦 **One queue, every protocol**<br>HTTP/HTTPS, HLS/DASH, FTP/FTPS, SFTP (with HTTP/SOCKS proxy tunneling) share named queues and scheduling. | 🧩 **Productive desktop workbench**<br>Collapsible right-side Task Inspector Drawer (live speed curve & segment map), wildcard batch URLs, and CLI. |
-| 📺 **Play-while-downloading & LAN cast**<br>A `libmpv` player in a separate window with play-while-downloading support, plus DLNA / Chromecast / TVBox LAN streaming. | 🛟 **Installation and data retention**<br>The installer coordinates running processes and registers the Native Messaging Host. Uninstalling keeps your task database and downloaded files. |
+<details>
+<summary>🏗️ Architecture &amp; Repository Layout</summary>
 
-## 🔌 Supported workflows
-
-| Type | Support | Notes |
-| --- | :---: | --- |
-| HTTP / HTTPS | ✅ | Multi-connection segmented acceleration, dynamic tail split, resume, presigned URL refresh |
-| HLS (`.m3u8`) | ✅ | VOD / Live, AES-128 decryption, exact variant selection, lossless `.mp4` muxing |
-| DASH (`.mpd` / dual-track `.m4s`) | ✅ | Multi-representation streams & split video+audio concurrent download with FFmpeg `.mp4` muxing |
-| FTP / FTPS | ✅ | Multi-connection transfers, resume, HTTP CONNECT / SOCKS proxy tunneling |
-| SFTP | ✅ | Native SSH file transfer, host-key verification, and proxy tunneling |
-| Browser extensions | ✅ | Chromium (Chrome / Edge) and Firefox Manifest V3 + Native Messaging |
-| CLI | ✅ | Batch downloads, task management, and queue controls ([Tools guide](docs/free-edition.md)) |
-| Local playback | ✅ | Bundled `libmpv` player in a separate window, including play-while-downloading |
-| LAN casting | ✅ | LAN media proxy publishing, DLNA / Chromecast device selection, and TVBox push |
-| Subtitle translation | Optional | Real-time web video speech-to-subtitle translation with user API key ([QwenCloud guide](docs/guides/qwencloud-subtitles.md)) |
-
-## 🧭 Get started in three steps
-
-1. Install the desktop app from [Releases](https://github.com/ciaooo55/hls-downloader/releases/latest), then choose the extension for your browser if you want download takeover and media detection.
-   - **Firefox** — Select **Add to Firefox** on [Mozilla Add-ons](https://addons.mozilla.org/zh-CN/firefox/addon/hls_downloader/).
-   - **Chrome / Edge** — Download the asset ending in `Chromium.zip` from [GitHub Releases](https://github.com/ciaooo55/hls-downloader/releases/latest) and extract it to a permanent folder. Open `chrome://extensions` or `edge://extensions`, enable Developer mode, and select **Load unpacked**. Choose the folder containing `manifest.json`.
-2. Click a download link, pick a stream quality pill from the on-page video overlay, or paste URLs / cURL commands and drop task files directly into the workbench.
-3. Inspect live speed and segment maps, pause/resume, play locally, or cast over LAN from the workbench — the background Core keeps transfers running even if you close the UI.
-
-## 🌐 How browser handoff works
-
-1. **Direct Multi-Connection & Stream Acceleration:** Ordinary HTTP/HTTPS file downloads, HLS (`.m3u8`), DASH (`.mpd`), and dual-track video+audio streams (such as Bilibili DASH `.m4s`) are handed directly to the desktop **Rust Core** via Native Messaging for multi-connection segmented acceleration, breakpoint resume (including rotated presigned URL refresh), and lossless FFmpeg `.mp4` muxing.
-2. **Safe One-Time Payload Preservation:** One-time `POST` form downloads and browser-generated `Blob` / `data:` files are safely handed off after the browser receives the payload, avoiding duplicate `POST` submissions or broken single-use tokens.
-3. **Non-Intrusive User Control:** Supports both an interactive confirmation dialog and 1-click **silent quick download** (`静默快速下载`). Holding `Alt` while clicking, turning off auto-takeover in the popup, or matching an excluded site/file rule leaves downloads in the browser untouched.
-
-Once a task is handed off, the browser is no longer the owner of the transfer lifecycle — closing the tab or exiting the browser leaves Core-managed downloads running uninterrupted.
-
-## 🏗️ Architecture
+**The Rust Core** owns download state, SQLite persistence, and DPAPI-encrypted credentials. The Slint workbench, HUD popups, Native Messaging Host, and CLI communicate with the Core over overlapped Named Pipe IPC, while external helper processes are isolated with Win32 Job Objects.
 
 ```mermaid
 flowchart LR
-    B["Chromium / Firefox (MV3)"] -->|Native Messaging| H["Native Host"]
+    B["Chrome / Edge / Firefox (MV3)"] -->|Native Messaging| H["Native Host"]
     H <-->|Named Pipe IPC| C["Rust Core"]
-    UI["Rust + Slint Workbench / Presenter"] <-->|Named Pipe IPC| C
+    UI["Rust + Slint Workbench"] <-->|Named Pipe IPC| C
     CLI["HLSDownloaderCli"] <-->|Named Pipe IPC| C
     C --> DB[(SQLite + DPAPI)]
     C --> E["HTTP · HLS · DASH · FTP · SFTP"]
-    C --> M["FFmpeg Muxer · libmpv Player · LAN Cast"]
+    C --> M["FFmpeg · libmpv · LAN Cast"]
 ```
-
-**The Rust Core is the sole owner of download state, SQLite persistence, and DPAPI-encrypted credentials.** The Slint workbench, confirmation/progress HUD windows, Native Messaging Host, and CLI communicate with the Core over overlapped Named Pipe IPC, while external media and helper child processes are isolated with Win32 Job Objects.
-
-## 📁 Repository layout
 
 | Path | Responsibility |
-| --- | --- |
+| :--- | :--- |
 | `native_shell/` | Rust Core daemon, SQLite store, multi-protocol transfer engines, and media services |
+| `native_ui/` | Rust + Slint workbench, task inspector drawer, confirmation/progress HUDs, and player UI |
 | `crates/` | Versioned IPC protocol (`hls-protocol`) and shared client library (`hls-client`) |
 | `native_clients/` | Native Messaging Host, CLI, updater, and native desktop launcher |
-| `native_ui/` | Rust + Slint workbench, inspector drawer, confirmation/progress/completion HUDs, and player UI |
 | `extension/` | WXT-based Chromium and Firefox Manifest V3 browser extensions |
-| `scripts/` | Windows build, packaging, installer, upgrade, and validation scripts ([Script index](scripts/README.md)) |
-| `docs/` | Guides, architecture notes, and release documentation ([Documentation index](docs/README.md)) |
-| `config/` | Versioned feature parity and update-signer contracts ([Config overview](config/README.md)) |
+| `scripts/` | Windows build, NSIS packaging, installer, and validation scripts ([Script index](scripts/README.md)) |
+| `docs/` | Guides, architecture notes, and release docs ([Documentation index](docs/README.md)) |
+| `config/` | Versioned feature parity and dependency contracts ([Config overview](config/README.md)) |
 
-## 🛠️ Build from source
+</details>
 
-Development targets Windows x64 and requires the Rust MSVC toolchain, Visual Studio C++ Build Tools, Node.js, and `pnpm` (no JDK needed). Run the following commands from the repository root:
+<details>
+<summary>🛠️ Build from Source &amp; Contributing</summary>
 
-Run the integrated test suite:
+Development targets Windows x64 and requires the **Rust MSVC toolchain**, **Visual Studio C++ Build Tools**, **Node.js**, and **`pnpm`** (see [CONTRIBUTING.md](CONTRIBUTING.md) for pinned versions and engineering guidelines).
 
 ```powershell
+# Run the integrated test suite
 .\scripts\build-v7.ps1 -Task test
-```
 
-Or test and build individual components:
-
-```powershell
-# Rust Core
+# Or test and build individual modules
 cargo test --manifest-path native_shell/Cargo.toml --lib
-
-# Native Slint Workbench & Presenter
 cargo test --manifest-path native_ui/Cargo.toml
 
-# Browser Extension (Chromium & Firefox)
 cd extension
 pnpm install --frozen-lockfile
 pnpm test
 pnpm run build
 ```
 
-Further documentation:
+Further reading: [Documentation index](docs/README.md) · [Runtime architecture](docs/architecture/v7-architecture.md) · [Module map](docs/architecture/v7-module-map.md) · [Cache &amp; play-while-downloading](docs/guides/download-cache-and-playback.md) · [Verification overview](docs/validation/v7-verification.md)
 
-- [Documentation index](docs/README.md) · [CLI & browser takeover](docs/free-edition.md)
-- [Architecture review](docs/architecture/download-first-review/README.md) · [Five iteration implementation log](docs/architecture/download-first-review/iterations.md)
-- [Runtime architecture](docs/architecture/v7-architecture.md) · [Module map](docs/architecture/v7-module-map.md) · [Source layout & history](docs/architecture/source-layout-and-history.md)
-- [Installation, upgrades & user directories](docs/guides/v7-local-upgrade.md) · [Cache lifecycle & play-while-downloading](docs/guides/download-cache-and-playback.md)
-- [Maintenance scripts](scripts/README.md) · [Verification overview](docs/validation/v7-verification.md)
+</details>
 
-## 🔐 Security, privacy, and lawful use
+---
 
-Only download content that you are authorized to access, store, or process, and comply with applicable laws, website terms of service, and content licenses in your jurisdiction.
+## ⚖️ Lawful Use & License
 
-Project documents: [LICENSE](LICENSE) · [SECURITY](SECURITY.md) · [PRIVACY](PRIVACY.md) · [TERMS](TERMS.md) · [Third-party notices](THIRD_PARTY_NOTICES.md)
+Only download content you are authorized to access, store, or process, and comply with applicable laws, website terms of service, and content licenses.
 
-## ⭐ Like the project?
-
-If HLS Downloader is useful to you, consider giving the repository a **Star**. Bug reports, site compatibility feedback, and feature requests are welcome in [Issues](https://github.com/ciaooo55/hls-downloader/issues).
+Project documents: [LICENSE](LICENSE) · [SECURITY](SECURITY.md) · [PRIVACY](PRIVACY.md) · [TERMS](TERMS.md) · [Third-party Notices](THIRD_PARTY_NOTICES.md)
 
 <div align="center">
-  <sub>Built with Rust &amp; Slint for fast, resilient downloads and seamless browser handoff on Windows.</sub>
+  <br />
+  <sub>If HLS Downloader helps your workflow, consider giving it a ⭐ <strong>Star</strong>! Bug reports and feature ideas are always welcome in <a href="https://github.com/ciaooo55/hls-downloader/issues">Issues</a>.</sub>
 </div>

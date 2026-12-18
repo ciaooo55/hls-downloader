@@ -92,22 +92,58 @@ try {
     if ($LASTEXITCODE -ne 0) { throw "SBOM generation failed with exit code $LASTEXITCODE." }
 
     $notesPath = Join-Path $stage "README-$version.txt"
-    $notes = @"
-HLS Downloader $version
-
-Windows x64 安装和升级只需下载 HLSDownloader-$version-Windows-x64.exe。
-
-源码提交：$currentCommit
-源码树：$currentTree
-
-本版本从同一个冻结的源码提交构建。已执行的发布门禁和用户明确排除的项目分别记录在 RELEASE-EVIDENCE.json 和 FEATURE-PARITY.json 中。实体投屏、真实电视上的 TVBox 和需要账户的在线字幕翻译质量不在验收范围内，不计为通过。Windows 发布包未签名，请手动安装更新；自动更新要求受信任的签名。再次分发前，请按 SHA256SUMS.txt 校验每个下载的文件。
-
-Firefox 请从 https://addons.mozilla.org/zh-CN/firefox/addon/hls_downloader/ 安装，商店版本以 Mozilla 页面为准。Chrome / Edge 请在 GitHub 发布页下载以 Chromium.zip 结尾的扩展包。
-"@
     $changesPath = Join-Path $repo "docs\releases\v$version.md"
+    $changelogBody = ''
     if (Test-Path -LiteralPath $changesPath -PathType Leaf) {
-        $notes += "`r`n`r`n" + [IO.File]::ReadAllText($changesPath, [Text.Encoding]::UTF8).Trim()
+        $rawChanges = [IO.File]::ReadAllText($changesPath, [Text.Encoding]::UTF8).Replace("`r`n", "`n").Trim()
+        # Strip duplicate top heading and standalone release-doc link line when embedding into GitHub Release notes.
+        $rawChanges = [regex]::Replace($rawChanges, '\A#\s+[^\n]+\n+', '')
+        $rawChanges = [regex]::Replace($rawChanges, '\A>\s*[^\n]*GitHub Releases[^\n]*\n+', '')
+        # Rewrite relative release-doc links so they remain clickable on the GitHub Release page.
+        $rawChanges = [regex]::Replace($rawChanges, '\]\((v[0-9]+\.[0-9]+\.[0-9]+\.md)\)', "](https://github.com/ciaooo55/hls-downloader/blob/v$version/docs/releases/`$1)")
+        $changelogBody = $rawChanges.Trim()
     }
+    $notesSections = New-Object 'System.Collections.Generic.List[string]'
+    $notesSections.Add(@"
+# 🚀 HLS Downloader $version
+
+> [!NOTE]
+> Windows 安装包暂未数字签名，首次运行如遇 SmartScreen 提示请选择继续，或按发布页的 ``SHA256SUMS.txt`` 校验文件。已安装 NSIS 版本的用户直接运行新版 EXE 即可覆盖升级，保留全部任务与设置。
+
+## 📦 快速下载
+
+| 组件 | 推荐文件 / 入口 | 说明 |
+| :--- | :--- | :--- |
+| 🖥️ **Windows 桌面端 (x64)** | ``HLSDownloader-$version-Windows-x64.exe`` | 独立安装包，支持自选目录与直接覆盖升级 |
+| 🧩 **Chrome / Edge 扩展** | ``HLSDownloader-Extension-$version-Chromium.zip`` | 解压后在扩展页开启「开发者模式」→「加载已解压的扩展」 |
+| 🦊 **Firefox 扩展** | [Mozilla 附加组件商店](https://addons.mozilla.org/zh-CN/firefox/addon/hls_downloader/) | 推荐通过商店安装（更新进度以 Mozilla 页面为准） |
+"@.Trim())
+    if (-not [String]::IsNullOrWhiteSpace($changelogBody)) {
+        $notesSections.Add($changelogBody)
+    }
+    $notesSections.Add(@"
+---
+
+<details>
+<summary>🔍 构建溯源、验收范围与文件校验</summary>
+
+- **源码提交**：``$currentCommit``
+- **源码树**：``$currentTree``
+- **完整变更日志**：[CHANGELOG.md](https://github.com/ciaooo55/hls-downloader/blob/v$version/CHANGELOG.md) · [迁移指南 (11.0.2 及更早版本)](https://github.com/ciaooo55/hls-downloader/blob/v$version/docs/releases/v11.0.3.md)
+- **构建与验收证明**：本版本由上述冻结源码提交构建，门禁验收报告与功能契约记录在 ``RELEASE-EVIDENCE.json``、``FEATURE-PARITY.json`` 与 ``HLSDownloader-$version-Release-Evidence.zip`` 中。
+- **未纳入自动验收的范围**：实体投屏设备、真实电视上的 TVBox 接收端，以及需自备账户的在线字幕云端翻译质量不在自动验收范围内，不计为通过。
+- **签名与自动更新**：Windows 发布包未签名，请手动下载安装更新（自动更新要求受信任的数字签名）。
+- **SHA-256 校验示例（PowerShell）**：
+
+``````powershell
+Get-FileHash .\HLSDownloader-$version-Windows-x64.exe -Algorithm SHA256
+``````
+
+再与发布页附带的 ``SHA256SUMS.txt`` 逐字比对即可。
+
+</details>
+"@.Trim())
+    $notes = ($notesSections -join "`r`n`r`n").Replace("`r`n", "`n").Replace("`n", "`r`n")
     [IO.File]::WriteAllText($notesPath, $notes.Trim() + "`r`n", [Text.UTF8Encoding]::new($false))
 
     $checksumPath = Join-Path $stage 'SHA256SUMS.txt'

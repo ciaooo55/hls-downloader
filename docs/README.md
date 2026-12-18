@@ -1,6 +1,6 @@
 # 文档索引
 
-桌面程序和 Chrome / Edge 扩展（文件名以 `Chromium.zip` 结尾）请从 [GitHub Releases](https://github.com/ciaooo55/hls-downloader/releases/latest) 分别下载。Firefox 扩展请从 [Mozilla 附加组件网站](https://addons.mozilla.org/zh-CN/firefox/addon/hls_downloader/) 安装。安装方式变更见 [11.0.3 升级说明](releases/v11.0.3.md)。[11.0.2](releases/v11.0.2.md)、[11.0.1](releases/v11.0.1.md)、[11.0.0](releases/v11.0.0.md)、[10.1.0](releases/v10.1.0.md)、[10.0.0](releases/v10.0.0.md)、[7.0.9](releases/v7.0.9.md) 与 [7.0.10](releases/v7.0.10.md) 发布说明保留在 `releases/` 目录供参考。
+桌面程序和 Chrome / Edge 扩展（文件名以 `Chromium.zip` 结尾）请从 [GitHub Releases](https://github.com/ciaooo55/hls-downloader/releases/latest) 分别下载。Firefox 扩展请从 [Mozilla 附加组件网站](https://addons.mozilla.org/zh-CN/firefox/addon/hls_downloader/) 安装。最新版本说明见 [11.0.5](releases/v11.0.5.md)、[11.0.4](releases/v11.0.4.md) 与 [11.0.3 迁移说明](releases/v11.0.3.md)，历史版本说明均保留在 `releases/` 目录（新版本模板见 [TEMPLATE.md](releases/TEMPLATE.md)）。
 
 文档目录按职责划分：`guides/` 为用户功能与配置指南，`architecture/` 为系统架构与维护契约，`releases/` 为版本说明与发布流程，`validation/` 为功能映射与当前验证索引。维护脚本见 [脚本索引](../scripts/README.md)，版本化配置契约见 [配置说明](../config/README.md)。
 
@@ -9,6 +9,7 @@
 | 文件 | 用途说明 |
 | --- | --- |
 | [README.md](../README.md)、[README_EN.md](../README_EN.md) | 中英文项目主页、功能概览、安装与源码构建指南 |
+| [CHANGELOG.md](../CHANGELOG.md) | 全版本变更日志与发布历史索引 |
 | [DESIGN.md](../DESIGN.md) | 桌面工作台布局、视觉令牌与交互设计契约 |
 | [LICENSE](../LICENSE) | 项目开源许可证 |
 | [SECURITY.md](../SECURITY.md) | 安全漏洞报告方式与信任边界 |
