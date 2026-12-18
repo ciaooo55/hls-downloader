@@ -154,7 +154,7 @@ try:
     raise AssertionError('Expected version mismatch to fail closed')
 except ValueError:
     pass
-print(json.dumps({'components': items, 'identity': identity}))
+print(json.dumps({'components': items, 'identity': identity, 'has_yaml': importlib.util.find_spec('yaml') is not None}))
 "@
     $bundledRaw = (& $pythonCmd.Source -c $sbomStdlibCheck $repo $artifactManifestPath $portableZip) -join "`n"
     if ($LASTEXITCODE -ne 0) {
@@ -176,16 +176,7 @@ print(json.dumps({'components': items, 'identity': identity}))
         throw "generate_sbom.bundled_third_party_components() did not bind the real FFmpeg SHA-256: expected $okExpectedHash"
     }
 
-    $previousEap = $ErrorActionPreference
-    $hasYaml = $false
-    try {
-        $ErrorActionPreference = 'Continue'
-        & $pythonCmd.Source -c "import yaml" 2>$null
-        $hasYaml = ($LASTEXITCODE -eq 0)
-    } finally {
-        $ErrorActionPreference = $previousEap
-    }
-    if ($hasYaml) {
+    if ($bundledResult.has_yaml) {
         $sbomTemp = Join-Path $ffmpegTestTemp 'sbom-contract.json'
         & $pythonCmd.Source (Join-Path $repo 'scripts\release\generate_sbom.py') --version 10.1.0 --output $sbomTemp --ui-runtime native --artifact-manifest $artifactManifestPath --portable-zip $portableZip
         if ($LASTEXITCODE -ne 0) { throw "generate_sbom.py failed with exit code $LASTEXITCODE" }
