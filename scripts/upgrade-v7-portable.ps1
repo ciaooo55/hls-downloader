@@ -16,7 +16,7 @@ function Stop-V7Processes([string]$Root) {
     if (-not (Test-Path -LiteralPath $helper -PathType Leaf)) {
         throw 'Portable shutdown helper is missing; the original image and user data were not moved.'
     }
-    # Share the MSI boundary: checkpoint Core, stop only owned clients, and
+    # Checkpoint Core, stop only owned clients, and
     # refuse the directory swap when shutdown or exclusive file checks fail.
     $process = Start-Process -FilePath $helper -ArgumentList ('"' + (Full $Root) + '\."') -WindowStyle Hidden -PassThru
     try {

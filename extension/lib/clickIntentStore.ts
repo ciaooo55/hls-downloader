@@ -1,4 +1,5 @@
-import { matchesDownloadClick, type DownloadClickIntent } from './resources'
+import { matchesDownloadClick, pageIdentity, type DownloadClickIntent } from './resources'
+import { DOWNLOAD_CONTROL_WINDOW_MS } from './clickIntent'
 
 export interface IntentStorageArea {
   get(key: string): Promise<Record<string, unknown>>
@@ -117,6 +118,21 @@ export class ClickIntentStore {
     if (this.hydrated) await this.persist()
   }
 
+  async bindDownloadTarget(target: Pick<DownloadClickIntent, 'href' | 'filename' | 'pageUrl' | 'tabId' | 'frameId'>): Promise<void> {
+    await this.hydrate()
+    if (target.tabId == null || target.frameId == null) return
+    const intent = this.intents.find(item => item.tabId === target.tabId && item.frameId === target.frameId)
+    // A script can refine one recent trusted download button, never create
+    // an intent, change its modifiers, or redirect it to another origin.
+    if (!intent?.generic || !intent.controlHint || intent.pageUrl !== target.pageUrl) return
+    const age = this.now() - intent.at
+    if (age < 0 || age > DOWNLOAD_CONTROL_WINDOW_MS) return
+    const url = new URL(target.href)
+    if (!/^https?:$/.test(url.protocol) || url.origin !== new URL(intent.pageUrl).origin) return
+    Object.assign(intent, { generic: false, href: url.href, filename: target.filename, downloadAttribute: true })
+    if (this.hydrated) await this.persist()
+  }
+
   async consume(
     download: IntentDownload,
     options?: { keepAltBypass?: boolean },
@@ -137,6 +153,8 @@ export class ClickIntentStore {
       try {
         return intent.downloadAttribute === true
           && new URL(intent.href).origin === new URL(intent.pageUrl).origin
+          && [download.url, download.finalUrl, ...(download.chainUrls || [])]
+            .some(url => url && pageIdentity(url) === pageIdentity(intent.href))
       } catch {
         return false
       }

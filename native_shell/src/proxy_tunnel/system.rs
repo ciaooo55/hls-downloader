@@ -51,49 +51,6 @@ pub(super) fn pac_probe_urls(target_url: &str) -> Result<Vec<String>, String> {
         .collect())
 }
 
-// Retained for existing tests in `proxy_tunnel/tests.rs` (outside Track 2 file ownership);
-// production `lookup()` uses `pac_probe_urls()` which strips paths and query strings.
-#[cfg(test)]
-pub(super) fn lookup_candidates(target_url: &str) -> Result<Vec<String>, String> {
-    if target_url.chars().any(char::is_control) {
-        return Err("目标地址无效".into());
-    }
-    let auth = crate::net_policy::parse_url_authority(target_url).ok_or("目标地址无效")?;
-    let (_, rest) = target_url.split_once("://").ok_or("目标地址无效")?;
-    let tail = if matches!(auth.scheme.as_str(), "ftp" | "ftps" | "sftp") {
-        if let Some(slash) = rest.find('/') {
-            let with_path = &rest[slash..];
-            with_path.split_once('#').map_or(with_path, |(h, _)| h)
-        } else {
-            let after_at = rest.rfind('@').map_or(rest, |at| &rest[at + 1..]);
-            let without_frag = after_at.split_once('#').map_or(after_at, |(h, _)| h);
-            without_frag.find('?').map_or("", |q| &without_frag[q..])
-        }
-    } else {
-        let without_fragment = rest.split_once('#').map_or(rest, |(head, _)| head);
-        without_fragment
-            .find(['/', '?'])
-            .map_or("", |pos| &without_fragment[pos..])
-    };
-    let suffix = if tail.is_empty() {
-        "/".to_string()
-    } else if tail.starts_with('/') {
-        tail.to_string()
-    } else {
-        format!("/{tail}")
-    };
-    let endpoint = auth.hostport();
-    let schemes: &[&str] = match auth.scheme.as_str() {
-        "ftps" => &["ftp", "https"],
-        "sftp" => &["https"],
-        _ => &[auth.scheme.as_str()],
-    };
-    Ok(schemes
-        .iter()
-        .map(|normalized| format!("{normalized}://{endpoint}{suffix}"))
-        .collect())
-}
-
 pub(super) fn lookup(target_url: &str, allow_https: bool) -> Result<Option<String>, String> {
     lookup_with(target_url, allow_https, lookup_url)
 }
@@ -252,6 +209,18 @@ mod pac_probe_tests {
         assert_eq!(
             pac_probe_urls("wss://stream.example.com/live?key=secret").unwrap(),
             vec!["https://stream.example.com/".to_string()]
+        );
+        assert_eq!(
+            pac_probe_urls("sftp://user:p@ss@[::1]:2222/dir/file.bin?x=1#frag").unwrap(),
+            ["https://[::1]:2222/"]
+        );
+        assert_eq!(
+            pac_probe_urls("sftp://user@example.com?q=1#frag").unwrap(),
+            ["https://example.com/"]
+        );
+        assert_eq!(
+            pac_probe_urls("ftps://example.com").unwrap(),
+            ["ftp://example.com/", "https://example.com/"]
         );
         assert!(pac_probe_urls("not-a-url").is_err());
         assert!(pac_probe_urls("sftp://user@/path").is_err());

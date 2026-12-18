@@ -29,7 +29,7 @@ pub(super) fn run_task_with_progress(
         .cloned()
         .ok_or_else(|| format!("unknown task {task_id}"))?;
     let net_policy = task_network_policy_context(&core, task_id, &spec)?;
-    let spec = apply_site_rules_to_spec(&core, spec)?;
+    let spec = apply_site_rules_to_spec(SiteRuleStage::Worker, &core, spec)?;
     let (spec, replay_json) = hydrate_replay_headers(&core, spec)?;
     let throttle = task_throttle_context(&core, task_id, &spec)?;
     crate::net_policy::configure_throttle_context(&throttle);

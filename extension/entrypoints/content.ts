@@ -798,8 +798,11 @@ export default defineContentScript({
       const generation = sendResetTracker.nextGeneration(key)
       show('sending')
       let delivered = false
-      // 重试或核对都发同一条 download-now：后台按资源摘要找回原请求编号，只回查，不重复创建；刷新重发时显式轮换请求编号。
-      void withDeadline(runtimeMessage({ type: 'download-now', resource, ...(forceResend || urlChanged ? { forceResend: true } : {}) }), 10_000, '下载器响应超时，正在按原请求核对').then(async response => {
+      const recheck = current?.state === 'checking'
+      void withDeadline(runtimeMessage({
+        type: 'download-now', resource,
+        ...(recheck ? { recheck: true } : forceResend || urlChanged ? { forceResend: true } : {}),
+      }), 10_000, '下载器响应超时，正在按原请求核对').then(async response => {
         delivered = true
         if (!sendResetTracker.isCurrent(key, generation)) return
         if (!response?.ok && response?.ownership_uncertain) {

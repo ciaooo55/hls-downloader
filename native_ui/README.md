@@ -1,6 +1,6 @@
-# HLS Downloader 10.1.0 native UI
+# HLS Downloader native UI
 
-This workspace member contains the Rust + Slint workbench and shared confirmation, progress and completion windows. `scripts/build-v7.ps1` provides native development and candidate packages. Formal publication remains blocked by parity and release gates. The migration is tracked in `docs/architecture/native-migration-plan.md`.
+This workspace member contains the Rust + Slint workbench and shared confirmation, progress and completion windows. `scripts/build-v7.ps1` provides native development and candidate packages. See [workspace boundaries](../docs/architecture/native-workspace.md) for the IPC contract.
 
 It depends on `hls-client` and `hls-protocol`, independently of the Core implementation and SQLite. Slint 1.17.1 uses the Cupertino control style with explicit Windows winit, software rendering and accessibility features. Transfer execution and persistence remain in `native_shell`.
 

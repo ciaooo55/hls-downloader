@@ -4,6 +4,7 @@ import { hlsWorkerChunkKey, hlsWorkerOutputBuffers } from '../lib/hlsWorkerOwner
 import { inspectHlsResource } from '../lib/hlsInspection'
 import { inspectDashResource } from '../lib/dashInspection'
 import { startMainBridge } from '../lib/pageBridge'
+import { observeLocalExports } from '../lib/localExport'
 import type { MediaResource } from '../lib/resources'
 import { SITE_RESPONSE_LIMIT, extractBilibiliPlayinfo, sameSiteVideoIdentity, shouldInspectSiteResponse, siteManifestCandidates } from '../lib/siteManifest'
 import { responseIdentity } from '../lib/requestChain'
@@ -17,6 +18,33 @@ export default defineContentScript({
   runAt: 'document_start',
   main() {
     const bridge = startMainBridge()
+    const localExports = typeof HTMLAnchorElement !== 'undefined' ? observeLocalExports(bridge) : undefined
+    if (localExports) {
+      // Detached anchors never bubble to window. Blob downloads must be
+      // claimed during dispatch, before the page can revoke the object URL.
+      const click = HTMLAnchorElement.prototype.click
+      Reflect.set(HTMLAnchorElement.prototype, 'click', function (this: HTMLAnchorElement) {
+        if (!(this instanceof HTMLAnchorElement) || !this.hasAttribute('download')
+          || !navigator.userActivation.isActive) return click.call(this)
+        let activation: Event | undefined
+        const observe = (event: MouseEvent) => {
+          activation = event
+          if (!this.isConnected) localExports.intercept(event, this)
+        }
+        this.addEventListener('click', observe, { once: true })
+        try {
+          click.call(this)
+        } finally {
+          this.removeEventListener('click', observe)
+        }
+        if (import.meta.env.FIREFOX && activation && !activation.defaultPrevented && this.hasAttribute('download')
+          && this.origin === location.origin && /^https?:$/.test(this.protocol)) {
+          bridge.dispatch(window, bridge.events.download, {
+            detail: JSON.stringify({ href: this.href, filename: this.download }),
+          })
+        }
+      })
+    }
     // Exact byte-for-byte ownership is used only for Blob/File download replay.
     // Partial/transformed MSE buffers live in mseBufferSources below so media
     // correlation can stay permissive without making unsafe download claims.
@@ -297,6 +325,7 @@ export default defineContentScript({
           if (typeof MediaSource !== 'undefined' && object instanceof MediaSource) {
             mediaSourceBlobs.set(object, value)
           } else {
+            if ('size' in object) localExports?.remember(value, object)
             const source = bufferSources.get(object)
             // A page that fetched a server response into a Blob often starts
             // the browser download through this object URL. Preserve that

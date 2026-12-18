@@ -11,6 +11,15 @@ pub(crate) fn bind_complete_commands(
     runtime_settings: &Rc<RefCell<PresenterRuntimeSettings>>,
     complete_results_tx: &mpsc::Sender<CompleteCommandResult>,
 ) {
+    complete.window().on_close_requested({
+        let window = complete.as_weak();
+        move || {
+            if let Some(item) = window.upgrade() {
+                item.invoke_command("hide_complete".into());
+            }
+            slint::CloseRequestResponse::KeepWindowShown
+        }
+    });
     complete.on_command({
         let completed_task = Rc::clone(completed_task);
         let complete_shown_at = Rc::clone(complete_shown_at);
@@ -22,8 +31,11 @@ pub(crate) fn bind_complete_commands(
         move |command| {
             let Some(item) = window.upgrade() else { return };
             if command == "hide_complete" {
-                complete_shown_at.set(None);
-                let _ = item.hide();
+                // 关闭窗口不会撤销 Core 的定时动作，倒计时期间保留取消入口。
+                if !has_active_power_countdown(&item) {
+                    complete_shown_at.set(None);
+                    let _ = item.hide();
+                }
                 return;
             }
             if command == "power_expired" {
@@ -37,10 +49,10 @@ pub(crate) fn bind_complete_commands(
                 );
                 return;
             }
-            if item.get_action_busy() {
+            let cancel_power = command == "cancel_power";
+            if item.get_action_busy() && !(cancel_power && item.get_opening_file()) {
                 return;
             }
-            let cancel_power = command == "cancel_power";
             let confirm_power = command == "confirm_power";
             let task_id = completed_task.borrow().clone();
             let request = if cancel_power {
@@ -59,6 +71,9 @@ pub(crate) fn bind_complete_commands(
             } else {
                 return;
             };
+            let generation = item.get_action_generation().wrapping_add(1);
+            item.set_action_generation(generation);
+            item.set_pending_action(command);
             item.set_action_busy(true);
             item.set_action_text("".into());
             let results_tx = complete_results_tx.clone();
@@ -69,6 +84,7 @@ pub(crate) fn bind_complete_commands(
                     .and_then(core_feedback::command_result);
                 if results_tx
                     .send(CompleteCommandResult {
+                        generation,
                         cancel_power,
                         confirm_power,
                         task_id,
@@ -84,6 +100,7 @@ pub(crate) fn bind_complete_commands(
 }
 
 pub(crate) struct CompleteCommandResult {
+    pub(crate) generation: i32,
     pub(crate) cancel_power: bool,
     pub(crate) confirm_power: bool,
     pub(crate) task_id: Option<String>,
@@ -117,10 +134,18 @@ pub(crate) fn apply_complete_command_result(
     show_complete: bool,
     completed: CompleteCommandResult,
 ) {
+    // 取消倒计时后可能对同一文件发起新操作，任务 ID 无法区分两次打开。
+    if item.get_action_generation() != completed.generation {
+        return;
+    }
     // 下一项下载完成后，旧窗口的打开文件结果不能隐藏新通知；
     // 但取消/立即执行电源动作是全局指令，不绑定特定任务 ID。
     let power_action = completed.cancel_power || completed.confirm_power;
-    if !power_action && item.get_task_id().as_str() != completed.task_id.as_deref().unwrap_or("") {
+    // 取消倒计时可以抢先于打开文件完成，迟到的打开结果不能覆盖取消结果。
+    if !power_action
+        && (!item.get_opening_file()
+            || item.get_task_id().as_str() != completed.task_id.as_deref().unwrap_or(""))
+    {
         return;
     }
     item.set_action_busy(false);
@@ -185,13 +210,24 @@ pub(crate) fn present_complete_toast(item: &CompleteWindow, hud: &slint::Weak<Pr
 pub(crate) fn apply_completed_snapshot_to_toast(item: &CompleteWindow, snapshot: &TaskSnapshot) {
     // 大小 + 保存位置：文件存到了哪里一眼可见，「打开目录」按钮也就有了上下文。
     let size = format_bytes(snapshot.downloaded_bytes);
-    item.set_details(
-        match snapshot_folder(snapshot, "") {
-            Some(folder) => format!("{size} · {folder}"),
-            None => size,
-        }
-        .into(),
-    );
+    if let Some(folder) = snapshot_folder(snapshot, "") {
+        item.set_details(format!("{size} · {folder}").into());
+        let path = folder.trim_end_matches(['\\', '/']);
+        let drive = path
+            .split(['\\', '/'])
+            .next()
+            .filter(|part| part.ends_with(':'));
+        item.set_compact_details(match path.rsplit_once(['\\', '/']) {
+            Some((parent, name)) if Some(parent) != drive => match drive {
+                Some(drive) => format!("{size} · {drive}\\…\\{name}").into(),
+                None => format!("{size} · …\\{name}").into(),
+            },
+            _ => "".into(),
+        });
+    } else {
+        item.set_compact_details("".into());
+        item.set_details(size.into());
+    }
     let (head, tail) = split_name_tail(&snapshot.filename);
     item.set_filename(head.into());
     item.set_filename_tail(tail.into());

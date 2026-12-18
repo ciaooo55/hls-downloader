@@ -10,6 +10,41 @@ use std::path::{Path, PathBuf};
 
 const USER_SHUTDOWN_MARKER_FILENAME: &str = "user-shutdown.marker";
 
+/// Browser exports are staged next to this profile's database, never in Downloads.
+pub fn browser_export_dir(database: &Path) -> Result<PathBuf, String> {
+    let parent = database
+        .parent()
+        .filter(|p| p.is_absolute())
+        .ok_or("缺少接管数据目录")?;
+    let dir = parent.join("browser-exports");
+    if let Ok(meta) = std::fs::symlink_metadata(&dir) {
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt;
+            if meta.file_attributes() & 0x400 != 0 {
+                return Err("接管缓存目录不能是重解析点".into());
+            }
+        }
+        if !meta.is_dir() || meta.is_symlink() {
+            return Err("接管缓存目录无效".into());
+        }
+    }
+    Ok(dir)
+}
+
+pub fn browser_export_id(name: &str) -> Option<&str> {
+    let id = name.strip_suffix(".part")?;
+    let mut parts = id.strip_prefix("handoff-")?.split('-');
+    for _ in 0..3 {
+        let part = parts.next()?;
+        if part.is_empty() || part.len() > 16 || !part.bytes().all(|byte| byte.is_ascii_hexdigit())
+        {
+            return None;
+        }
+    }
+    parts.next().is_none().then_some(id)
+}
+
 pub fn default_v7_database_path() -> PathBuf {
     if let Some(root) = env_override("HLS_V7_DATA_DIR") {
         return root.join("data.db");

@@ -280,53 +280,34 @@ pub(crate) fn bind_confirm_commands(
                                 .confirm_dir_overridden
                                 .store(true, std::sync::atomic::Ordering::Relaxed);
                             item.set_download_dir(path.clone().into());
-                            sync_confirm_save_preview(&item);
                             if let Ok(mut settings) = presenter_settings.lock() {
                                 settings.record_recent_dir(&path);
                                 sync_confirm_selectors(&item, &settings, &path, None);
                             }
-                            clear_confirm_issue(&item);
-                            refresh_confirm_duplicate(&item, &offer_state);
-                            offer_state.disk_space_probe.request(
-                                &item,
-                                current_pending_size(&pending),
-                                false,
-                            );
+                            refresh_confirm_target(&item, &offer_state);
                         }
                         Ok(None) => {}
                         Err(error) => set_confirm_issue(&item, &error, [("", ""), ("", "")]),
                     }
                     return;
                 }
-                "recent_dir" => {
+                "recent_dir" | "dir_edited" | "default_dir" => {
                     if let Some(item) = window.upgrade() {
                         offer_state
                             .confirm_dir_overridden
                             .store(true, std::sync::atomic::Ordering::Relaxed);
-                        sync_confirm_save_preview(&item);
-                        clear_confirm_issue(&item);
-                        refresh_confirm_duplicate(&item, &offer_state);
-                        offer_state.disk_space_probe.request(
-                            &item,
-                            current_pending_size(&pending),
-                            false,
-                        );
-                    }
-                    return;
-                }
-                "dir_edited" => {
-                    if let Some(item) = window.upgrade() {
-                        offer_state
-                            .confirm_dir_overridden
-                            .store(true, std::sync::atomic::Ordering::Relaxed);
-                        sync_confirm_save_preview(&item);
-                        clear_confirm_issue(&item);
-                        refresh_confirm_duplicate(&item, &offer_state);
-                        offer_state.disk_space_probe.request(
-                            &item,
-                            current_pending_size(&pending),
-                            false,
-                        );
+                        if command == "dir_edited" {
+                            sync_recent_dir_index(&item, &item.get_download_dir());
+                        } else if command == "default_dir" {
+                            let dir = hls_client::default_v7_download_dir()
+                                .to_string_lossy()
+                                .into_owned();
+                            item.set_download_dir(dir.clone().into());
+                            if let Ok(settings) = presenter_settings.lock() {
+                                sync_confirm_selectors(&item, &settings, &dir, None);
+                            }
+                        }
+                        refresh_confirm_target(&item, &offer_state);
                     }
                     return;
                 }
@@ -336,107 +317,42 @@ pub(crate) fn bind_confirm_commands(
                     }
                     return;
                 }
-                "filename_edited" => {
-                    if let Some(item) = window.upgrade() {
-                        let current_offer =
-                            pending.lock().ok().and_then(|items| items.front().cloned());
-                        let resource_kind = current_offer
-                            .as_ref()
-                            .map_or(ResourceKind::File, |offer| offer.resource_kind);
-                        let expected_size = current_offer.as_ref().map_or(0, |offer| offer.size);
-                        if let Ok(settings) = presenter_settings.lock() {
-                            sync_confirm_filename_category(
-                                &item,
-                                &settings,
-                                resource_kind,
-                                offer_state
-                                    .confirm_dir_overridden
-                                    .load(std::sync::atomic::Ordering::Relaxed),
-                            );
-                        }
-                        sync_confirm_save_preview(&item);
-                        if let Some(offer) = current_offer.as_ref() {
-                            item.set_resource_meta(
-                                format_resource_meta(offer, &item.get_filename()).into(),
-                            );
-                        }
-                        refresh_confirm_duplicate(&item, &offer_state);
-                        offer_state
-                            .disk_space_probe
-                            .request(&item, expected_size, false);
-                    }
-                    return;
-                }
-                "recheck_duplicate" => {
-                    if let Some(item) = window.upgrade() {
-                        refresh_confirm_duplicate(&item, &offer_state);
-                        offer_state.disk_space_probe.request(
-                            &item,
-                            current_pending_size(&pending),
-                            false,
-                        );
-                    }
-                    return;
-                }
-                "default_dir" | "fix_name" | "shorten" => {
+                "filename_edited" | "fix_name" | "shorten" => {
                     let Some(item) = window.upgrade() else {
                         return;
                     };
-                    let filename = item.get_filename().to_string();
-                    let directory = item.get_download_dir().to_string();
-                    match command.as_str() {
-                        "default_dir" => {
+                    if command == "fix_name" {
+                        item.set_filename(target_check::fix_name(&item.get_filename()).into());
+                    } else if command == "shorten" {
+                        let Some(short) = target_check::shorten_to_fit(
+                            &item.get_download_dir(),
+                            &item.get_filename(),
+                        ) else {
+                            set_confirm_issue(
+                                &item,
+                                "目录太长，无法保留文件类型。请选择较短的保存位置。",
+                                [("选择其他位置", "browse"), ("", "")],
+                            );
+                            return;
+                        };
+                        item.set_filename(short.into());
+                    }
+                    let resource_kind = pending
+                        .lock()
+                        .ok()
+                        .and_then(|items| items.front().map(|offer| offer.resource_kind))
+                        .unwrap_or(ResourceKind::File);
+                    if let Ok(settings) = presenter_settings.lock() {
+                        sync_confirm_filename_category(
+                            &item,
+                            &settings,
+                            resource_kind,
                             offer_state
                                 .confirm_dir_overridden
-                                .store(true, std::sync::atomic::Ordering::Relaxed);
-                            let default_dir = hls_client::default_v7_download_dir()
-                                .to_string_lossy()
-                                .into_owned();
-                            item.set_download_dir(default_dir.clone().into());
-                            if let Ok(settings) = presenter_settings.lock() {
-                                sync_confirm_selectors(&item, &settings, &default_dir, None);
-                            }
-                        }
-                        "fix_name" => item.set_filename(target_check::fix_name(&filename).into()),
-                        "shorten" => {
-                            let Some(short) = target_check::shorten_to_fit(&directory, &filename)
-                            else {
-                                set_confirm_issue(
-                                    &item,
-                                    "目录太长，无法保留文件类型。请选择较短的保存位置。",
-                                    [("选择其他位置", "browse"), ("", "")],
-                                );
-                                return;
-                            };
-                            item.set_filename(short.into());
-                        }
-                        _ => unreachable!(),
+                                .load(std::sync::atomic::Ordering::Relaxed),
+                        );
                     }
-                    if matches!(command.as_str(), "fix_name" | "shorten") {
-                        let resource_kind = pending
-                            .lock()
-                            .ok()
-                            .and_then(|items| items.front().map(|offer| offer.resource_kind))
-                            .unwrap_or(ResourceKind::File);
-                        if let Ok(settings) = presenter_settings.lock() {
-                            sync_confirm_filename_category(
-                                &item,
-                                &settings,
-                                resource_kind,
-                                offer_state
-                                    .confirm_dir_overridden
-                                    .load(std::sync::atomic::Ordering::Relaxed),
-                            );
-                        }
-                    }
-                    sync_confirm_save_preview(&item);
-                    clear_confirm_issue(&item);
-                    refresh_confirm_duplicate(&item, &offer_state);
-                    offer_state.disk_space_probe.request(
-                        &item,
-                        current_pending_size(&pending),
-                        false,
-                    );
+                    refresh_confirm_target(&item, &offer_state);
                     return;
                 }
                 "open_existing" => {
@@ -514,17 +430,14 @@ pub(crate) fn bind_confirm_commands(
                         offer_state
                             .confirm_dir_overridden
                             .store(true, std::sync::atomic::Ordering::Relaxed);
+                        item.set_category_overridden(true);
                         item.set_category(category.into());
                         let dir = settings.directory_for(category);
                         item.set_download_dir(dir.clone().into());
-                        sync_confirm_save_preview(&item);
                         sync_confirm_selectors(&item, &settings, &dir, None);
-                        refresh_confirm_duplicate(&item, &offer_state);
-                        offer_state.disk_space_probe.request(
-                            &item,
-                            current_pending_size(&pending),
-                            false,
-                        );
+                        // 判重时会重新读取设置，先释放分类目录的锁。
+                        drop(settings);
+                        refresh_confirm_target(&item, &offer_state);
                     }
                     return;
                 }

@@ -208,8 +208,6 @@ export component WorkbenchWindow inherits Window {
     in-out property <length> context-y;
     private property <length> tools-x;
     private property <length> tools-y;
-    in-out property <bool> ctrl-down: false;
-    in-out property <bool> shift-down: false;
     in-out property <bool> inspector-open: false;
     out property <bool> inspector-docked: root.inspector-open && root.viewport-width >= 900px;
     private property <length> titlebar-height: root.show-tool-shortcuts ? 40px : 56px;
@@ -254,8 +252,6 @@ export component WorkbenchWindow inherits Window {
     keyboard := FocusScope {
         width: parent.width; height: parent.height;
         key-pressed(event) => {
-            root.ctrl-down = event.modifiers.control;
-            root.shift-down = event.modifiers.shift;
             if root.context-open || root.tools-open {
                 if event.text == Key.Escape {
                     root.context-open = false;
@@ -290,7 +286,6 @@ export component WorkbenchWindow inherits Window {
             if (event.text == " " && !search.has-focus && root.selected-count > 0) { root.key-command("toggle_pause", false, false); return accept; }
             return reject;
         }
-        key-released(event) => { root.ctrl-down = event.modifiers.control; root.shift-down = event.modifiers.shift; return reject; }
 
         VerticalLayout {
             min-width: 0px;

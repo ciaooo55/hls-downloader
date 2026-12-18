@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
 import { isAuthenticationNavigation, isForceTakeoverKey, isLikelyDownloadControl, isLikelyDownloadUrl, isMediaFileUrl, isPlaybackControl, linkOpensNewTab, resolveClickedLinkHref, resolveDownloadTarget, resolveFormDownloadUrl, resolveTakeoverClickModifiers, shouldTrackDownloadIntent } from './clickIntent'
-import { matchesDownloadClick, type DownloadClickIntent } from './resources'
+import { localDownloadIntentUrl, matchesDownloadClick, type DownloadClickIntent } from './resources'
 import { isDirectDownloadLink } from './directLink'
 
 function intent(overrides: Partial<DownloadClickIntent> = {}): DownloadClickIntent {
@@ -15,6 +15,16 @@ function intent(overrides: Partial<DownloadClickIntent> = {}): DownloadClickInte
 }
 
 describe('download click intent', () => {
+  it('keeps local export modifiers on the exact file when a page initiates several downloads', async () => {
+    const href = await localDownloadIntentUrl('blob:https://site.test/a#section')
+    const click = intent({ href, generic: false, controlHint: true, altBypass: true })
+    for (const url of [await localDownloadIntentUrl('blob:https://site.test/b'), 'https://site.test/b.zip']) {
+      expect(matchesDownloadClick(click, { url, tabId: 7, referrer: click.pageUrl }, 10_100)).toBe(false)
+    }
+    const url = await localDownloadIntentUrl('blob:https://site.test/a')
+    expect(matchesDownloadClick(click, { url, tabId: 7 }, 10_100)).toBe(true)
+  })
+
   it('preempts attachment links without taking over ordinary previews or source viewers', () => {
     const page = 'https://github.com/ciaooo55/codex-account-switcher/releases/tag/v0.13.14'
     expect(isDirectDownloadLink('https://github.com/ciaooo55/codex-account-switcher/releases/download/v0.13.14/Codex-Account-Switcher-Portable-0.13.14.exe', page, false)).toBe(true)

@@ -579,6 +579,7 @@ export component FieldLabel inherits Text {
 // TextInput retains native editing/IME; only the text viewport is rectangular.
 export component HotLineEdit inherits Rectangle {
     in property <bool> enabled: true;
+    in property <bool> show-end-when-unfocused: false;
     in property <bool> read-only: false;
     in property <string> placeholder-text;
     in property <InputType> input-type: InputType.text;
@@ -633,7 +634,14 @@ export component HotLineEdit inherits Rectangle {
             }
             input := TextInput {
                 private property <length> scroll-offset: 0px;
-                x: min(0px, max(parent.width - self.width - self.text-cursor-width, self.scroll-offset));
+                private property <length> end-offset: parent.width - self.width - self.text-cursor-width;
+                x: min(0px, max(self.end-offset, self.scroll-offset));
+                changed end-offset => {
+                    if root.show-end-when-unfocused && !self.has-focus { self.scroll-offset = self.end-offset; }
+                }
+                changed has-focus => {
+                    if root.show-end-when-unfocused && !self.has-focus { self.scroll-offset = self.end-offset; }
+                }
                 width: max(parent.width - self.text-cursor-width, self.preferred-width);
                 height: parent.height;
                 enabled: root.enabled; read-only: root.read-only;

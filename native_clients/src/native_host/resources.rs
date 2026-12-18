@@ -1,6 +1,44 @@
 //! Resources.
 
 use super::*;
+use base64::{engine::general_purpose::STANDARD, Engine};
+
+pub(super) fn stage_browser_export(
+    database: &std::path::Path,
+    id: &str,
+    payload: &Map<String, Value>,
+    encoded: &str,
+) -> Result<std::path::PathBuf, String> {
+    if payload.contains_key("local_source_path")
+        || !matches_local_payload_url(&field(payload, "url"))
+        || field(payload, "filename").is_empty()
+        || field(payload, "client_request_id").is_empty()
+    {
+        return Err("网页导出缺少文件信息或包含外部路径".into());
+    }
+    let size = payload
+        .get("size")
+        .and_then(Value::as_u64)
+        .ok_or("缺少文件大小")?;
+    if size > MAX_INLINE_EXPORT_BYTES as u64 || encoded.len() != (size as usize).div_ceil(3) * 4 {
+        return Err("网页导出大小不匹配或超出限制".into());
+    }
+    let bytes = STANDARD.decode(encoded).map_err(|_| "网页导出编码无效")?;
+    if bytes.len() as u64 != size {
+        return Err("网页导出内容不完整".into());
+    }
+    let dir = hls_client::profile_paths::browser_export_dir(database)?;
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    // id comes from next_handoff_id, never from a website or the proposed filename.
+    let path = dir.join(format!("{id}.part"));
+    let mut file = std::fs::File::create_new(&path).map_err(|e| e.to_string())?;
+    if let Err(error) = file.write_all(&bytes).and_then(|_| file.sync_all()) {
+        drop(file);
+        let _ = std::fs::remove_file(&path);
+        return Err(error.to_string());
+    }
+    Ok(path)
+}
 
 impl<B: HostBackend> NativeHostSession<B> {
     pub(super) fn persist_browser_context(

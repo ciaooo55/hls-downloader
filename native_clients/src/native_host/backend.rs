@@ -22,10 +22,11 @@ pub(super) trait HostBackend {
             match envelope.event {
                 CoreEvent::TaskUpdated { snapshot } => return Ok(Some(snapshot)),
                 CoreEvent::Error { code, .. } if code == "task_not_found" => return Ok(None),
+                CoreEvent::Error { message, .. } => return Err(message),
                 _ => {}
             }
         }
-        Ok(None)
+        Err("下载引擎未返回任务状态".into())
     }
 
     fn popup_settings(&mut self) -> Result<PopupSettingsSnapshot, String>;

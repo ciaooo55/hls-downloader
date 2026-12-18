@@ -313,7 +313,7 @@ async fn relay(mut stream: TcpStream, scheme: &str, log: Arc<Mutex<Vec<u16>>>) -
 #[cfg(windows)]
 mod system_tests {
     use super::*;
-    use crate::proxy_tunnel::system::{lookup_candidates, select_route, ProxyInfo};
+    use crate::proxy_tunnel::system::{select_route, ProxyInfo};
 
     fn wide(value: &str) -> Vec<u16> {
         value.encode_utf16().chain(Some(0)).collect()
@@ -425,33 +425,7 @@ mod system_tests {
     }
 
     #[test]
-    fn lookup_candidates_strips_credentials_and_fragments_and_normalizes_schemes() {
-        assert_eq!(
-            lookup_candidates("sftp://user:p@ss@[::1]:2222/dir/file.bin?x=1#frag").unwrap(),
-            vec!["https://[::1]:2222/dir/file.bin?x=1".to_string()]
-        );
-        assert_eq!(
-            lookup_candidates("ftps://u:p@example.com:990/a?b=2#top").unwrap(),
-            vec![
-                "ftp://example.com:990/a?b=2".to_string(),
-                "https://example.com:990/a?b=2".to_string(),
-            ]
-        );
-        assert_eq!(
-            lookup_candidates("sftp://user@example.com?q=1#frag").unwrap(),
-            vec!["https://example.com/?q=1".to_string()]
-        );
-        assert_eq!(
-            lookup_candidates("ftps://example.com").unwrap(),
-            vec![
-                "ftp://example.com/".to_string(),
-                "https://example.com/".to_string(),
-            ]
-        );
-        assert!(lookup_candidates("not-a-url").is_err());
-        assert!(lookup_candidates("sftp://user@/path").is_err());
-        assert!(lookup_candidates("https://evil.example\0.good.example/a").is_err());
-
+    fn select_route_rejects_unterminated_proxy_host() {
         // Host buffer lacking a NUL terminator within MAX_PROXY_HOST_UTF16_UNITS fails closed
         // without over-reading past the bounded scan window.
         let unterminated = vec![u16::from(b'a'); 1030];

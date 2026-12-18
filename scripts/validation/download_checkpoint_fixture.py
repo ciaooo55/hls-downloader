@@ -62,7 +62,7 @@ class RangeHandler(BaseHTTPRequestHandler):
         self.send_header("Accept-Ranges", "bytes")
         self.send_header("Content-Length", str(end - start + 1))
         self.send_header("Content-Type", "application/octet-stream")
-        self.send_header("ETag", '"v7-msi-checkpoint"')
+        self.send_header("ETag", '"v7-download-checkpoint"')
         if status == 206:
             self.send_header("Content-Range", f"bytes {start}-{end}/{PAYLOAD_SIZE}")
         self.end_headers()
@@ -109,7 +109,7 @@ def main() -> int:
             send(ipc, {"type": "store_setting", "request_id": 1, "key": "download_dir", "value": str(downloads)})
             created = send(ipc, {"type": "command", "request_id": 2, "command": {"kind": "create_task", "spec": {
                 "url": f"http://127.0.0.1:{args.origin_port}/fixture.bin", "resource_kind": "file",
-                "title": "MSI checkpoint fixture", "filename": "fixture.bin", "concurrency": 1,
+                "title": "Download checkpoint fixture", "filename": "fixture.bin", "concurrency": 1,
                 "expected_size": PAYLOAD_SIZE,
             }}})
             event = next((item for item in created.get("events", []) if item.get("event", {}).get("kind") == "task_created"), None)

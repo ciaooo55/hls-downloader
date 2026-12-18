@@ -1135,6 +1135,20 @@ fn ui_accept_updates_handoff_status_with_task_fields() {
         .as_str()
         .unwrap()
         .starts_with("task-"));
+    let task_id = status["handoff"]["task_id"].as_str().unwrap();
+    session
+        .core
+        .handle(CoreCommand::TaskAction {
+            task_id: task_id.into(),
+            action: "delete".into(),
+        })
+        .unwrap();
+    let removed = session
+        .dispatch(&json!({"op": "handoff_status", "handoff_id": id}))
+        .unwrap();
+    assert_eq!(removed["handoff"]["status"], "accepted");
+    assert_eq!(removed["handoff"]["task_id"], task_id);
+    assert_eq!(removed["handoff"]["task_missing"], true);
 }
 
 #[test]
@@ -1212,6 +1226,33 @@ fn browser_offer_rejects_javascript_and_file_urls() {
         session.core.local().latest_sequence(),
         sequence_before_invalid
     );
+}
+
+#[test]
+fn inline_browser_export_checks_bytes_and_never_uses_a_page_supplied_path() {
+    let temp = tempfile::tempdir().unwrap();
+    let database = temp.path().join("data.db");
+    let id = next_handoff_id();
+    let mut resource = json!({
+        "url":"blob:https://site.test/opaque", "size":3, "filename":"../AGENTS.md",
+        "client_request_id":"export:1"
+    });
+    let stage = |resource: &Value, content: &str| {
+        stage_browser_export(&database, &id, resource.as_object().unwrap(), content)
+    };
+    assert!(stage(&resource, "QQ==").is_err());
+    assert!(stage(&resource, "!!!!").is_err());
+    let path = stage(&resource, "QUJD").unwrap();
+    assert_eq!(
+        path,
+        temp.path()
+            .join("browser-exports")
+            .join(format!("{id}.part"))
+    );
+    assert!(stage(&resource, "REVG").is_err());
+    assert_eq!(std::fs::read(&path).unwrap(), b"ABC");
+    resource["local_source_path"] = json!(path);
+    assert!(stage(&resource, "QUJD").is_err());
 }
 
 #[test]

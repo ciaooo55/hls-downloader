@@ -209,11 +209,23 @@ def run(args):
                                                               ('image', ''), ('export', '')])
                             + '<a id="redirect" href="/redirect">redirect</a><br>'
                             + '<a id="opaque" href="/opaque">opaque</a><br>'
+                            + """<button id="scripted" onclick="const a=document.createElement('a');
+                                 a.href='/AGENTS.md';a.download='AGENTS.md';a.click()">Download</button>"""
+                            + """<button id="blob-export" onclick="const a=document.createElement('a');
+                                 const file=window.URL.createObjectURL(new Blob(['A'.repeat(3789)]));
+                                 const previews=Array.from({length:16},()=>window.URL.createObjectURL(new Blob(['preview'])));
+                                 a.download='generated.md';a.href=file+'#export';
+                                 setTimeout(()=>{a.click();window.URL.revokeObjectURL(file);
+                                   previews.forEach(url=>window.URL.revokeObjectURL(url))},2000)">Download</button>"""
                             + '<form action="/form.bin" method="post"><input name="token" value="one-use">'
                             + '<button id="form" type="submit">POST download</button></form>'
                             + f'<a id="public" href="{PUBLIC_URL}">GitHub EXE (never executed)</a>').encode()
                     self.send_response(200)
                     self.send_header('Content-Type', 'text/html; charset=utf-8')
+                elif self.path == '/AGENTS.md':
+                    body = b'# sample\n' * 420
+                    self.send_response(200)
+                    self.send_header('Content-Type', 'text/plain')
                 elif self.path == '/redirect':
                     self.send_response(302)
                     self.send_header('Location', '/redirected.bin')
@@ -421,6 +433,10 @@ def run(args):
                             record(name + '-' + kind + '-same-handoff', {**identity, 'handoff_id': handoff['id']})
                     source = Path(handoff['offer']['local_source_path']) if handoff['offer'].get('local_source_path') else None
                     source_bytes = source.read_bytes() if source else None
+                    if name == 'blob-export':
+                        assert source_bytes == b'A' * 3789 and source.parent.name == 'browser-exports'
+                        assert handoff['filename'] == 'generated.md'
+                        assert_no_browser_download(name + '-before-decision')
                     if name == 'form':
                         assert source is not None, 'POST download must retain the original browser response'
                     if source:
@@ -464,7 +480,7 @@ def run(args):
                             assert output.stat().st_size == asset['size'], asset['size']
                             expected_hash = asset['digest'].removeprefix('sha256:')
                         else:
-                            expected = IMAGE_PAYLOAD if name == 'image' else JSON_PAYLOAD if name == 'export' else PAYLOAD
+                            expected = {'image': IMAGE_PAYLOAD, 'export': JSON_PAYLOAD, 'blob-export': b'A' * 3789}.get(name, PAYLOAD)
                             expected_hash = hashlib.sha256(expected).hexdigest()
                         assert hashlib.sha256(output.read_bytes()).hexdigest() == expected_hash
                         record(name + '-Core-output', {'bytes': output.stat().st_size, 'sha256': expected_hash})
@@ -475,6 +491,14 @@ def run(args):
                                      ('opaque', 'opaque.bin'), ('stream', 'stream.bin'),
                                      ('image', 'image.png'), ('export', 'export.json')]:
                     accepted_case(name, suffix)
+                if args.browser == 'firefox':
+                    events = browser_state()['events']
+                    accepted_case('scripted', 'AGENTS.md', reject=True)
+                    assert browser_state()['events'] == events, 'Firefox created a scripted download before the decision'
+                    assert not any(row['path'] == '/AGENTS.md' for row in requests), 'Browser fetched a rejected file'
+                events = browser_state()['events']
+                accepted_case('blob-export', 'generated.md')
+                assert browser_state()['events'] == events, 'Blob export opened the browser downloads panel'
                 accepted_case('form', 'post-original.bin')
                 assert sum(row['path'] == '/form.bin' for row in requests) == 1, 'One-use POST was replayed'
                 record('POST-original-response-never-replayed', True)

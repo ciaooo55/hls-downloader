@@ -1,9 +1,11 @@
 import { findEarlyBrowserTakeoverByUrl, validDownloadIdentity, type EarlyBrowserTakeover } from '../lib/takeover'
 import { browser } from 'wxt/browser'
+import { isCompletedTask, sendStateFromHandoff, sendStatePriority } from '../lib/downloadSendState'
 import { downloadSelectionKey, isGenericMediaName, localDownloadIntentUrl } from '../lib/resources'
 import { MEDIA_PUSH_COPY, mediaPushRequestId, resolveMediaPushResource, SPLIT_AUDIO_PUSH_ERROR, type MediaPushKind } from '../lib/mediaPush'
 import { isSniffCurrentPageCommand, openMediaPanelCommandDispatch, shouldAggregateTabMedia } from '../lib/sniffCommand'
 import { NativeBridge, NativeBridgeError, NativeHostError, isDefiniteUnsentNativeError, type NativePortLike } from '../lib/nativeBridge'
+import { MAX_EXPORT_BYTES } from '../lib/localExport'
 import { boundedConfidence, canonicalMediaUrl, capturedRequestIdentity, classifyDownload, classifyPlaybackSource, classifyResource, compactResources, isConcreteDownloadMime, isPlayableMediaName, isShortLivedMediaSignatureUsable, isSiteHostExcluded, mergeResources, normalizeHost, pageIdentity, pageResourceKey, pruneExpiredResources, replayableRequestHeaders, resourceBelongsToFrame, resourceFingerprint, resourceId, resourceRequestIdentity, shouldTakeover, stripCookieHeaders, stripHeadersForRenderer, suggestedResourceFilename, usesShortLivedMediaSignature, type DownloadClickIntent, type MediaResource } from '../lib/resources'
 import { RequestChainStore, replayablePostRequest, requestHeader, responseHeader, responseIdentity, type RequestChain, type DownloadLike } from '../lib/requestChain'
 import { browserCleanupAction, canContinueTakeover, canResumeBrowserDownload, desktopAcceptedHandoff, localFileTaskReadiness, handoffTerminalStatus, type BrowserHandoffPayload } from '../lib/takeover'
@@ -17,7 +19,7 @@ import {
   type PausedHandoffFollowUp,
   stepPausedHandoffFollowUp,
 } from '../lib/pausedHandoffFollowups'
-import { HANDOFF_SUPPRESSION_STORAGE_KEY, isHandoffSuppressed, normalizeHandoffSuppressions } from '../lib/handoffSuppression'
+import { HANDOFF_SUPPRESSION_STORAGE_KEY, isHandoffSuppressed, normalizeHandoffSuppressions, type HandoffSuppression } from '../lib/handoffSuppression'
 import { createRecurringAlarm, filenameDeterminationEvent, requestHeaderExtraInfo } from '../lib/browserCapabilities'
 import { isSafeInspectionTarget } from '../lib/manifestInspection'
 import { inspectHlsResource } from '../lib/hlsInspection'
@@ -29,7 +31,7 @@ import { cookieHeaderForUrl, cookieHeadersEquivalent, cookiePermissionAllows, no
 import { cookieRecordsFor, cookiesFor, tabHasCookiesForUrl } from '../lib/browserCookieAccess'
 import { detectBrowserFamily, stableBrowserClientId } from '../lib/browserClient'
 import { isEarlyDirectDownloadResponse, type ObservedDownloadResource } from '../lib/directResponse'
-import { canAccelerateBrowserDownload, clickIntentPollsForKind, earlyTakeoverRequiresClick } from '../lib/fileTakeover'
+import { canAccelerateBrowserDownload, clickIntentPollsForKind, earlyTakeoverRequiresClick, looksSingleUseAuthorizedDownload } from '../lib/fileTakeover'
 import { isDirectDownloadLink } from '../lib/directLink'
 import { ClickIntentStore } from '../lib/clickIntentStore'
 import { TakeoverSettingsSync } from '../lib/takeoverSettingsSync'
@@ -534,7 +536,7 @@ async function continueLocalDownloadHandoffs(immediateDownloadId?: number): Prom
           await persistLocalDownloads()
           continue
         }
-        await rememberHandoffSuppression((handoff as any).suppression)
+        await rememberHandoffSuppression(handoff.suppression)
         if (readiness === 'safe-to-remove' && !await removeBrowserDownload(item)) {
           record.cleanupAttempts = (record.cleanupAttempts || 0) + 1
           if (record.cleanupAttempts < 6) {
@@ -601,6 +603,7 @@ let nativeBridge: NativeBridge | null = null
 let takeoverSettingsSync: TakeoverSettingsSync | null = null
 const inspectedAdaptive = new InspectionCache()
 const resourceSessionStore = new SessionListStore<MediaResource>(browser.storage.session)
+const suppressionStore = new SessionListStore<HandoffSuppression>(browser.storage.local)
 let browserClientIdPromise: Promise<string> | null = null
 const HANDOFF_TRACKER_STORAGE_KEY = 'handoff-tracker-v1'
 
@@ -614,13 +617,10 @@ interface TrackedHandoff {
   browserRequestId?: string
   status: string
   checkedAt: number
+  completedAt?: number
   failures: number
   presentation?: string
-  suppression?: unknown
   taskStatus?: string
-  taskStage?: string
-  taskDownloadedBytes?: number
-  taskTotalBytes?: number
   taskErrorCode?: string
 }
 
@@ -867,12 +867,8 @@ async function rememberHandoffSuppression(value: unknown, kind?: MediaResource['
   if (!value || typeof value !== 'object') return
   const rule = normalizeHandoffSuppressions([kind ? { ...value, kind } : value], 1)[0]
   if (!rule) return
-  const stored = await browser.storage.local.get(HANDOFF_SUPPRESSION_STORAGE_KEY)
-  const current = normalizeHandoffSuppressions(stored[HANDOFF_SUPPRESSION_STORAGE_KEY])
-  const next = [rule, ...current.filter(item => item.host !== rule.host || item.kind !== rule.kind)]
-  await browser.storage.local.set({
-    [HANDOFF_SUPPRESSION_STORAGE_KEY]: normalizeHandoffSuppressions(next),
-  })
+  await suppressionStore.update(HANDOFF_SUPPRESSION_STORAGE_KEY, current =>
+    normalizeHandoffSuppressions([rule, ...current]))
 }
 
 function hydrateHandoffTracker(): Promise<void> {
@@ -900,13 +896,10 @@ async function restoreHandoffTracker(): Promise<void> {
       browserRequestId: typeof item.browserRequestId === 'string' ? item.browserRequestId : undefined,
       status: String(item.status || 'pending'),
       checkedAt: Number(item.checkedAt || 0),
+      completedAt: item.completedAt,
       failures: Math.max(0, Number(item.failures || 0)),
       presentation: typeof item.presentation === 'string' ? item.presentation : undefined,
-      suppression: item.suppression,
       taskStatus: typeof item.taskStatus === 'string' ? item.taskStatus : undefined,
-      taskStage: typeof item.taskStage === 'string' ? item.taskStage : undefined,
-      taskDownloadedBytes: Number.isFinite(Number(item.taskDownloadedBytes)) ? Math.max(0, Number(item.taskDownloadedBytes)) : undefined,
-      taskTotalBytes: Number.isFinite(Number(item.taskTotalBytes)) ? Math.max(0, Number(item.taskTotalBytes)) : undefined,
       taskErrorCode: typeof item.taskErrorCode === 'string' ? item.taskErrorCode : undefined,
     })
   }
@@ -918,30 +911,42 @@ function updateTrackedHandoff(target: TrackedHandoff, handoff: BrowserHandoffPay
   target.checkedAt = Date.now()
   target.failures = 0
   target.presentation = typeof handoff.presentation === 'string' ? handoff.presentation : target.presentation
-  target.suppression = (handoff as BrowserHandoffPayload & { suppression?: unknown }).suppression
+  if (handoff.task_missing && handoff.task_id && target.status === 'accepted') {
+    target.taskStatus = 'deleted'
+    target.completedAt = undefined
+    target.taskErrorCode = undefined
+    return
+  }
   target.taskStatus = typeof handoff.task_status === 'string' ? handoff.task_status : target.taskStatus
-  target.taskStage = typeof handoff.task_stage === 'string' ? handoff.task_stage : target.taskStage
-  target.taskDownloadedBytes = Number.isFinite(Number(handoff.task_downloaded_bytes))
-    ? Math.max(0, Number(handoff.task_downloaded_bytes))
-    : target.taskDownloadedBytes
-  target.taskTotalBytes = Number.isFinite(Number(handoff.task_total_bytes))
-    ? Math.max(0, Number(handoff.task_total_bytes))
-    : target.taskTotalBytes
-  target.taskErrorCode = typeof handoff.task_error_code === 'string' ? handoff.task_error_code : target.taskErrorCode
+  if (isCompletedTask(target)) target.completedAt ??= target.checkedAt
+  else target.completedAt = undefined
+  if ('task_error_code' in handoff) {
+    target.taskErrorCode = typeof handoff.task_error_code === 'string' ? handoff.task_error_code : undefined
+  }
+}
+
+function needsTaskRefresh(item: TrackedHandoff): boolean {
+  return item.status === 'accepted'
+    && !['canceled', 'cancelled', 'deleted'].includes(String(item.taskStatus || '').toLowerCase())
+}
+
+// 已接受只表示交接结束，长时间下载仍需在下次打开弹窗时回查。
+function handoffRetentionPriority(item: TrackedHandoff): number {
+  if (!handoffTerminalStatus(item.status)) return 2
+  return item.taskStatus && !isCompletedTask(item) && trackedHandoffPriority(item) === 2 ? 1 : 0
 }
 
 function pruneTrackedHandoffs(now = Date.now()): void {
   for (const [id, item] of trackedHandoffs) {
-    if (handoffTerminalStatus(item.status) && item.checkedAt > 0
-      && now - item.checkedAt > TRACKED_HANDOFF_RETENTION_MS) {
+    const retainedSince = item.completedAt ?? item.checkedAt
+    if (!handoffRetentionPriority(item) && retainedSince > 0
+      && now - retainedSince > TRACKED_HANDOFF_RETENTION_MS) {
       trackedHandoffs.delete(id)
     }
   }
   if (trackedHandoffs.size <= MAX_TRACKED_HANDOFFS) return
   const candidates = [...trackedHandoffs.entries()].sort((left, right) => {
-    const leftTerminal = handoffTerminalStatus(left[1].status) ? 0 : 1
-    const rightTerminal = handoffTerminalStatus(right[1].status) ? 0 : 1
-    return leftTerminal - rightTerminal
+    return handoffRetentionPriority(left[1]) - handoffRetentionPriority(right[1])
       || (left[1].checkedAt || 0) - (right[1].checkedAt || 0)
   })
   for (const [id] of candidates.slice(0, trackedHandoffs.size - MAX_TRACKED_HANDOFFS)) {
@@ -951,7 +956,9 @@ function pruneTrackedHandoffs(now = Date.now()): void {
 
 async function persistHandoffTracker(): Promise<void> {
   pruneTrackedHandoffs()
-  const values = [...trackedHandoffs.values()].slice(-24)
+  // 保留原有的最近 24 条记录，并让更早的待确认和下载中任务一并跨后台休眠恢复。
+  const values = [...trackedHandoffs.values()].filter((item, index) =>
+    index >= trackedHandoffs.size - 24 || handoffRetentionPriority(item) > 0)
   await browser.storage.session.set({ [HANDOFF_TRACKER_STORAGE_KEY]: values }).catch(() => undefined)
 }
 
@@ -971,9 +978,7 @@ function sameTrackedHandoffTarget(
   if (target.selectionKey && tracked.selectionKey) {
     return tracked.selectionKey === target.selectionKey
   }
-  if (target.resourceId && tracked.resourceId && tracked.resourceId === target.resourceId) {
-    return !target.selectionKey || !tracked.selectionKey || tracked.selectionKey === target.selectionKey
-  }
+  if (target.resourceId && tracked.resourceId === target.resourceId) return true
   if (target.url && tracked.url) {
     if (tracked.url === target.url) return true
     const kind = target.kind || classifyResource(target.url) || classifyResource(tracked.url) || 'file'
@@ -982,32 +987,14 @@ function sameTrackedHandoffTarget(
   return false
 }
 
-function isSupersededTerminalHandoff(tracked: TrackedHandoff, forceResend = false): boolean {
-  if (forceResend) return tracked.status !== 'pending'
-  if (['canceled', 'rejected', 'expired', 'failed'].includes(tracked.status)) return true
-  if (tracked.presentation === 'failed' || tracked.presentation === 'fallback') return true
-  if (tracked.status === 'accepted') {
-    const taskStatus = String(tracked.taskStatus || '').toLowerCase()
-    const errorCode = String(tracked.taskErrorCode || '').toLowerCase()
-    return ['canceled', 'cancelled', 'failed', 'error', 'unsupported', 'paused', 'stopped', 'refresh_armed', 'arm_task_refresh', 'waiting_refresh'].includes(taskStatus)
-      || ['refresh_armed', 'arm_task_refresh', 'waiting_refresh'].includes(errorCode)
-  }
-  return false
-}
-
+// 后台还要处理不会出现在弹窗列表中的已删除任务和交接失败记录。
 function trackedHandoffPriority(tracked: TrackedHandoff): number {
-  if (['canceled', 'rejected', 'expired', 'failed'].includes(tracked.status)) return 0
   if (tracked.presentation === 'failed' || tracked.presentation === 'fallback') return 0
-  if (tracked.status === 'accepted') {
-    const taskStatus = String(tracked.taskStatus || '').toLowerCase()
-    const errorCode = String(tracked.taskErrorCode || '').toLowerCase()
-    if (taskStatus === 'canceled' || taskStatus === 'cancelled') return 0
-    if (['refresh_armed', 'arm_task_refresh', 'waiting_refresh'].includes(taskStatus)
-      || ['refresh_armed', 'arm_task_refresh', 'waiting_refresh'].includes(errorCode)) return 0
-    if (['failed', 'error', 'paused', 'stopped', 'unsupported'].includes(taskStatus)) return 1
-    return 2
-  }
-  return 3
+  const taskStatus = String(tracked.taskStatus || '').toLowerCase()
+  if (tracked.status === 'accepted' && taskStatus === 'deleted') return 0
+  const state = sendStateFromHandoff(tracked)
+  if (state === 'queued' && taskStatus === 'unsupported') return 1
+  return sendStatePriority(state)
 }
 
 function evictSupersededTrackedHandoffs(
@@ -1019,7 +1006,7 @@ function evictSupersededTrackedHandoffs(
   for (const [existingId, existing] of trackedHandoffs) {
     if (existingId === keepId) continue
     if (!sameTrackedHandoffTarget(existing, target)) continue
-    if (isSupersededTerminalHandoff(existing, forceResend)) {
+    if (forceResend ? existing.status !== 'pending' : trackedHandoffPriority(existing) < 2) {
       trackedHandoffs.delete(existingId)
       evicted = true
     }
@@ -1064,10 +1051,22 @@ async function trackHandoff(handoffId: string, resource?: MediaResource, selecti
     failures: 0,
   }
   trackedHandoffs.set(id, tracked)
-  pruneTrackedHandoffs()
   scheduleHandoffPoll()
   await persistHandoffTracker()
   return tracked
+}
+
+async function recordHandoffStatus(item: TrackedHandoff, handoff: BrowserHandoffPayload, receiptId?: string) {
+  const wasTerminal = handoffTerminalStatus(item.status)
+  updateTrackedHandoff(item, handoff)
+  if (!handoffTerminalStatus(item.status)) return
+  // 重新核对旧回执不能覆盖用户后来恢复的站点设置。
+  if (!wasTerminal) await rememberHandoffSuppression(handoff.suppression, item.kind)
+  const requestId = receiptId || handoff.client_request_id
+  if (requestId) {
+    await directOfferStore.update(DIRECT_OFFERS_STORAGE_KEY,
+      current => current.filter(record => record.clientRequestId !== requestId)).catch(() => undefined)
+  }
 }
 
 async function pollTrackedHandoffs(): Promise<void> {
@@ -1082,26 +1081,13 @@ async function pollTrackedHandoffs(): Promise<void> {
   try {
     const response = await native({ op: 'handoff_status', handoff_id: next.id }, 2_500)
     if (!response?.ok || !response.handoff?.id) throw new Error(response?.error || '无法读取下载确认状态')
-    const handoff = response.handoff
-    const status = String(handoff?.status || 'pending')
-    updateTrackedHandoff(next, handoff || {})
-    if (handoffTerminalStatus(status)) {
-      await rememberHandoffSuppression(handoff?.suppression, next.kind)
-      const clientRequestId = String(handoff?.client_request_id || '')
-      if (clientRequestId) {
-        await directOfferStore.update(
-          DIRECT_OFFERS_STORAGE_KEY,
-          current => current.filter(item => item.clientRequestId !== clientRequestId),
-        ).catch(() => undefined)
-      }
-    }
+    await recordHandoffStatus(next, response.handoff)
   } catch {
     next.checkedAt = Date.now()
     next.failures += 1
     next.status = 'connection_lost'
   } finally {
     handoffTrackerPolling = false
-    pruneTrackedHandoffs()
     await persistHandoffTracker()
     const pending = [...trackedHandoffs.values()].filter(item => !handoffTerminalStatus(item.status))
     if (pending.length) {
@@ -1112,22 +1098,15 @@ async function pollTrackedHandoffs(): Promise<void> {
   }
 }
 
-async function handoffStatus(handoffId: string): Promise<{ ok: true, handoff: TrackedHandoff }> {
-  const handoff = await trackHandoff(handoffId)
-  return { ok: true, handoff: { ...handoff } }
-}
-
-async function waitForHandoffResolution(handoffId: string): Promise<TrackedHandoff> {
+async function waitForHandoffResolution(handoffId: string): Promise<boolean> {
   const deadline = Date.now() + 125_000
-  await trackHandoff(handoffId)
-  while (Date.now() < deadline) {
-    const current = await handoffStatus(handoffId)
-    if (handoffTerminalStatus(current.handoff.status)) return current.handoff
+  const current = await trackHandoff(handoffId)
+  // 重发会替换旧记录，等待旧回执时不能把它重新插入队列。
+  while (trackedHandoffs.get(handoffId) === current && Date.now() < deadline) {
+    if (handoffTerminalStatus(current.status)) return true
     await new Promise(resolve => setTimeout(resolve, 450))
   }
-  // This is only a local polling timeout, not a Core-confirmed expiry. Keep it
-  // non-terminal so browser recovery cannot race an accepted desktop task.
-  return { id: handoffId, resourceId: '', status: 'connection_lost', checkedAt: Date.now(), failures: 0 }
+  return false
 }
 
 function schedulePausedFollowUpAccelerator(delay: number): void {
@@ -1948,6 +1927,25 @@ async function resourcePayload(
   }
 }
 
+// 核对不能走普通下载分支：原请求可能已经被接受，普通点击此时会创建新的交接。
+async function recheckDownload(resource: MediaResource) {
+  await hydrateHandoffTracker()
+  const selectionKey = downloadSelectionKey(resource)
+  const digest = await localDownloadIntentUrl(`${resource.tabId ?? -1}:${resourceFingerprint(resource)}`)
+  const receipt = (await directOfferStore.read(DIRECT_OFFERS_STORAGE_KEY)).find(item => item.key === digest)
+  const tracked = [...trackedHandoffs.values()].reverse().find(item =>
+    sameTrackedHandoffTarget(item, { tabId: resource.tabId, resourceId: resource.id, selectionKey, url: resource.url, kind: resource.kind }))
+  if (!receipt && !tracked) return { ok: false, error: '找不到原下载请求，请先在主程序中核对任务再重试' }
+  const query = receipt ? { client_request_id: receipt.clientRequestId } : { handoff_id: tracked!.id }
+  const response = await native({ op: 'handoff_status', ...query }, 2_500)
+  if (!response?.ok || !response.handoff?.id) return uncertainOffer(receipt?.clientRequestId || '')
+  const entry = await trackHandoff(response.handoff.id, resource, selectionKey)
+  await recordHandoffStatus(entry, response.handoff, receipt?.clientRequestId)
+  await persistHandoffTracker()
+  if (entry.taskStatus === 'deleted') return { ok: false, error: '原任务已从主程序中删除，可以重新下载' }
+  return response
+}
+
 async function requestDownload(
   resource: MediaResource,
   chain?: RequestChain,
@@ -1972,7 +1970,7 @@ async function requestDownload(
     const previous = await native({ op: 'handoff_status', handoff_id: pending.id })
     if (!previous?.ok) throw new Error(previous?.error || '无法读取下载确认状态')
     updateTrackedHandoff(pending, previous.handoff || {})
-    if (handoffTerminalStatus(pending.status)) await rememberHandoffSuppression(pending.suppression, pending.kind ?? resource.kind)
+    if (handoffTerminalStatus(pending.status)) await rememberHandoffSuppression(previous.handoff?.suppression, pending.kind ?? resource.kind)
     await persistHandoffTracker()
     if (pending.status === 'pending') return previous
   }
@@ -2085,7 +2083,7 @@ async function requestDownload(
             current => current.filter(item => item.clientRequestId !== response.client_request_id)).catch(() => undefined)
         }
       } else void waitForHandoffResolution(String(response.handoff.id)).then(resolved => {
-        if (handoffTerminalStatus(resolved.status)) {
+        if (resolved) {
           if (activeDownloadOffers.get(key) === request) activeDownloadOffers.delete(key)
           return directOfferStore.update(DIRECT_OFFERS_STORAGE_KEY,
             current => current.filter(item => item.clientRequestId !== response.client_request_id))
@@ -2806,7 +2804,7 @@ async function prepareFirefoxFileRequest(details: any, chain: RequestChain) {
     // Pointerdown/click deduplication can leave a second navigation without a
     // fresh intent. Existing ownership still applies, including after reload.
     if (!intent) return browserFallback()
-    if (!intent.ctrlForce && config.minimumBytes > 0) {
+    if (looksSingleUseAuthorizedDownload(details.url) || (!intent.ctrlForce && config.minimumBytes > 0)) {
       await clickIntentStore.remember(intent)
       return browserFallback()
     }
@@ -3496,6 +3494,54 @@ export default defineBackground(() => {
   })
 
   browser.runtime.onMessage.addListener((message, sender, sendResponse) => {
+    if (message?.type === 'intercept-local-export' || message?.type === 'check-local-export') {
+      const fallback = { browserFallback: true }
+      const tabId = sender.tab?.id
+      void (async () => {
+        if (!validDownloadIdentity(tabId) || !sender.url || !/^https?:/i.test(sender.url)) return fallback
+        const requestId = message.requestId
+        if (typeof requestId !== 'string' || !/^export:[a-f0-9]{32}$/.test(requestId)) return fallback
+        const checkReceipt = async (refused: boolean) => {
+          const receipt = await native({ op: 'handoff_status', client_request_id: requestId }, 2_500).catch(() => null)
+          if (desktopAcceptedHandoff(receipt)) return { ok: true }
+          if (refused && receipt?.ok && !receipt.handoff) return fallback
+          const uncertain = uncertainOffer(requestId)
+          void reportDownloadError(tabId, uncertain.error)
+          return uncertain
+        }
+        if (message.type === 'check-local-export') return checkReceipt(false)
+        const { url, encoded, size, filename, mimeType } = message
+        if (typeof url !== 'string' || typeof encoded !== 'string' || typeof filename !== 'string'
+          || !Number.isSafeInteger(size) || size < 0 || size > MAX_EXPORT_BYTES
+          || encoded.length !== Math.ceil(size / 3) * 4
+          || !(url === 'data:application/octet-stream,'
+            || (url.startsWith('blob:') && new URL(url).origin === new URL(sender.url).origin))) return fallback
+        const pageUrl = await topLevelPageUrl(tabId, sender.url)
+        const ctrlForce = message.ctrlForce === true
+        const config = await settings()
+        if (!shouldTakeover({ ...config, url, sourcePageUrl: pageUrl, size, ctrlForce, explicitClick: true,
+          localBrowserDownload: true }) || (!ctrlForce && (size < config.minimumBytes
+          || isHandoffSuppressed(config.suppressions, pageUrl, 'file')))) return fallback
+        const ping = await native({ op: 'ping', interactive: true }, 1_500)
+        if (!ping?.ok || !(ping.inline_export_max_bytes > 0 && size <= ping.inline_export_max_bytes)
+          || (!ctrlForce && (ping.takeover_enabled === false || size < ping.takeover_minimum_bytes))) return fallback
+        let response
+        try {
+          response = await native({
+            op: 'offer_local_file', export_base64: encoded, explicit_user_action: ctrlForce,
+            resource: { url, filename: filename || 'download', size, mime_type: mimeType,
+              resource_kind: 'file', source_page_url: pageUrl, client_request_id: requestId,
+              evidence: ['browser_inline_export'] },
+          })
+        } catch (error) {
+          if (isDefiniteUnsentNativeError(error)) return fallback
+        }
+        if (desktopAcceptedHandoff(response)) return { ok: true }
+        // Even a failed presenter launch may follow a durable admission.
+        return checkReceipt(response?.ok === false && !response.transport_error && !response.handoff?.id)
+      })().then(sendResponse, () => sendResponse(fallback))
+      return true
+    }
     if (message?.type === 'intercept-download-link') {
       const href = String(message.href || '')
       const pageUrl = String(sender.url || sender.tab?.url || '')
@@ -3559,6 +3605,13 @@ export default defineBackground(() => {
         })
       }
       return
+    }
+    if (import.meta.env.FIREFOX && message?.type === 'scripted-download-target') {
+      void clickIntentStore.bindDownloadTarget({
+        href: String(message.href || ''), filename: String(message.filename || ''),
+        pageUrl: String(message.pageUrl || ''), tabId: sender.tab?.id, frameId: sender.frameId,
+      }).then(() => sendResponse({ ok: true }), () => sendResponse({ ok: false }))
+      return true
     }
     if (message?.type === 'click-intent') {
       // Keep the MV3 worker alive until the intent is durable. Without an
@@ -3662,13 +3715,13 @@ export default defineBackground(() => {
       const pageSender = /^https?:\/\//i.test(String(sender.url || ''))
       // 插件加载前已播放或命中缓存的媒体可能没有响应链；用户主动点击仍应直接交给 NativeHost 冷启动/唤醒 Core。
       void resolveTrustedActionResource(message.resource, pageSender)
-        .then(resource => requestDownload(resource, undefined, {
+        .then(resource => message.recheck ? recheckDownload(resource) : requestDownload(resource, undefined, {
           allowUnverified: true,
           explicitUserAction: true,
           ...(message.forceResend ? { forceResend: true } : {}),
         }))
         .then(response => sendResponse(response))
-        .catch(error => sendResponse({ ok: false, error: errorText(error) }))
+        .catch(error => sendResponse({ ok: false, ownership_uncertain: Boolean(message.recheck), error: errorText(error) }))
       return true
     }
     if (message?.type === 'download-batch') {
@@ -3738,40 +3791,50 @@ export default defineBackground(() => {
         .catch(error => sendResponse({ ok: false, error: errorText(error) }))
       return true
     }
+    if (message?.type === 'restore-site-prompts') {
+      if (!sender.url?.startsWith(browser.runtime.getURL('')) || !message.host) return false
+      void suppressionStore.update(HANDOFF_SUPPRESSION_STORAGE_KEY, current =>
+        normalizeHandoffSuppressions(current).filter(rule => rule.host !== message.host))
+        .then(() => sendResponse({ ok: true }))
+        .catch(error => sendResponse({ ok: false, error: errorText(error) }))
+      return true
+    }
     if (message?.type === 'download-states') {
       // 弹窗重开时按交接 ID 恢复每个资源的真实状态（优先返回活跃/最新交接，避免旧取消/失败覆盖重试）。
-      // 对已接受的活跃/可恢复交接同步回查一次 Core，确保完成、失败、取消和刷新地址解锁实时生效。
+      // 已完成的任务也可能在桌面被删除。仅在打开弹窗时回查，且不延长原保留时间。
       if (sender.tab) return false
       const tabId = Number(message.tabId ?? -1)
       void (async () => {
         await hydrateHandoffTracker()
-        const tabItems = [...trackedHandoffs.values()].filter(item => item.tabId === tabId)
         const now = Date.now()
-        const staleAccepted = tabItems
-          .filter(item => item.status === 'accepted'
-            && !['done', 'completed', 'canceled', 'cancelled'].includes(String(item.taskStatus || '').toLowerCase())
-            && now - item.checkedAt >= 1_000)
-          .slice(0, 8)
-        if (staleAccepted.length > 0 && nativeBridge) {
-          let changed = false
-          await Promise.all(staleAccepted.map(async item => {
-            try {
-              const response = await native({ op: 'handoff_status', handoff_id: item.id }, 1_500)
-              if (response?.ok && response.handoff?.id) {
-                updateTrackedHandoff(item, response.handoff)
-                changed = true
-              }
-            } catch {
-              // Core 离线时保留已有缓存状态，不误判失败。
+        pruneTrackedHandoffs(now)
+        const staleAccepted = [...trackedHandoffs.values()]
+          .filter(item => item.tabId === tabId && needsTaskRefresh(item))
+          .sort((left, right) => Number(isCompletedTask(left)) - Number(isCompletedTask(right))
+            || left.checkedAt - right.checkedAt)
+        // Native Host 串行处理。共享刷新预算，优先查询上次没轮到的任务。
+        let changed = false
+        for (const item of staleAccepted) {
+          const remaining = now + 1_500 - Date.now()
+          if (!nativeBridge || remaining <= 0) break
+          if (trackedHandoffs.get(item.id) !== item || item.checkedAt > now - 1_000) continue
+          if (isCompletedTask(item)) item.completedAt ??= item.checkedAt || now
+          // 单条失败也要轮到后续记录，保留最后一次来自 Core 的任务状态。
+          item.checkedAt = Date.now()
+          changed = true
+          try {
+            const response = await native({ op: 'handoff_status', handoff_id: item.id }, remaining)
+            if (response?.ok && response.handoff?.id === item.id) {
+              updateTrackedHandoff(item, response.handoff)
             }
-          }))
-          if (changed) {
-            pruneTrackedHandoffs()
-            await persistHandoffTracker().catch(() => undefined)
+          } catch {
+            // Core 离线时保留已有缓存状态，不误判失败。
+            break
           }
         }
+        if (changed) await persistHandoffTracker()
         return [...trackedHandoffs.values()]
-          .filter(item => item.tabId === tabId)
+          .filter(item => item.tabId === tabId && item.taskStatus !== 'deleted')
           .map((item, order) => ({ item, order }))
           .sort((left, right) =>
             trackedHandoffPriority(right.item) - trackedHandoffPriority(left.item)

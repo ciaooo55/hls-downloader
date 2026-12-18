@@ -257,16 +257,21 @@ pub(crate) fn event_loop(
                 if let Some(handoff_id) = active {
                     if client
                         .command(CoreCommand::PresentHandoff {
-                            handoff_id,
+                            handoff_id: handoff_id.clone(),
                             ok: true,
                             presenter_id: presenter_id().into(),
                         })
                         .is_err()
                     {
-                        if let Ok(mut value) = state.active_handoff.lock() {
-                            *value = None;
-                        }
-                        let _ = confirm.upgrade_in_event_loop(|item| {
+                        // 续期返回时，界面可能已切换到下一条，不能误关新窗口。
+                        let active = Arc::clone(&state.active_handoff);
+                        let _ = confirm.upgrade_in_event_loop(move |item| {
+                            if let Ok(mut value) = active.lock() {
+                                if value.as_deref() != Some(handoff_id.as_str()) {
+                                    return;
+                                }
+                                *value = None;
+                            }
                             let _ = item.hide();
                         });
                         break;

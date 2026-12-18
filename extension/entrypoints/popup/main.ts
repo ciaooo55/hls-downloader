@@ -39,6 +39,7 @@ import {
   SEND_TITLES,
   sendClickAction,
   sendStateFromHandoff,
+  sendStatePriority,
   type SendState,
 } from '../../lib/downloadSendState'
 import { DESKTOP_RELEASES_URL, launchDesktop, launchView, type LaunchAction, type LaunchState } from '../../lib/desktopLaunch'
@@ -1271,7 +1272,7 @@ async function main() {
     excludeBtn.setAttribute('aria-pressed', String(siteExcluded))
     excludeBtn.classList.toggle('active', siteExcluded)
     const suppressedKinds = suppressions
-      .filter(rule => rule.host === suppressionHost || (host && rule.host === host))
+      .filter(rule => rule.host === suppressionHost)
       .map(rule => rule.kind)
     restorePromptsBtn.hidden = suppressedKinds.length === 0
     restorePromptsBtn.title = suppressedKinds.length
@@ -1281,7 +1282,7 @@ async function main() {
       const globalSetting = button === enableBtn || button === quickDownloadBtn || button === speedLimitBtn
       button.disabled = Boolean(settingsBusy)
         || (!globalSetting && !siteSettingsLoaded) || (button === cookieBtn && !cookieHost)
-        || (button === restorePromptsBtn ? (!host && !suppressionHost) : (!globalSetting && !host))
+        || (button === restorePromptsBtn ? !suppressionHost : (!globalSetting && !host))
       button.setAttribute('aria-busy', String(settingsBusy === button))
     }
     const quickDisabled = Boolean(settingsBusy)
@@ -1391,6 +1392,7 @@ async function main() {
 
   const send = async (item: MediaResource, options?: { preserveError?: boolean; forceResend?: boolean }): Promise<string | null> => {
     const key = actionKey(item)
+    const recheck = sending[key] === 'checking'
     if (!options?.forceResend && sending[key] && SEND_LOCKED.has(sending[key])) return null
     if (sending[key] && SEND_PENDING.has(sending[key])) return null
     if (!options?.preserveError) setError('')
@@ -1403,7 +1405,7 @@ async function main() {
         browser.runtime.sendMessage({
           type: 'download-now',
           resource: item,
-          ...(options?.forceResend ? { forceResend: true } : {}),
+          ...(recheck ? { recheck: true } : options?.forceResend ? { forceResend: true } : {}),
         }),
         15_000,
         '下载器响应超时，正在按原请求核对',
@@ -1640,15 +1642,13 @@ async function main() {
     }
   })
   restorePromptsBtn.addEventListener('click', async () => {
-    if (!siteSettingsLoaded || (!host && !suppressionHost) || settingsBusy) return
-    const next = suppressions.filter(rule => rule.host !== suppressionHost && rule.host !== host)
+    if (!siteSettingsLoaded || !suppressionHost || settingsBusy) return
     settingsBusy = restorePromptsBtn
     refreshButtons()
     setError('')
     try {
-      await browser.storage.local.set({ [HANDOFF_SUPPRESSION_STORAGE_KEY]: next })
-      suppressions = next
-      refreshButtons()
+      const response = await browser.runtime.sendMessage({ type: 'restore-site-prompts', host: suppressionHost })
+      if (!response?.ok) throw new Error(response?.error || '恢复本站提示失败')
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : '恢复本站提示失败')
     } finally {
@@ -1923,12 +1923,6 @@ async function main() {
     if (!Array.isArray(pending)) return
     const liveKeys = new Set(Object.keys(sending))
     const resolvedByKey = new Map<string, { handoff: any; item: MediaResource; selected: MediaResource; restored: SendState }>()
-    const statePriority = (state: SendState): number => {
-      if (state === 'sending' || state === 'confirming' || state === 'checking') return 3
-      if (state === 'queued' || state === 'done') return 2
-      if (state === 'recoverable') return 1
-      return 0
-    }
     for (const handoff of pending) {
       const item = resources.find(resource =>
         resource.id === handoff.resourceId
@@ -1952,8 +1946,8 @@ async function main() {
         taskErrorCode: handoff.taskErrorCode ?? handoff.task_error_code,
       })
       const existing = resolvedByKey.get(key)
-      const nextPriority = statePriority(restored)
-      const prevPriority = existing ? statePriority(existing.restored) : -1
+      const nextPriority = sendStatePriority(restored)
+      const prevPriority = existing ? sendStatePriority(existing.restored) : -1
       const newerCheckedAt = existing
         ? (Number(handoff.checkedAt) || 0) > (Number(existing.handoff.checkedAt) || 0)
         : false

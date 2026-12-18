@@ -17,7 +17,7 @@ import uuid
 
 import psutil
 
-from msi_checkpoint_fixture import BLOCK, PAYLOAD_SIZE, RangeHandler, Server
+from download_checkpoint_fixture import BLOCK, PAYLOAD_SIZE, RangeHandler, Server
 from smoke_v7_native_host import responses
 from smoke_v7_presenter import native_message, process_windows, visible_window
 

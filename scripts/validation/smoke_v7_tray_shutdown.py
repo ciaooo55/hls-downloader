@@ -14,7 +14,7 @@ import time
 import traceback
 import uuid
 
-from msi_checkpoint_fixture import BLOCK, PAYLOAD_SIZE, RangeHandler, Server, file_hash
+from download_checkpoint_fixture import BLOCK, PAYLOAD_SIZE, RangeHandler, Server, file_hash
 from v7_core_ipc import connect, free_port, send_frame, snapshot, wait_task
 from validation_workspace import test_tmp
 

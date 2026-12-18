@@ -23,6 +23,9 @@ export interface PageBridgeEvents {
   resource: string
   /** MAIN -> isolated: a MediaSource / blob ownership observation. */
   mse: string
+  /** MAIN -> isolated: a script activated a download anchor, possibly off-DOM. */
+  download: string
+  localExport: string
   /** MAIN -> isolated: an open ShadowRoot was attached (dispatched on its host). */
   shadow: string
   /** MAIN -> both: an SPA history navigation. */
@@ -31,7 +34,7 @@ export interface PageBridgeEvents {
   replay: string
 }
 
-function randomNonce(): string {
+export function randomNonce(): string {
   return [...crypto.getRandomValues(new Uint8Array(16))]
     .map(value => value.toString(16).padStart(2, '0'))
     .join('')
@@ -41,6 +44,8 @@ export function pageBridgeEvents(nonce: string): PageBridgeEvents {
   return {
     resource: `__hls_downloader_resource__:${nonce}`,
     mse: `__hls_downloader_mse__:${nonce}`,
+    download: `__hls_downloader_download__:${nonce}`,
+    localExport: `__hls_downloader_export__:${nonce}`,
     shadow: `__hls_downloader_shadow__:${nonce}`,
     navigation: `__hls_downloader_navigation__:${nonce}`,
     replay: `__hls_downloader_replay__:${nonce}`,
@@ -54,12 +59,12 @@ export function pageBridgeEvents(nonce: string): PageBridgeEvents {
  */
 export function startMainBridge(): {
   events: PageBridgeEvents
-  dispatch: (target: EventTarget, type: string, init?: CustomEventInit<string>) => void
+  dispatch: (target: EventTarget, type: string, init?: CustomEventInit<string>) => boolean
 } {
   const nativeDispatch = EventTarget.prototype.dispatchEvent
   const NativeCustomEvent = CustomEvent
   const dispatch = (target: EventTarget, type: string, init?: CustomEventInit<string>) => {
-    nativeDispatch.call(target, new NativeCustomEvent(type, init))
+    return nativeDispatch.call(target, new NativeCustomEvent(type, init))
   }
   const nonce = randomNonce()
   let replied = false

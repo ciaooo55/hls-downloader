@@ -197,6 +197,27 @@ pub(crate) fn find_duplicate_match_with_remux<'a>(
     None
 }
 
+// 打开确认窗和编辑保存目标都要判重。只读取任务，避免每次按键复制全部下载历史。
+pub(crate) fn confirm_duplicate_notice(
+    state: &EventLoopState,
+    offer: &ResourceOffer,
+    dir: &str,
+    filename: &str,
+    remux: bool,
+) -> (String, String) {
+    let variants = state
+        .known_task_variants
+        .lock()
+        .map(|v| v.clone())
+        .unwrap_or_default();
+    let Ok(tasks) = state.known_tasks.lock() else {
+        return Default::default();
+    };
+    find_duplicate_match_with_remux(tasks.tasks(), &variants, offer, dir, filename, remux)
+        .map(format_duplicate_notice)
+        .unwrap_or_default()
+}
+
 pub(crate) fn format_duplicate_notice(found: DuplicateMatch<'_>) -> (String, String) {
     let prefix = match found.kind {
         DuplicateMatchKind::SameUrl => "已有同一地址的任务",

@@ -50,7 +50,6 @@ def main() -> None:
     source = build_icon()
     png = source.resize((512, 512), Image.Resampling.LANCZOS)
     png.save(ASSET_DIR / "app-icon.png", optimize=True)
-    png.save(EXTENSION_PUBLIC / "icon.png", optimize=True)
     for size in EXTENSION_ICON_SIZES:
         sized = source.resize((size, size), Image.Resampling.LANCZOS)
         sized.save(EXTENSION_PUBLIC / f"icon-{size}.png", optimize=True)

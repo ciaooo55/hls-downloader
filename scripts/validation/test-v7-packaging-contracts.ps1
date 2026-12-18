@@ -219,26 +219,6 @@ $releaseWorkflow = Get-Content -LiteralPath (Join-Path $repo '.github\workflows\
 if ($releaseWorkflow -notmatch 'Test-Path -LiteralPath \$dir -PathType Container') {
     throw 'release-v7.yml Stop release-owned processes step must check Test-Path -LiteralPath $dir -PathType Container before calling shutdown-running.ps1.'
 }
-$cleanupTemp = Join-Path (Join-Path $repo '.tool-cache\test-tmp') ('release-cleanup-' + [guid]::NewGuid().ToString('n'))
-try {
-    $missingDir = Join-Path $cleanupTemp 'missing-first\HLSDownloader'
-    $existingDir = Join-Path $cleanupTemp 'existing-second\HLSDownloader'
-    New-Item -ItemType Directory -Force -Path $existingDir | Out-Null
-    $cleaned = 0
-    foreach ($dir in @($missingDir, $existingDir)) {
-        if (Test-Path -LiteralPath $dir -PathType Container) {
-            & (Join-Path $repo 'scripts\install\shutdown-running.ps1') -InstallDir $dir -IncludeNativeHost | Out-Null
-            if ($LASTEXITCODE -ne 0) { throw "shutdown-running.ps1 failed for existing directory $dir" }
-            $cleaned++
-        }
-    }
-    if ($cleaned -ne 1) {
-        throw "Expected guarded cleanup to skip missing directory and process 1 existing directory; got $cleaned"
-    }
-} finally {
-    Remove-Item -LiteralPath $cleanupTemp -Recurse -Force -ErrorAction SilentlyContinue
-}
-
 $installer = Get-Content -LiteralPath (Join-Path $repo 'scripts\build\installer.nsi') -Raw -Encoding UTF8
 if ($installer -notmatch 'MUI_PAGE_DIRECTORY' -or $installer -notmatch 'SimpChinese' -or
     $installer -match '(?i)msiexec|\.msi\b' -or $buildSource -match 'OutMsi|WixRoot') {

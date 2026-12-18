@@ -147,7 +147,13 @@ pub(super) fn task_network_policy_context(
     })
 }
 
+pub(super) enum SiteRuleStage {
+    Intake,
+    Worker,
+}
+
 pub(super) fn apply_site_rules_to_spec(
+    stage: SiteRuleStage,
     core: &Arc<Mutex<PersistentCore>>,
     mut spec: TaskSpec,
 ) -> Result<TaskSpec, String> {
@@ -158,7 +164,8 @@ pub(super) fn apply_site_rules_to_spec(
         .setting_string("site_rules", "")?;
     if let Some(rule) = crate::site_rules::matching_rule(&crate::parse_site_rules(&raw), &spec.url)
     {
-        if spec.speed_limit_kib == 0 && rule.speed_limit_kib > 0 {
+        // 入队时 0 表示沿用站点默认值，入库后 0 也可能是用户主动取消了限速。
+        if matches!(stage, SiteRuleStage::Intake) && spec.speed_limit_kib == 0 {
             spec.speed_limit_kib = rule.speed_limit_kib;
         }
         if spec.concurrency == 0 && rule.concurrency > 0 {

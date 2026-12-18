@@ -387,7 +387,7 @@ impl CoreCoordinator {
             .to_string();
         let client_dir = spec.download_dir.trim().to_string();
         if spec.local_source_path.is_none() {
-            spec = apply_site_rules_to_spec(&self.core(), spec)?;
+            spec = apply_site_rules_to_spec(SiteRuleStage::Intake, &self.core(), spec)?;
         }
         let settings = self.settings()?;
         if spec.queue_id.trim().is_empty() {

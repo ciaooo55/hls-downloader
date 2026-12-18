@@ -369,10 +369,15 @@ impl ActiveTaskHud {
             self.recently_live.insert(snapshot.task_id.clone());
         }
         if task_is_active(&snapshot.status) {
-            self.pinned_paused.remove(&snapshot.task_id);
             self.sync_processing_clock(&snapshot.task_id, &snapshot.status, now);
             match index {
-                Some(index) => self.entries[index].snapshot = snapshot,
+                Some(index) => {
+                    // A progress update can still arrive between clicking Pause and the paused event.
+                    if self.entries[index].snapshot.status == "paused" {
+                        self.pinned_paused.remove(&snapshot.task_id);
+                    }
+                    self.entries[index].snapshot = snapshot;
+                }
                 None => {
                     let activation = self.next_activation;
                     self.next_activation += 1;
@@ -461,10 +466,12 @@ impl ActiveTaskHud {
         });
         for entry in &mut self.entries {
             if let Some(snapshot) = by_id.get(entry.task_id.as_str()) {
-                entry.snapshot = (*snapshot).clone();
-                if task_is_active(&snapshot.status) {
+                if snapshot.status == "failed"
+                    || (entry.snapshot.status == "paused" && task_is_active(&snapshot.status))
+                {
                     self.pinned_paused.remove(&entry.task_id);
                 }
+                entry.snapshot = (*snapshot).clone();
             }
         }
         self.pinned_paused
@@ -669,7 +676,12 @@ pub(crate) fn update_task_windows(
         }
         if let Some(item) = complete.upgrade() {
             item.set_task_id(snapshot.task_id.clone().into());
-            item.set_action_busy(false);
+            // 即使关闭普通完成通知，电源倒计时也可能正在显示此窗口。
+            apply_completed_snapshot_to_toast(&item, &snapshot);
+            // 新任务只替换旧任务的打开操作，电源指令仍在等待 Core 回执。
+            if item.get_opening_file() {
+                item.set_action_busy(false);
+            }
             item.set_action_text("".into());
         }
         if settings.sound_enabled {
@@ -677,7 +689,6 @@ pub(crate) fn update_task_windows(
         }
         if settings.show_complete {
             if let Some(item) = complete.upgrade() {
-                apply_completed_snapshot_to_toast(&item, &snapshot);
                 if let Some(shown_at) = complete_shown_at {
                     shown_at.set(Some(std::time::Instant::now()));
                 }

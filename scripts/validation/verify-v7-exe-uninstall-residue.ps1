@@ -190,18 +190,22 @@ try {
         $uninstaller = Join-Path $installDir 'Uninstall.exe'
         [IO.File]::Copy($uninstaller, $probe)
         try {
-            $guard = [IO.File]::Open((Join-Path $installDir 'THIRD_PARTY_NOTICES.md'), 'Open', 'Read', 'Read')
-            try {
-                $process = Start-Process -FilePath $probe -ArgumentList "/S _?=$installDir" -WindowStyle Hidden -PassThru
-                if (!$process.WaitForExit(120000)) { throw 'Locked uninstall timed out.' }
-                $process.Refresh()
-                Add-Step 'locked-uninstall-retryable' ($process.ExitCode -ne 0 -and
+            $uiBeforeRemoval = (Get-UiState).Values -join ','
+            foreach ($lockedFile in @('THIRD_PARTY_NOTICES.md') + $uiStateNames) {
+                $guard = [IO.File]::Open((Join-Path $installDir $lockedFile), 'Open', 'Read', 'Read')
+                try {
+                    $process = Start-Process -FilePath $probe -ArgumentList "/S _?=$installDir" -WindowStyle Hidden -PassThru
+                    if (!$process.WaitForExit(120000)) { throw "Locked uninstall timed out for $lockedFile." }
+                    $process.Refresh()
+                } finally {
+                    $guard.Dispose()
+                }
+                Add-Step "locked-uninstall-retryable-$lockedFile" ($process.ExitCode -ne 0 -and
                     (Get-V7InstalledProduct).directory -eq $installDir -and
                     (Test-Path -LiteralPath $uninstaller) -and
                     (Test-Path -LiteralPath (Join-Path $installDir 'app\resources\HLSDownloaderEngine.exe')) -and
-                    (Test-Path -LiteralPath (Join-Path $dataDir 'data.db'))) $process.ExitCode
-            } finally {
-                $guard.Dispose()
+                    (Test-Path -LiteralPath (Join-Path $dataDir 'data.db')) -and
+                    ((Get-UiState).Values -join ',') -eq $uiBeforeRemoval) $process.ExitCode
             }
         } finally {
             Remove-Item -LiteralPath $probe -Force

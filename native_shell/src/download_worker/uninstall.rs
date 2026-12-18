@@ -18,6 +18,10 @@ pub fn cleanup_uninstall_cache() -> Result<(), String> {
         }
         crate::claim_v7_instance()?;
         cleanup_database_cache(&db)?;
+        let exports = hls_client::profile_paths::browser_export_dir(&db)?;
+        if exports.try_exists().map_err(|e| e.to_string())? {
+            clean_directory(&exports, "browser-exports")?;
+        }
     }
     let updates = hls_client::update_install::update_root();
     if updates.try_exists().map_err(|e| e.to_string())? {
@@ -177,6 +181,7 @@ fn clean_directory(dir: &Path, kind: &str) -> Result<(), String> {
         }
         let partial = name.strip_prefix('.').and_then(|s| s.strip_suffix(".part"));
         let generated = match kind {
+            "browser-exports" => hls_client::profile_paths::browser_export_id(name).is_some(),
             "updates" => matches!(
                 name,
                 "last-install-result.json"

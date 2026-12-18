@@ -30,6 +30,8 @@ use std::{
 };
 
 const MAX_MESSAGE_BYTES: usize = 4 * 1024 * 1024;
+// Leave room for base64 expansion and handoff metadata in the native frame.
+const MAX_INLINE_EXPORT_BYTES: usize = 2 * 1024 * 1024;
 /// Chrome/Firefox 对 Host → 浏览器的单条消息硬上限为 1 MiB (1,048,576 字节)；
 /// 预留安全帧头与编码余量，单条响应载荷上限设为 1,000,000 字节。
 const MAX_OUTBOUND_MESSAGE_BYTES: usize = 1_000_000;
@@ -283,6 +285,7 @@ impl<B: HostBackend> NativeHostSession<B> {
             "protocol": V7_PROTOCOL_NAME,
             "protocol_version": V7_PROTOCOL_VERSION,
             "version": env!("CARGO_PKG_VERSION"),
+            "inline_export_max_bytes": MAX_INLINE_EXPORT_BYTES,
             "takeover_enabled": settings.takeover_enabled,
             "takeover_minimum_bytes": settings.takeover_minimum_bytes,
             "quick_download_enabled": settings.quick_download_enabled,

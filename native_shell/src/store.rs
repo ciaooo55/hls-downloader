@@ -115,6 +115,7 @@ impl CoreStore {
             .connection
             .set_transaction_behavior(rusqlite::TransactionBehavior::Immediate);
         store.initialize(existing)?;
+        store.collect_browser_exports();
         mark("initialized");
         Ok(store)
     }
@@ -537,7 +538,99 @@ impl CoreStore {
         if result.is_ok() && wrote_settings {
             self.bump_settings_version();
         }
+        if result.is_ok() {
+            for envelope in events {
+                match &envelope.event {
+                    CoreEvent::HandoffResolved {
+                        handoff_id,
+                        task_id: None,
+                    } => {
+                        self.remove_browser_export(handoff_id, false);
+                    }
+                    CoreEvent::TaskDeleted { task_id }
+                        if self
+                            .path()
+                            .is_some_and(|db| db.with_file_name("browser-exports").is_dir()) =>
+                    {
+                        let id = self.connection.query_row(
+                            "SELECT handoff_id FROM handoffs WHERE task_id = ?1 AND json_extract(public_json, '$.offer.local_source_path') IS NOT NULL",
+                            [task_id], |row| row.get::<_, String>(0));
+                        if let Ok(id) = id {
+                            self.remove_browser_export(&id, false);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
         result
+    }
+
+    fn collect_browser_exports(&self) {
+        let Some(dir) = self
+            .path()
+            .and_then(|db| hls_client::profile_paths::browser_export_dir(db).ok())
+        else {
+            return;
+        };
+        let Ok(entries) = fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            if let Some(id) = entry
+                .file_name()
+                .to_str()
+                .and_then(hls_client::profile_paths::browser_export_id)
+            {
+                self.remove_browser_export(id, true);
+            }
+        }
+    }
+
+    // Only release an owned export after commit. Completed tasks still support retry.
+    fn remove_browser_export(&self, id: &str, startup: bool) {
+        let name = format!("{id}.part");
+        if hls_client::profile_paths::browser_export_id(&name).is_none() {
+            return;
+        }
+        let Some(dir) = self
+            .path()
+            .and_then(|db| hls_client::profile_paths::browser_export_dir(db).ok())
+        else {
+            return;
+        };
+        let path = dir.join(name);
+        let Ok(meta) = fs::symlink_metadata(&path) else {
+            return;
+        };
+        if !meta.is_file() || crate::output_path::is_link_metadata(&meta) {
+            return;
+        }
+        let Ok(source) = path.canonicalize() else {
+            return;
+        };
+        let row = self.connection.query_row(
+            "SELECT status, json_extract(public_json, '$.offer.local_source_path') FROM handoffs WHERE handoff_id = ?1",
+            [id], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))).optional();
+        match row {
+            Ok(Some((status, stored))) if status != "pending" && Path::new(&stored) == source => {}
+            // A Host can be between creating a file and committing its offer.
+            Ok(None)
+                if startup
+                    && meta
+                        .modified()
+                        .ok()
+                        .and_then(|t| t.elapsed().ok())
+                        .is_some_and(|age| age.as_secs() > 86400) => {}
+            _ => return,
+        }
+        let used = self.connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM task_specs WHERE json_extract(spec_json,'$.local_source_path') = ?1)
+                 OR EXISTS(SELECT 1 FROM handoffs WHERE status='pending' AND json_extract(public_json,'$.offer.local_source_path') = ?1)",
+            [source.to_string_lossy().as_ref()], |row| row.get::<_, bool>(0));
+        if matches!(used, Ok(false)) && fs::remove_file(path).is_ok() {
+            let _ = fs::remove_dir(dir);
+        }
     }
 
     fn setting_json(&self, key: &str) -> Result<Option<String>, String> {

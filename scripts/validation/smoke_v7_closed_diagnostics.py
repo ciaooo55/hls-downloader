@@ -12,7 +12,7 @@ import threading
 import uuid
 
 from v7_core_ipc import connect, free_port, send_frame as send
-from msi_checkpoint_fixture import BLOCK, PAYLOAD_SIZE, RangeHandler, Server
+from download_checkpoint_fixture import BLOCK, PAYLOAD_SIZE, RangeHandler, Server
 from smoke_v7_portable_app import wait
 
 

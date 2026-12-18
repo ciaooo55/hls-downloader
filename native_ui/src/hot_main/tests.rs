@@ -621,18 +621,17 @@ fn presenter_settings_preserves_mru_dirs_and_maps_queue_profiles_across_reloads(
     let mut runtime = PresenterRuntimeSettings::from_response(Some(&initial));
     presenter.record_recent_dir(r"E:\Projects\");
     presenter.record_recent_dir(r"E:\Projects");
-    let (dirs, idx) = presenter.recent_dirs_for(r"D:\Media");
+    let dirs = presenter.recent_dirs_for(r"D:\Media");
     assert_eq!(dirs[0], r"E:\Projects");
     assert_eq!(dirs[1], r"D:\Downloads");
     assert_eq!(dirs[2], r"D:\Media");
-    assert_eq!(idx, 2);
     assert_eq!(presenter.queue_id_at(0), "default");
     assert_eq!(presenter.queue_id_at(1), "night");
 
     // Settings reload keeps session MRU directories intact.
     let reloaded = settings_response(r"D:\Downloads2");
     assert!(update_presenter_settings(&reloaded, &mut presenter, &mut runtime).is_some());
-    let (dirs_after, _) = presenter.recent_dirs_for(r"D:\Downloads2");
+    let dirs_after = presenter.recent_dirs_for(r"D:\Downloads2");
     assert_eq!(dirs_after[0], r"E:\Projects");
     assert_eq!(dirs_after[1], r"D:\Downloads2");
 }
@@ -674,11 +673,24 @@ fn confirm_window_selectors_populate_queues_and_recent_dirs_offscreen() {
         confirm
             .get_recent_dirs()
             .iter()
-            .map(String::from)
+            .map(|folder| String::from(folder.path))
             .collect::<Vec<_>>(),
         vec![r"F:\Custom", r"D:\Downloads", r"D:\Media"]
     );
     assert_eq!(confirm.get_recent_dir_index(), 2);
+
+    settings.record_recent_dir(r"E:/课程/甲/素材");
+    settings.record_recent_dir(r"E:\课程\乙\素材");
+    sync_confirm_selectors(&confirm, &settings, r"E:\课程\甲\素材", None);
+    let recent = confirm.get_recent_dirs();
+    assert_eq!(confirm.get_recent_dir_index(), 1);
+    assert_eq!(recent.row_data(0).unwrap().label.as_str(), r"乙\素材");
+    assert_eq!(recent.row_data(1).unwrap().label.as_str(), "甲/素材");
+    assert_eq!(recent.row_data(1).unwrap().path.as_str(), "E:/课程/甲/素材");
+    super::sync_recent_dir_index(&confirm, "e:/课程/乙/素材/");
+    assert_eq!(confirm.get_recent_dir_index(), 0);
+    super::sync_recent_dir_index(&confirm, "E:/课程/丙");
+    assert_eq!(confirm.get_recent_dir_index(), -1);
 }
 
 #[test]
@@ -944,6 +956,9 @@ fn progress_hud_pause_in_place_pins_task_and_resumes_smoothly() {
         Some("downloading")
     );
     hud.mark_pause_requested("t-1");
+    // Transfer events and a reconnect can race the command before the engine confirms it.
+    hud.observe(hud_snapshot("t-1", "downloading"));
+    hud.reconcile(&[hud_snapshot("t-1", "downloading")]);
     let paused = hud
         .observe(hud_snapshot("t-1", "paused"))
         .expect("HUD-initiated pause should stay pinned");
@@ -1600,6 +1615,7 @@ fn confirm_window_defaults_remember_off_reresolves_category_until_overridden_and
 #[test]
 fn complete_toast_preserves_active_power_countdown_and_confirm_preview_strips_duplicate_slash() {
     use super::{apply_completed_snapshot_to_toast, format_save_preview, CompleteWindow};
+    use slint::ComponentHandle;
 
     assert_eq!(format_save_preview(r"D:\", "movie.mp4"), r"D:\movie.mp4");
     assert_eq!(
@@ -1625,11 +1641,27 @@ fn complete_toast_preserves_active_power_countdown_and_confirm_preview_strips_du
         downloaded_bytes: 64 * 1024 * 1024,
         ..Default::default()
     };
-    apply_completed_snapshot_to_toast(&complete, &finished);
+    let progress = super::ProgressWindow::new().unwrap();
+    let hud = super::ProgressHud::new(progress.as_weak(), None);
+    complete.set_filename("earlier.mp4".into());
+    complete.show().unwrap();
+    super::update_task_windows(
+        finished.clone(),
+        PresenterRuntimeSettings::default(),
+        "",
+        &hud,
+        &complete.as_weak(),
+        &Default::default(),
+        &Default::default(),
+        None,
+    );
+    assert!(complete.window().is_visible());
+    assert_eq!(complete.get_task_id().as_str(), "late-finish");
     assert_eq!(complete.get_filename().as_str(), "bonus.mp4");
     assert_eq!(complete.get_power_seconds(), 180);
     assert_eq!(complete.get_power_action_label().as_str(), "关机");
     assert_eq!(complete.get_power_hint().as_str(), "关机 将在 180 秒后执行");
+    complete.hide().unwrap();
 
     // When no power countdown is active, power properties stay clear.
     let plain = CompleteWindow::new().unwrap();
@@ -1788,11 +1820,23 @@ fn confirm_more_keeps_edits_until_explicit_editor_transfer_and_guards_local_payl
 fn power_countdown_syncs_across_complete_toast_and_workbench_and_clears_stale_hints() {
     use hls_client::TaskSnapshot;
     use slint::ComponentHandle;
+    use std::{cell::RefCell, rc::Rc};
 
     crate::offscreen::OffscreenPlatform::init_test();
     let complete = super::CompleteWindow::new().unwrap();
     let workbench = crate::workbench::Workbench::new(Vec::new(), 1, false, true, true).unwrap();
-    let shown_at = std::cell::Cell::new(None);
+    let shown_at = Rc::new(std::cell::Cell::new(None));
+    let confirm = super::ConfirmWindow::new().unwrap();
+    let (results, _rx) = std::sync::mpsc::channel();
+    super::bind_complete_commands(
+        &complete,
+        &confirm,
+        &Rc::new(RefCell::new(None)),
+        &shown_at,
+        &Rc::new(RefCell::new(None)),
+        &Rc::new(RefCell::new(PresenterRuntimeSettings::default())),
+        &results,
+    );
 
     // Stale power_hint at 0s is cleared by apply_completed_snapshot_to_toast, while >0s stays.
     complete.set_power_seconds(0);
@@ -1816,17 +1860,23 @@ fn power_countdown_syncs_across_complete_toast_and_workbench_and_clears_stale_hi
     complete.set_power_hint("关机 将在 45 秒后执行".into());
     complete.set_power_action_label("关机".into());
     complete.set_power_seconds(45);
+    complete.set_pending_action("open_file".into());
+    complete.set_action_generation(1);
     complete.set_action_busy(true);
     assert!(super::has_active_power_countdown(&complete));
 
     // Opening the file does not stop the scheduled power action.
     complete.show().unwrap();
+    complete.invoke_command("hide_complete".into());
+    assert!(complete.window().is_visible());
+    assert!(complete.get_opening_file());
     super::apply_complete_command_result(
         &complete,
         Some(&workbench),
         &shown_at,
         true,
         super::CompleteCommandResult {
+            generation: 1,
             cancel_power: false,
             confirm_power: false,
             task_id: Some("t-done".into()),
@@ -1837,7 +1887,24 @@ fn power_countdown_syncs_across_complete_toast_and_workbench_and_clears_stale_hi
     assert!(!complete.get_action_busy());
     assert!(workbench.window.get_power_action_pending());
     assert_eq!(complete.get_power_seconds(), 45);
+    complete.set_pending_action("cancel_power".into());
+    complete.set_action_generation(2);
     complete.set_action_busy(true);
+    super::apply_complete_command_result(
+        &complete,
+        Some(&workbench),
+        &shown_at,
+        true,
+        super::CompleteCommandResult {
+            generation: 1,
+            cancel_power: false,
+            confirm_power: false,
+            task_id: Some("t-done".into()),
+            result: Err("late open result".into()),
+        },
+    );
+    assert!(complete.get_action_busy());
+    assert!(complete.get_action_text().is_empty());
 
     super::apply_complete_command_result(
         &complete,
@@ -1845,6 +1912,7 @@ fn power_countdown_syncs_across_complete_toast_and_workbench_and_clears_stale_hi
         &shown_at,
         true,
         super::CompleteCommandResult {
+            generation: 2,
             cancel_power: true,
             confirm_power: false,
             task_id: Some("t-done".into()),
@@ -1858,6 +1926,29 @@ fn power_countdown_syncs_across_complete_toast_and_workbench_and_clears_stale_hi
         shown_at.get().is_some(),
         "retains completion toast timer when task_id is non-empty and show_complete is true"
     );
+    // 取消关机成功后又点了打开目录，迟到的打开文件回执不能关闭新操作。
+    complete.set_action_generation(3);
+    complete.set_pending_action("open_folder".into());
+    complete.set_action_busy(true);
+    super::apply_complete_command_result(
+        &complete,
+        Some(&workbench),
+        &shown_at,
+        true,
+        super::CompleteCommandResult {
+            generation: 1,
+            cancel_power: false,
+            confirm_power: false,
+            task_id: Some("t-done".into()),
+            result: Ok(()),
+        },
+    );
+    assert!(complete.get_action_busy());
+    assert!(complete.window().is_visible());
+    complete.set_action_busy(false);
+    complete.invoke_command("hide_complete".into());
+    assert!(!complete.window().is_visible());
+    assert!(shown_at.get().is_none());
 
     complete.set_task_id("".into());
     complete.set_power_hint("睡眠 将在 30 秒后执行".into());
@@ -2057,12 +2148,13 @@ fn show_next_offer_offloads_ipc_without_blocking_ui_and_preserves_order() {
         ..Default::default()
     };
     let state = super::EventLoopState {
-        pending: Arc::new(Mutex::new(VecDeque::from([first, second]))),
+        pending: Arc::new(Mutex::new(VecDeque::from([first]))),
         active_handoff: Arc::new(Mutex::new(None)),
         claiming_handoff: Arc::new(Mutex::new(None)),
         offer_worker: worker_tx,
         presenter_settings: Arc::new(Mutex::new(super::PresenterSettings {
             download_dir: r"D:\Downloads".into(),
+            category_archive: r"D:\Archives".into(),
             ..Default::default()
         })),
         known_tasks: Arc::new(Mutex::new(KnownTasks::default())),
@@ -2102,17 +2194,69 @@ fn show_next_offer_offloads_ipc_without_blocking_ui_and_preserves_order() {
         Some("h-slow")
     );
     assert_eq!(confirm.get_filename().as_str(), "lecture-1.mp4");
-    assert_eq!(confirm.get_remaining().as_str(), "后面还有 1 个");
+    assert!(confirm.get_remaining().is_empty());
 
-    // 2. Resolving "h-slow" advances cleanly to "h-second"; if "h-second" is also resolved BEFORE
-    //    its Claim outcome arrives, ConfirmWindow does NOT pop a zombie dialog for "h-second"!
+    // 分类切换需要读取目录和判重设置，不能在持有同一把锁时再次读取。
+    super::bind_confirm_commands(&confirm, &state, &Default::default());
+    super::set_confirm_issue(&confirm, "目录不可用", [("选择", "browse"), ("", "")]);
+    confirm.invoke_command("category:archive".into());
+    assert_eq!(confirm.get_download_dir().as_str(), r"D:\Archives");
+    assert!(confirm.get_error_text().is_empty());
+    assert!(confirm.get_error_primary_command().is_empty());
+    super::set_confirm_issue(&confirm, "文件名无效", [("修正", "fix_name"), ("", "")]);
+    confirm.set_filename("edited.mp4".into());
+    confirm.invoke_command("filename_edited".into());
+    assert_eq!(confirm.get_category().as_str(), "archive");
+    assert!(confirm.get_error_text().is_empty());
+    assert_eq!(
+        confirm.get_save_preview().as_str(),
+        r"D:\Archives\edited.mp4"
+    );
+
+    // 等待时新增和撤回其他请求，只更新计数，保留用户输入和展开状态。
+    confirm.set_details_expanded(true);
+    state.pending.lock().unwrap().push_back(second);
+    super::show_next_offer(&confirm.as_weak(), &state);
+    assert_eq!(confirm.get_remaining().as_str(), "后面还有 1 个");
+    assert_eq!(confirm.get_filename().as_str(), "edited.mp4");
+    assert!(confirm.get_details_expanded());
+    super::resolve_handoff_in_state(&state, "h-second", None);
+    super::show_next_offer(&confirm.as_weak(), &state);
+    assert!(confirm.get_remaining().is_empty());
+
+    // 连续确认只在交接认领期间隐藏旧表单，下一项按原位置布局。
+    state.pending.lock().unwrap().push_back(ResourceOffer {
+        handoff_id: "h-next".into(),
+        filename: "next.mp4".into(),
+        resource_kind: ResourceKind::File,
+        ..Default::default()
+    });
     super::resolve_handoff_in_state(&state, "h-slow", Some("task-1"));
     super::show_next_offer(&confirm.as_weak(), &state);
+    assert!(confirm.get_continuing_queue());
+    assert!(!confirm.window().is_visible());
+    let next = outcomes_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    super::apply_offer_present_outcome(&confirm.as_weak(), &state, next);
+    assert_eq!(confirm.get_filename().as_str(), "next.mp4");
+    confirm.set_filename("next.zip".into());
+    confirm.invoke_command("filename_edited".into());
+    assert_eq!(confirm.get_category().as_str(), "archive");
+    assert!(!confirm.get_details_expanded());
+    assert!(!confirm.get_continuing_queue());
+
+    // 2. If the next offer is resolved before its Claim outcome, do not pop a zombie dialog.
+    state.pending.lock().unwrap().push_back(ResourceOffer {
+        handoff_id: "h-removed".into(),
+        ..Default::default()
+    });
+    super::resolve_handoff_in_state(&state, "h-next", None);
+    super::show_next_offer(&confirm.as_weak(), &state);
     let outcome2 = outcomes_rx.recv_timeout(Duration::from_secs(5)).unwrap();
-    super::resolve_handoff_in_state(&state, "h-second", None);
+    super::resolve_handoff_in_state(&state, "h-removed", None);
     super::apply_offer_present_outcome(&confirm.as_weak(), &state, outcome2);
     assert!(state.active_handoff.lock().unwrap().is_none());
     assert!(!confirm.window().is_visible());
+    assert!(!confirm.get_continuing_queue());
 
     // 3. ClaimFailed with restored queue replaces stale front item and immediately claims "h-after-stale".
     state.pending.lock().unwrap().push_back(ResourceOffer {

@@ -99,6 +99,29 @@ describe('persistent click-intent store', () => {
     }
   })
 
+  it('binds a scripted download only to the recent button in its own page and frame, preserving Alt', async () => {
+    const storage = new MemoryStorage()
+    const store = new ClickIntentStore(storage, 'intents', () => 10_100)
+    const target = { tabId: 3, frameId: 0, pageUrl: 'https://site.test/page',
+      href: 'https://site.test/AGENTS.md', filename: 'AGENTS.md' }
+    const request = { tabId: 3, frameId: 0, url: target.href, downloadAttributeOnly: true }
+    await store.bindDownloadTarget(target)
+    expect(await store.consume(request)).toBeUndefined()
+    await store.remember(intent({ generic: true, href: '', altBypass: true, at: 8_000 }))
+    for (const change of [{ frameId: 1 }, { tabId: 7 }, { pageUrl: 'https://site.test/elsewhere' },
+      { href: 'https://cdn.test/AGENTS.md' }]) {
+      await store.bindDownloadTarget({ ...target, ...change })
+    }
+    await store.bindDownloadTarget(target)
+    const restored = new ClickIntentStore(storage, 'intents', () => 10_100)
+    expect(await restored.consume({ ...request, url: 'https://site.test/preview.md' })).toBeUndefined()
+    expect(await restored.consume(request)).toMatchObject({ ...target, altBypass: true, generic: false })
+    expect(await restored.consume({ ...request, downloadAttributeOnly: false })).toBeUndefined()
+    await restored.remember(intent({ generic: true, href: '', at: 5_000 }))
+    await restored.bindDownloadTarget(target)
+    expect(await restored.consume(request)).toBeUndefined()
+  })
+
   it('shares one hydration across concurrent service-worker requests', async () => {
     const storage = new MemoryStorage()
     let release: () => void = () => {}

@@ -208,6 +208,19 @@ pub(crate) fn spawn_offer_present_worker_with_rx(
     });
 }
 
+fn sync_remaining(item: &ConfirmWindow, state: &EventLoopState) {
+    let remaining = state
+        .pending
+        .lock()
+        .map(|items| items.len().saturating_sub(1))
+        .unwrap_or_default();
+    item.set_remaining(if remaining > 0 {
+        format!("后面还有 {remaining} 个").into()
+    } else {
+        "".into()
+    });
+}
+
 pub(crate) fn show_next_offer(window: &slint::Weak<ConfirmWindow>, state: &EventLoopState) {
     let Some(item) = window.upgrade() else {
         return;
@@ -225,6 +238,7 @@ pub(crate) fn show_next_offer(window: &slint::Weak<ConfirmWindow>, state: &Event
             *claiming = None;
         }
         state.disk_space_probe.cancel_in_flight();
+        item.set_continuing_queue(false);
         let _ = item.hide();
         return;
     };
@@ -234,14 +248,15 @@ pub(crate) fn show_next_offer(window: &slint::Weak<ConfirmWindow>, state: &Event
         .map(|active| active.as_deref() == Some(offer.handoff_id.as_str()))
         .unwrap_or(false);
     if already_active {
+        sync_remaining(&item, state);
         return;
     }
-    let had_stale_active = state
-        .active_handoff
-        .lock()
-        .map(|mut active| active.take().is_some())
-        .unwrap_or(false);
-    if had_stale_active {
+    if let Ok(mut active) = state.active_handoff.lock() {
+        *active = None;
+    }
+    // 队首已更换。等待新交接认领时，不能再让旧表单操作新任务。
+    if item.window().is_visible() {
+        item.set_continuing_queue(true);
         let _ = item.hide();
     }
     if state
@@ -257,22 +272,22 @@ pub(crate) fn show_next_offer(window: &slint::Weak<ConfirmWindow>, state: &Event
         .lock()
         .map(|settings| settings.clone())
         .unwrap_or_default();
-    let variants_snapshot = state
-        .known_task_variants
-        .lock()
-        .map(|variants| variants.clone())
-        .unwrap_or_default();
-    let tasks_snapshot = state
-        .known_tasks
-        .lock()
-        .map(|tasks| tasks.tasks().to_vec())
-        .unwrap_or_default();
     let already_failed_quick = state
         .quick_failed
         .lock()
         .map(|failed| failed.contains(&offer.handoff_id))
         .unwrap_or(false);
-    if !already_failed_quick {
+    if settings_snapshot.quick_download_enabled && !already_failed_quick {
+        let variants_snapshot = state
+            .known_task_variants
+            .lock()
+            .map(|variants| variants.clone())
+            .unwrap_or_default();
+        let tasks_snapshot = state
+            .known_tasks
+            .lock()
+            .map(|tasks| tasks.tasks().to_vec())
+            .unwrap_or_default();
         if let Some(plan) = evaluate_quick_download(
             &offer,
             &settings_snapshot,
@@ -404,11 +419,14 @@ pub(crate) fn apply_offer_present_outcome(
             let next_front_differs = state
                 .pending
                 .lock()
-                .ok()
-                .and_then(|items| items.front().map(|front| front.handoff_id != handoff_id))
+                .map(|items| {
+                    items
+                        .front()
+                        .is_none_or(|front| front.handoff_id != handoff_id)
+                })
                 .unwrap_or(false);
             if let Ok(mut active) = state.active_handoff.lock() {
-                if active.is_none() || active.as_deref() == Some(handoff_id.as_str()) {
+                if active.as_deref() == Some(handoff_id.as_str()) {
                     *active = None;
                 }
             }
@@ -477,16 +495,6 @@ pub(crate) fn present_claimed_offer(
         .lock()
         .map(|settings| settings.clone())
         .unwrap_or_default();
-    let variants_snapshot = state
-        .known_task_variants
-        .lock()
-        .map(|variants| variants.clone())
-        .unwrap_or_default();
-    let tasks_snapshot = state
-        .known_tasks
-        .lock()
-        .map(|tasks| tasks.tasks().to_vec())
-        .unwrap_or_default();
     let filename = if offer.filename.trim().is_empty() {
         filename_from_url(&offer.url)
     } else {
@@ -494,16 +502,13 @@ pub(crate) fn present_claimed_offer(
     };
     let category = download_category(&filename, "", offer.resource_kind);
     let download_dir = settings_snapshot.directory_for(category);
-    let (duplicate_text, duplicate_task_id) = find_duplicate_match_with_remux(
-        &tasks_snapshot,
-        &variants_snapshot,
+    let (duplicate_text, duplicate_task_id) = confirm_duplicate_notice(
+        state,
         offer,
         &download_dir,
         &filename,
         settings_snapshot.hls_remux_ts_to_mp4,
-    )
-    .map(format_duplicate_notice)
-    .unwrap_or_default();
+    );
     state
         .confirm_dir_overridden
         .store(false, std::sync::atomic::Ordering::Relaxed);
@@ -517,6 +522,7 @@ pub(crate) fn present_claimed_offer(
     item.set_filename(filename.clone().into());
     item.set_download_dir(download_dir.clone().into());
     sync_confirm_save_preview(item);
+    item.set_category_overridden(false);
     item.set_category(category.into());
     sync_confirm_selectors(
         item,
@@ -527,7 +533,6 @@ pub(crate) fn present_claimed_offer(
     item.set_url(safe_display_url(&offer.url).into());
     item.set_source_url(safe_display_url(&offer.source_page_url).into());
     item.set_source_host(url_host(&offer.source_page_url).into());
-    item.set_download_host(url_host(&offer.url).into());
     item.set_resource_meta(format_resource_meta(offer, &filename).into());
     item.set_request_context(
         if offer.credential_ref.is_some() || offer.replay_context_ref.is_some() {
@@ -542,23 +547,15 @@ pub(crate) fn present_claimed_offer(
     item.set_duplicate_text(duplicate_text.into());
     item.set_duplicate_task_id(duplicate_task_id.into());
     item.set_details_expanded(false);
+    item.invoke_reset_scroll();
     item.set_remember_directory(false);
     item.set_suppress_site_kind(false);
     item.set_busy(false);
     item.set_busy_action("".into());
     clear_confirm_issue(item);
     state.disk_space_probe.request(item, offer.size, true);
-    let remaining = state
-        .pending
-        .lock()
-        .map(|items| items.len().saturating_sub(1))
-        .unwrap_or_default();
-    item.set_remaining(if remaining > 0 {
-        format!("后面还有 {remaining} 个").into()
-    } else {
-        "".into()
-    });
-    if !item.window().is_visible() {
+    sync_remaining(item, state);
+    if !item.get_continuing_queue() && !item.window().is_visible() {
         // 从隐藏到显示才播放进场（淡入 + 升起）；队列里的下一条直接换内容。
         item.invoke_enter();
     }
@@ -574,10 +571,8 @@ pub(crate) fn present_claimed_offer(
         if let Ok(mut active) = state.active_handoff.lock() {
             *active = Some(offer.handoff_id.clone());
         }
-        if quiet_fullscreen {
-            fit_confirm_window(item);
-        } else {
-            fit_confirm_window(item);
+        fit_confirm_window(item);
+        if !quiet_fullscreen {
             native_window::prepare_dialog(item, false, true, None);
         }
     } else {

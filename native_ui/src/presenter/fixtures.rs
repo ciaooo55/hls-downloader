@@ -293,7 +293,6 @@ pub(crate) fn run_visual_fixture(kind: &str, dark: bool) -> Result<(), Box<dyn s
             window.set_url("media.example.test/library/example-video.mp4".into());
             window.set_source_url("video.example.test/watch/42".into());
             window.set_source_host("video.example.test".into());
-            window.set_download_host("media.example.test".into());
             window.set_resource_meta("HTTP · .mp4 · 128.0 MB".into());
             window.set_request_context("已安全继承网页凭据".into());
             window.set_request_details("请求方式：GET · 内容类型：video/mp4".into());
@@ -304,10 +303,15 @@ pub(crate) fn run_visual_fixture(kind: &str, dark: bool) -> Result<(), Box<dyn s
             ])));
             window.set_queue_index(0);
             window.set_recent_dirs(slint::ModelRc::new(slint::VecModel::from(vec![
-                r"D:\下载\媒体".into(),
-                r"D:\下载".into(),
+                RecentFolder {
+                    path: r"D:\下载\媒体".into(),
+                    label: "媒体".into(),
+                },
+                RecentFolder {
+                    path: r"D:\下载".into(),
+                    label: "下载".into(),
+                },
             ])));
-            window.set_recent_dir_index(0);
             window.set_duplicate_text("已有同一地址的任务：示例视频.mp4（已暂停）".into());
             window.set_remaining("后面还有 2 个".into());
             window.set_free_space_hint("磁盘可用 186.4 GB".into());
@@ -345,6 +349,7 @@ pub(crate) fn run_visual_fixture(kind: &str, dark: bool) -> Result<(), Box<dyn s
                 window.set_details_expanded(true);
                 window.set_duplicate_text("".into());
             }
+            sync_recent_dir_index(&window, &window.get_download_dir());
             window.on_command({
                 let weak = window.as_weak();
                 move |command| {

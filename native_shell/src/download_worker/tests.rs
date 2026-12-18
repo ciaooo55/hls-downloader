@@ -3222,6 +3222,7 @@ fn site_rules_fill_unset_task_speed_and_proxy() {
         )
         .unwrap();
     let spec = apply_site_rules_to_spec(
+        SiteRuleStage::Intake,
         &coordinator.core(),
         TaskSpec {
             url: "https://cdn.example.test/a.bin".into(),
@@ -3291,7 +3292,8 @@ fn created_tasks_preserve_explicit_limits_over_site_defaults() {
             let snapshot = coordinator.tasks().unwrap().remove(0);
             assert_eq!(snapshot.speed_limit_kib, expected_speed);
             assert_eq!(snapshot.max_workers, expected_workers);
-            let reapplied = apply_site_rules_to_spec(&coordinator.core(), spec).unwrap();
+            let reapplied =
+                apply_site_rules_to_spec(SiteRuleStage::Worker, &coordinator.core(), spec).unwrap();
             assert_eq!(reapplied.speed_limit_kib, expected_speed);
             assert_eq!(reapplied.concurrency, expected_workers);
         }
@@ -3332,16 +3334,21 @@ fn restored_task_worker_keeps_speed_changed_in_details() {
             })
             .unwrap();
         assert_eq!(coordinator.tasks().unwrap()[0].speed_limit_kib, 10000);
-        coordinator
-            .dispatch(CoreCommand::TaskAction {
+        let change_speed = |value: &str| {
+            coordinator.dispatch(CoreCommand::TaskAction {
                 task_id: "task-1".into(),
-                action: "speed:64".into(),
+                action: format!("speed:{value}"),
             })
-            .unwrap();
+        };
+        change_speed("64").unwrap();
+        for invalid in ["", "-1", "1.5", "4294967296"] {
+            assert!(change_speed(invalid).is_err());
+            assert_eq!(coordinator.tasks().unwrap()[0].speed_limit_kib, 64);
+        }
     }
-    {
+    for expected in [64, 0] {
         let coordinator = CoreCoordinator::new(PersistentCore::open(&db).unwrap());
-        assert_eq!(coordinator.tasks().unwrap()[0].speed_limit_kib, 64);
+        assert_eq!(coordinator.tasks().unwrap()[0].speed_limit_kib, expected);
         let core = coordinator.core();
         let spec = coordinator
             .lock()
@@ -3349,12 +3356,21 @@ fn restored_task_worker_keeps_speed_changed_in_details() {
             .task_spec("task-1")
             .cloned()
             .unwrap();
-        let (spec, _) = hydrate_replay_headers(&core, spec).unwrap();
-        let worker_spec = apply_site_rules_to_spec(&core, spec).unwrap();
-        assert_eq!(worker_spec.speed_limit_kib, 64);
+        let spec = apply_site_rules_to_spec(SiteRuleStage::Worker, &core, spec).unwrap();
+        let (worker_spec, _) = hydrate_replay_headers(&core, spec).unwrap();
+        assert_eq!(worker_spec.speed_limit_kib, expected);
         assert_eq!(worker_spec.concurrency, 12);
         let throttle = task_throttle_context(&core, "task-1", &worker_spec).unwrap();
-        assert_eq!(throttle.task_limit_kib, 64);
+        assert_eq!(throttle.task_limit_kib, u64::from(expected));
+        if expected != 0 {
+            coordinator
+                .dispatch(CoreCommand::TaskAction {
+                    task_id: "task-1".into(),
+                    action: "speed:0".into(),
+                })
+                .unwrap();
+            assert_eq!(coordinator.tasks().unwrap()[0].speed_limit_kib, 0);
+        }
     }
     fs::remove_dir_all(root).unwrap();
 }
@@ -3398,6 +3414,7 @@ fn site_rule_credentials_are_vaulted_applied_and_deleted() {
     assert!(protected.contains("sid=private"));
 
     let ruled = apply_site_rules_to_spec(
+        SiteRuleStage::Intake,
         &coordinator.core(),
         TaskSpec {
             url: "https://cdn.test/video.m3u8".into(),
@@ -3427,6 +3444,7 @@ fn site_rule_credentials_are_vaulted_applied_and_deleted() {
         .unwrap()
         .is_none());
     let cleared = apply_site_rules_to_spec(
+        SiteRuleStage::Intake,
         &coordinator.core(),
         TaskSpec {
             url: "https://cdn.test/video.m3u8".into(),
@@ -6022,6 +6040,16 @@ fn completion_persists_renamed_output_before_removing_all_cache_metadata() {
         paths.prepare().unwrap();
         fs::write(&paths.final_output, b"existing user output").unwrap();
         fs::write(&paths.output, b"new output").unwrap();
+        // 模拟批量收集 ID 后状态已经变化，只清理已完成任务不能触碰下载中的文件。
+        assert!(coordinator
+            .dispatch(CoreCommand::TaskAction {
+                task_id: id.clone(),
+                action: "delete_completed".into(),
+            })
+            .unwrap()
+            .is_empty());
+        assert_eq!(fs::read(&paths.output).unwrap(), b"new output");
+        assert_eq!(coordinator.tasks().unwrap().len(), 1);
         fs::write(
             paths.task_dir().join("native-engine.ranges.json"),
             b"checkpoint",
@@ -6067,6 +6095,44 @@ fn completion_persists_renamed_output_before_removing_all_cache_metadata() {
             fs::read(&paths.final_output).unwrap(),
             b"existing user output"
         );
+        if keep_temp {
+            // 筛选列表只发送选中的 ID，即使有其他已完成任务也必须保留。
+            let mut core = coordinator.lock().unwrap();
+            core.handle(CoreCommand::CreateTask {
+                spec: TaskSpec {
+                    url: "https://example.test/other.bin".into(),
+                    filename: "other.bin".into(),
+                    ..spec.clone()
+                },
+            })
+            .unwrap();
+            let other = core
+                .tasks()
+                .into_iter()
+                .find(|task| task.task_id != id)
+                .unwrap()
+                .task_id;
+            core.handle(CoreCommand::UpdateProgress {
+                task_id: other.clone(),
+                downloaded_bytes: 1,
+                total_bytes: Some(1),
+                speed_bytes_per_sec: 0,
+                stage: "finished".into(),
+                status: "completed".into(),
+            })
+            .unwrap();
+            drop(core);
+            coordinator
+                .dispatch(CoreCommand::TaskAction {
+                    task_id: id.clone(),
+                    action: "delete_completed".into(),
+                })
+                .unwrap();
+            assert!(!paths.task_dir().exists());
+            let remaining = coordinator.tasks().unwrap();
+            assert_eq!(remaining.len(), 1);
+            assert_eq!(remaining[0].task_id, other);
+        }
         coordinator.dispatch(CoreCommand::ClearCompleted).unwrap();
         assert!(!paths.task_dir().exists());
         assert!(published.is_file());

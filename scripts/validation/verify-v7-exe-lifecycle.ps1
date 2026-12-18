@@ -164,7 +164,7 @@ function Get-FreeTcpPort {
 
 function Invoke-CheckpointFixture([string]$Mode, [string]$Engine, [string]$Report) {
     $arguments = @(
-        (Join-Path $repo 'scripts\validation\msi_checkpoint_fixture.py'), '--mode', $Mode,
+        (Join-Path $repo 'scripts\validation\download_checkpoint_fixture.py'), '--mode', $Mode,
         '--engine', $Engine, '--root', $fixtureRoot, '--state', $fixtureState,
         '--report', $Report, '--core-port', [string]$corePort, '--origin-port', [string]$originPort
     )
@@ -198,8 +198,7 @@ try {
     [void](Assert-V7CandidateExeVersion -ExpectedVersion $expectedCandidateVersion -ExeProductVersion $candidateVersion)
     Add-Step 'candidate-exe-version' $true $candidateVersion
 
-    # No earlier NSIS release exists yet. Reinstall the exact candidate over its
-    # own custom directory and verify that damaged files and metadata are replaced.
+    # Reinstall the same candidate in its custom directory to check repair of files and metadata.
     $exit = Invoke-V7ExeInstall $candidate $InstallDir
     Add-Step 'install-baseline-exit' ($exit -eq 0) $exit
     $installed = $true

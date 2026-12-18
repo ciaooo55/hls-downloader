@@ -1,4 +1,4 @@
-import { isAuthenticationNavigation, isLikelyDownloadUrl } from './clickIntent'
+import { DOWNLOAD_CONTROL_WINDOW_MS, isAuthenticationNavigation, isLikelyDownloadUrl } from './clickIntent'
 import { isCommonMediaStreamUrl, isMseMediaSliceUrl } from './manifestSniff'
 import { httpOrigin } from './requestChain'
 import { isYouTubeManifestUrl, sameSiteVideoIdentity, youtubePageVideoId } from './siteManifest'
@@ -1240,9 +1240,12 @@ export function resourceId(url: string): string {
   return `${forward.toString(16).padStart(16, '0')}${reverse.toString(16).padStart(16, '0')}`
 }
 
+const LOCAL_INTENT_PREFIX = 'https://local-download.invalid/'
+
 export async function localDownloadIntentUrl(url: string): Promise<string> {
-  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(url))
-  return `https://local-download.invalid/${[...new Uint8Array(digest)].map(byte => byte.toString(16).padStart(2, '0')).join('')}`
+  const key = /^(blob:|data:)/i.test(url) ? url.split('#', 1)[0] : url
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(key))
+  return LOCAL_INTENT_PREFIX + [...new Uint8Array(digest)].map(byte => byte.toString(16).padStart(2, '0')).join('')
 }
 
 /** Drop observations from pages the user has left behind before rendering UI. */
@@ -1548,7 +1551,9 @@ export function matchesDownloadClick(
       // Exact gateway/CDN match: allow when tabs are compatible, even if Chrome
       // left referrer empty or truncated it to origin-only via Referrer-Policy / initiator.
       if (exact && (sameTab || permittedNewTab || !intent.pageUrl || !download.referrer || samePage || originOnlyReferrer)) return true
-      if (exact) return false
+      // A local URL digest has no redirect chain. Its Alt/Insert state belongs
+      // only to that export, even if a second file is created by the same page.
+      if (exact || clicked.startsWith(LOCAL_INTENT_PREFIX)) return false
       // Many download buttons open a short-lived gateway URL, then the browser
       // reports only the final CDN file. Require same-tab or same-page evidence
       // so a random background download is never claimed. A watch/play page
@@ -1571,7 +1576,7 @@ export function matchesDownloadClick(
     // Generic/button clicks have no concrete href. Prefer same-page evidence.
     // Chrome may omit referrer: allow only download-looking controls on the same
     // tab, never a bare "any click on this tab" claim.
-    const limit = intent.ctrlForce ? 7000 : intent.controlHint ? 4500 : 2500
+    const limit = intent.ctrlForce ? 7000 : intent.controlHint ? DOWNLOAD_CONTROL_WINDOW_MS : 2500
     const genericLinked = samePage || (Boolean(intent.controlHint) && sameTab)
     return age <= limit && genericLinked && tabCompatible
   }

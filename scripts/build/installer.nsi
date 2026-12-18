@@ -319,6 +319,14 @@ Function un.SaveRemovalChoice
 FunctionEnd
 
 !define Profile "$LOCALAPPDATA\HLS Downloader\v7"
+!define UiState "$LOCALAPPDATA\HLSDownloader"
+
+; 自定义安装位置时，窗口状态仍由 Presenter 写入默认目录。
+!macro UiStateFiles Operation
+  !insertmacro CheckFolder "${UiState}"
+  !insertmacro ${Operation} "${UiState}\window-geometry.properties"
+  !insertmacro ${Operation} "${UiState}\tray-close-hint.marker"
+!macroend
 
 ; 预检与清理共用同一份清单，不递归删除用户自行存放的文件。
 !macro ProfileFiles Operation
@@ -375,6 +383,7 @@ Section "Uninstall"
   !insertmacro CheckRegistry "${Native}" 0x102
   !insertmacro CheckFolder "$SMPROGRAMS\HLS Downloader"
   !insertmacro CheckRemovalPath "${Shortcut}"
+  !insertmacro UiStateFiles CheckRemovalPath
   ${If} $RemoveProfile == ${BST_CHECKED}
     !insertmacro CheckFolder "$LOCALAPPDATA\HLS Downloader"
     !insertmacro CheckFolder "${Profile}"
@@ -401,6 +410,8 @@ unregisterFailed:
   MessageBox MB_ICONSTOP "未能移除启动项或浏览器登记，已停止卸载。请检查程序文件和权限，必要时重新安装后再卸载。" /SD IDOK
   Abort
 unregistered:
+  ClearErrors
+  !insertmacro UiStateFiles RemovePath
   ${If} $RemoveProfile == ${BST_CHECKED}
     ClearErrors
     !insertmacro ProfileFiles RemovePath
@@ -414,14 +425,7 @@ unregistered:
   ClearErrors
   !insertmacro Payload Remove
   !insertmacro RemoveFolders
-  StrCpy $1 "$LOCALAPPDATA\HLSDownloader"
-  System::Call 'kernel32::GetFileAttributesW(w r1) i .r0'
-  IntOp $0 $0 & 0x400
-  ${If} $0 == 0
-    Delete "$1\window-geometry.properties"
-    Delete "$1\tray-close-hint.marker"
-    RMDir "$1"
-  ${EndIf}
+  RMDir "${UiState}"
   RMDir "$INSTDIR"
   ClearErrors
   DeleteRegKey HKCU "${ARP}"

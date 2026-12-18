@@ -259,7 +259,7 @@ impl Workbench {
                                     .filter(|id| ids.contains(*id))
                                     .map(|id| CoreCommand::TaskAction {
                                         task_id: id.clone(),
-                                        action: "delete".into(),
+                                        action: "delete_completed".into(),
                                     }).collect();
                                 if !commands.is_empty() {
                                     this.job(WorkbenchJob::Batch(this.id(), commands));

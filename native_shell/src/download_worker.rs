@@ -371,6 +371,12 @@ pub(crate) fn validate_filename(filename: &str) -> Result<(), String> {
     Ok(())
 }
 
+enum TaskRemoval {
+    Record,
+    WithFiles,
+    CompletedOnly,
+}
+
 struct ScopedSetEntry {
     set: Arc<Mutex<BTreeSet<String>>>,
     key: String,
@@ -1046,16 +1052,13 @@ impl CoreCoordinator {
                 .map(|task| task.task_id)
                 .collect();
             let mut events = Vec::new();
-            for task_id in ids {
-                events.extend(self.dispatch_inner(CoreCommand::TaskAction {
-                    task_id,
-                    action: "delete".into(),
-                })?);
-            }
-            let _ = self
-                .lock()
-                .and_then(|mut core| core.store_mut().gc_orphan_credentials(60_000));
-            return Ok(events);
+            let result = ids.iter().try_for_each(|id| {
+                self.remove_task(id, TaskRemoval::CompletedOnly)
+                    .map(|removed| events.extend(removed))
+            });
+            // 批量删除只扫描一次凭据，即使中途失败也回收已删任务的凭据。
+            self.collect_orphan_credentials();
+            return result.map(|()| events);
         }
         if let CoreCommand::SaveSiteProfile { task_id } = command {
             return self.save_site_profile(&task_id);
@@ -1187,9 +1190,7 @@ impl CoreCoordinator {
                 handoff_id,
                 suppress_site_kind,
             })?;
-            let _ = self
-                .lock()
-                .and_then(|mut core| core.store_mut().gc_orphan_credentials(60_000));
+            self.collect_orphan_credentials();
             return Ok(events);
         }
         if let CoreCommand::PresentHandoff {
@@ -1245,8 +1246,52 @@ impl CoreCoordinator {
         self.dispatch_inner(command)
     }
 
+    fn collect_orphan_credentials(&self) {
+        let _ = self
+            .lock()
+            .and_then(|mut core| core.store_mut().gc_orphan_credentials(60_000));
+    }
+
+    fn remove_task(
+        &self,
+        task_id: &str,
+        removal: TaskRemoval,
+    ) -> Result<Vec<EventEnvelope>, String> {
+        let _deleting_guard = {
+            let core = self.lock()?;
+            let snapshot = core.snapshot(task_id);
+            // 批量清理期间用户可能已重试后面的任务，不能取消重新开始的下载。
+            if matches!(removal, TaskRemoval::CompletedOnly)
+                && !snapshot
+                    .is_some_and(|task| matches!(task.status.as_str(), "completed" | "done"))
+            {
+                return Ok(Vec::new());
+            }
+            // 重复删除不能按旧路径清理文件。
+            if snapshot.is_none() && core.task_spec(task_id).is_none() {
+                return Ok(Vec::new());
+            }
+            // 在同一把锁内先核对状态再登记，不能挡住已重试任务的 worker 启动。
+            self.enter_deleting_task(task_id)?
+        };
+        self.clear_armed_refresh_for_task(task_id);
+        self.cancel_and_wait(task_id)?;
+        if matches!(removal, TaskRemoval::WithFiles) {
+            self.delete_task_files(task_id)?;
+        } else {
+            self.cleanup_task_cache(task_id)?;
+        }
+        crate::net_policy::clear_scoped_limit(&format!("task:{task_id}"));
+        if let Ok(mut map) = self.retries.lock() {
+            map.remove(task_id);
+        }
+        self.lock()?.handle(CoreCommand::TaskAction {
+            task_id: task_id.to_owned(),
+            action: "delete".into(),
+        })
+    }
+
     fn dispatch_inner(&self, command: CoreCommand) -> Result<Vec<EventEnvelope>, String> {
-        let mut _deleting_guard = None;
         if let CoreCommand::TaskAction { task_id, action } = &command {
             if matches!(action.as_str(), "start" | "resume" | "retry") {
                 if self.update_shutdown.load(Ordering::SeqCst) {
@@ -1257,14 +1302,8 @@ impl CoreCoordinator {
                 }
                 self.require_legal()?;
             }
-            if action == "open" {
-                return open_completed(self, task_id, false).map(|_| Vec::new());
-            }
-            if action == "open_folder" {
-                return open_completed(self, task_id, true).map(|_| Vec::new());
-            }
-            if action == "launch" {
-                return open_completed(self, task_id, false).map(|_| Vec::new());
+            if matches!(action.as_str(), "open" | "open_folder" | "launch") {
+                return open_completed(self, task_id, action == "open_folder").map(|_| Vec::new());
             }
             if action == "copy_file" {
                 return copy_completed_files(self, std::slice::from_ref(task_id));
@@ -1273,7 +1312,8 @@ impl CoreCoordinator {
                 return drag_completed_file(self, task_id);
             }
             if let Some(limit) = action.strip_prefix("speed:") {
-                return set_task_speed(self, task_id, limit.parse().unwrap_or(0));
+                let kib = limit.parse().map_err(|_| "任务限速必须为非负整数")?;
+                return set_task_speed(self, task_id, kib);
             }
             if let Some(url) = action.strip_prefix("refresh:") {
                 return refresh_task_request(self, task_id, url, "", true);
@@ -1305,39 +1345,17 @@ impl CoreCoordinator {
                     delta: 1,
                 });
             }
-            if action == "delete_files" || action == "delete" {
-                _deleting_guard = Some(self.enter_deleting_task(task_id)?);
-                // 排队的第二次删除可能在前一次完成后才到达。此时不能再按旧路径清理文件。
-                let core = self.lock()?;
-                if core.snapshot(task_id).is_none() && core.task_spec(task_id).is_none() {
-                    return Ok(Vec::new());
+            let removal = match action.as_str() {
+                "delete" => Some(TaskRemoval::Record),
+                "delete_files" => Some(TaskRemoval::WithFiles),
+                "delete_completed" => Some(TaskRemoval::CompletedOnly),
+                _ => None,
+            };
+            if let Some(removal) = removal {
+                let events = self.remove_task(task_id, removal)?;
+                if !events.is_empty() {
+                    self.collect_orphan_credentials();
                 }
-            }
-            if action == "delete_files" {
-                self.clear_armed_refresh_for_task(task_id);
-                self.cancel_and_wait(task_id)?;
-                self.delete_task_files(task_id)?;
-                crate::net_policy::clear_scoped_limit(&format!("task:{task_id}"));
-                if let Ok(mut map) = self.retries.lock() {
-                    map.remove(task_id);
-                }
-            }
-            if action == "delete" {
-                self.clear_armed_refresh_for_task(task_id);
-                self.cancel_and_wait(task_id)?;
-                self.cleanup_task_cache(task_id)?;
-                crate::net_policy::clear_scoped_limit(&format!("task:{task_id}"));
-                if let Ok(mut map) = self.retries.lock() {
-                    map.remove(task_id);
-                }
-            }
-            if action == "delete_files" {
-                let mut core = self.lock()?;
-                let events = core.handle(CoreCommand::TaskAction {
-                    task_id: task_id.clone(),
-                    action: "delete".into(),
-                })?;
-                let _ = core.store_mut().gc_orphan_credentials(60_000);
                 return Ok(events);
             }
         }
@@ -1475,10 +1493,6 @@ impl CoreCoordinator {
             }
         }
         let mut start_accepted = false;
-        let is_delete_action = matches!(
-            &command,
-            CoreCommand::TaskAction { action, .. } if action == "delete"
-        );
         let events = {
             let mut core = self.lock()?;
             if start_action.is_some() && self.update_shutdown.load(Ordering::SeqCst) {
@@ -1540,16 +1554,9 @@ impl CoreCoordinator {
                     if matches!(action.as_str(), "cancel" | "finish") {
                         self.clear_armed_refresh_for_task(task_id);
                     }
-                    if matches!(action.as_str(), "delete" | "delete_file" | "delete_files") {
-                        crate::net_policy::clear_scoped_limit(&format!("task:{task_id}"));
-                    }
                 }
             }
-            let events = core.handle(command)?;
-            if is_delete_action {
-                let _ = core.store_mut().gc_orphan_credentials(60_000);
-            }
-            events
+            core.handle(command)?
         };
         if start_accepted {
             if let Some(task_id) = task_id {

@@ -533,6 +533,64 @@ describe('browser download ownership through registered event listeners', () => 
     ))
   }
 
+  function localExport(overrides: Record<string, unknown> = {}) {
+    return new Promise<any>(resolve => listener(mocks.browser.runtime.onMessage)(
+      { type: 'intercept-local-export', requestId: `export:${'a'.repeat(32)}`, filename: 'AGENTS.md', encoded: 'QUJD', size: 3,
+        url: 'blob:https://site.test/id', mimeType: 'text/markdown', ...overrides },
+      { url: 'https://site.test/', tab: { id: 7 }, frameId: 0 }, resolve,
+    ))
+  }
+
+  it('hands off exported bytes once and recovers a lost reply even if the user already canceled', async () => {
+    mocks.native.mockImplementation(async message => {
+      if (message.op === 'ping') return { ok: true, inline_export_max_bytes: 2097152 }
+      if (message.op === 'handoff_status') return { ok: true, handoff: { id: 'x', status: 'rejected' } }
+      return { ok: false, transport_error: true }
+    })
+    expect(await localExport()).toEqual({ ok: true })
+    const offers = mocks.native.mock.calls.filter(([m]) => m.op === 'offer_local_file')
+    expect(offers).toHaveLength(1)
+    const request = offers[0][0]
+    expect(request.export_base64).toBe('QUJD')
+    expect(request.resource.local_source_path).toBeUndefined()
+    expect(mocks.native.mock.calls.find(([m]) => m.op === 'handoff_status')![0].client_request_id)
+      .toBe(request.resource.client_request_id)
+    expect(JSON.stringify(local)).not.toContain('QUJD')
+  })
+
+  it('keeps local exports with the browser when the host is too old or policy excludes them', async () => {
+    expect(await localExport()).toMatchObject({ browserFallback: true })
+    mocks.native.mockResolvedValue({ ok: true, inline_export_max_bytes: 2097152 })
+    for (const change of [{ url: 'blob:https://other.test/id' }, { size: 2097153 }, { encoded: '' }]) {
+      expect(await localExport(change)).toMatchObject({ browserFallback: true })
+    }
+    local.minimumBytes = 1024
+    expect(await localExport()).toMatchObject({ browserFallback: true })
+    expect(mocks.native.mock.calls.some(([m]) => m.op === 'offer_local_file')).toBe(false)
+  })
+
+  it('checks an interrupted content-script receipt without resending bytes or assuming a missing receipt is a refusal', async () => {
+    mocks.native.mockImplementation(async message => message.op === 'handoff_status'
+      ? { ok: true, handoff: null } : { ok: false })
+    const requestId = `export:${'b'.repeat(32)}`
+    const status = await localExport({ type: 'check-local-export', requestId })
+    expect(status).toMatchObject({ ownership_uncertain: true, client_request_id: requestId })
+    expect(status.browserFallback).not.toBe(true)
+    expect(mocks.native.mock.calls.some(([m]) => m.op === 'offer_local_file')).toBe(false)
+  })
+
+  it('falls back once on a refused export but does not duplicate an admitted export after a presenter error', async () => {
+    let handoff: { id: string, status: string } | null = null
+    mocks.native.mockImplementation(async message => {
+      if (message.op === 'ping') return { ok: true, inline_export_max_bytes: 2097152 }
+      if (message.op === 'handoff_status') return { ok: true, handoff }
+      return { ok: false, error: 'presenter unavailable' }
+    })
+    expect(await localExport()).toMatchObject({ browserFallback: true })
+    handoff = { id: 'saved', status: 'pending' }
+    expect(await localExport()).toEqual({ ok: true })
+  })
+
   async function firefoxFileRequest(overrides: Record<string, unknown> = {}, intent: Record<string, unknown> | null = {}) {
     vi.stubEnv('CHROME', '')
     vi.stubEnv('FIREFOX', 'true')
@@ -611,6 +669,7 @@ describe('browser download ownership through registered event listeners', () => 
   })
 
   it.each([{ method: 'POST' }, { type: 'xmlhttprequest' }, { url: 'https://site.test/watch' },
+    { url: 'https://site.test/report.zip?one_time_token=example' },
     { proxyInfo: { type: 'socks', host: '127.0.0.1', port: 1080 } }])('preserves Firefox requests outside explicit file GET takeover: %j', async details => {
     const { blocked } = await firefoxFileRequest({ ...details, requestHeaders: [] })
     await vi.advanceTimersByTimeAsync(1500)
@@ -2538,6 +2597,149 @@ describe('browser download ownership through registered event listeners', () => 
     expect(await states).toMatchObject([{ id: 'saved', taskStatus: 'completed' }])
   })
 
+  it('refreshes the ninth download, clears old refresh errors and retains active handoffs across worker sleep', async () => {
+    vi.clearAllTimers()
+    vi.resetModules()
+    const now = Date.now()
+    session['handoff-tracker-v1'] = [
+      ...Array.from({ length: 9 }, (_, index) => ({
+        id: String(index), tabId: 7, status: 'accepted', taskStatus: 'downloading', checkedAt: now - 2_000,
+        taskErrorCode: index === 8 ? 'refresh_armed' : undefined,
+      })),
+      { id: 'long', tabId: 7, status: 'accepted', taskStatus: 'downloading', checkedAt: now - 15 * 60_000 },
+      { id: 'pending', tabId: 7, status: 'pending', checkedAt: now },
+      ...Array.from({ length: 24 }, (_, index) => ({
+        id: `old-${index}`, tabId: 7, status: 'canceled', checkedAt: now,
+      })),
+    ]
+    mocks.native.mockImplementation(async message => {
+      if (message.op !== 'handoff_status') return { ok: true }
+      const id = message.handoff_id
+      if (id === 'pending') return { ok: true, handoff: { id, status: 'pending' } }
+      return { ok: true, handoff: {
+        id, status: 'accepted', task_status: id === '8' ? 'completed' : 'downloading', task_error_code: null,
+      } }
+    })
+    const background = await import('../entrypoints/background')
+    ;(background.default as unknown as { main(): void }).main()
+    await flush()
+    const states = await new Promise<any[]>(resolve => listener(mocks.browser.runtime.onMessage)(
+      { type: 'download-states', tabId: 7 }, {}, resolve,
+    ))
+    expect(states.find(state => state.id === '8')).toMatchObject({ taskStatus: 'completed', taskErrorCode: undefined })
+    expect(session['handoff-tracker-v1']).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: 'long', checkedAt: now }),
+      expect.objectContaining({ id: 'pending', status: 'pending' }),
+    ]))
+  })
+
+  it('unlocks deleted desktop tasks without treating incomplete or offline replies as deletion', async () => {
+    vi.clearAllTimers()
+    vi.resetModules()
+    session['handoff-tracker-v1'] = ['removed', 'partial', 'offline'].map(id => ({
+      id, tabId: 7, status: 'accepted', taskStatus: 'downloading', checkedAt: Date.now() - 2_000,
+    }))
+    mocks.native.mockImplementation(async message => {
+      if (message.op !== 'handoff_status') return { ok: true }
+      const id = message.handoff_id
+      if (id === 'offline') throw new Error('offline')
+      return { ok: true, handoff: { id, status: 'accepted', task_id: id, task_missing: id === 'removed' } }
+    })
+    const background = await import('../entrypoints/background')
+    ;(background.default as unknown as { main(): void }).main()
+    const read = () => new Promise<any[]>(resolve => listener(mocks.browser.runtime.onMessage)(
+      { type: 'download-states', tabId: 7 }, {}, resolve,
+    ))
+    const states = await read()
+    expect(states.map(item => item.id).sort()).toEqual(['offline', 'partial'])
+    expect(states.every(item => item.taskStatus === 'downloading')).toBe(true)
+    await vi.advanceTimersByTimeAsync(2_000)
+    expect((await read()).some(item => item.id === 'removed')).toBe(false)
+  })
+
+  it('unlocks a completed task deleted on the desktop without extending other completed receipts', async () => {
+    vi.clearAllTimers()
+    vi.resetModules()
+    session['handoff-tracker-v1'] = ['removed', 'kept'].map(id => ({
+      id, tabId: 7, status: 'accepted', taskStatus: 'completed', checkedAt: Date.now() - 599_000,
+    }))
+    mocks.native.mockImplementation(async message => {
+      if (message.op !== 'handoff_status') return { ok: true }
+      const id = message.handoff_id
+      return { ok: true, handoff: { id, status: 'accepted', task_id: id,
+        ...(id === 'removed' ? { task_missing: true } : { task_status: 'completed' }),
+      } }
+    })
+    const background = await import('../entrypoints/background')
+    ;(background.default as unknown as { main(): void }).main()
+    const read = () => new Promise<any[]>(resolve => listener(mocks.browser.runtime.onMessage)(
+      { type: 'download-states', tabId: 7 }, {}, resolve,
+    ))
+    expect(await read()).toMatchObject([{ id: 'kept', taskStatus: 'completed' }])
+    await vi.advanceTimersByTimeAsync(2_000)
+    expect(await read()).toEqual([])
+  })
+
+  it('moves past a stalled native status check on the next popup without overwriting cached progress', async () => {
+    vi.clearAllTimers()
+    vi.resetModules()
+    session['handoff-tracker-v1'] = ['slow', 'ready'].map(id => ({
+      id, tabId: 7, status: 'accepted', taskStatus: 'downloading', checkedAt: Date.now() - 2_000,
+    }))
+    mocks.native.mockImplementation(async message => {
+      if (message.op !== 'handoff_status') return { ok: true }
+      if (message.handoff_id === 'slow') throw new Error('timeout')
+      return { ok: true, handoff: { id: 'ready', status: 'accepted', task_status: 'completed' } }
+    })
+    const background = await import('../entrypoints/background')
+    ;(background.default as unknown as { main(): void }).main()
+    const readStates = () => new Promise<any[]>(resolve => listener(mocks.browser.runtime.onMessage)(
+      { type: 'download-states', tabId: 7 }, {}, resolve,
+    ))
+    expect((await readStates()).find(state => state.id === 'slow')?.taskStatus).toBe('downloading')
+    await vi.advanceTimersByTimeAsync(2_000)
+    expect((await readStates()).find(state => state.id === 'ready')?.taskStatus).toBe('completed')
+  })
+
+  it('does not restore a dismissed suppression when rechecking an old receipt', async () => {
+    const resource = { id: 'video', url: 'https://cdn.test/video.mp4', kind: 'media', tabId: 7, seenAt: Date.now() }
+    const send = (message: object) => new Promise<any>(resolve => listener(mocks.browser.runtime.onMessage)(
+      message, { url: 'chrome-extension://test/popup.html' }, resolve,
+    ))
+    mocks.native.mockImplementation(async message => {
+      if (message.op === 'offer') return { ok: true, handoff: { id: 'old', status: 'pending' } }
+      if (message.op === 'handoff_status') return { ok: true, handoff: {
+        id: 'old', status: 'rejected', suppression: { host: 'site.test', kind: 'file' },
+      } }
+      return { ok: true }
+    })
+    await send({ type: 'download-now', resource })
+    await vi.advanceTimersByTimeAsync(1_500)
+    expect(local[HANDOFF_SUPPRESSION_STORAGE_KEY]).toEqual([{ host: 'site.test', kind: 'media' }])
+    await send({ type: 'restore-site-prompts', host: 'site.test' })
+    expect(local[HANDOFF_SUPPRESSION_STORAGE_KEY]).toEqual([])
+    expect((await send({ type: 'download-now', resource, recheck: true })).handoff.status).toBe('rejected')
+    expect(local[HANDOFF_SUPPRESSION_STORAGE_KEY]).toEqual([])
+  })
+
+  it('restores only the exact host and preserves simultaneous changes from another popup', async () => {
+    local[HANDOFF_SUPPRESSION_STORAGE_KEY] = [
+      { host: 'www.site.test', kind: 'file' }, { host: 'www.site.test', kind: 'media' },
+      { host: 'site.test', kind: 'file' }, { host: 'other.test', kind: 'hls' },
+    ]
+    expect(listener(mocks.browser.runtime.onMessage)(
+      { type: 'restore-site-prompts', host: 'site.test' }, { url: 'https://site.test/', tab: { id: 7 } }, vi.fn(),
+    )).toBe(false)
+    const restore = (host: string) => new Promise(resolve => {
+      const handled = listener(mocks.browser.runtime.onMessage)(
+        { type: 'restore-site-prompts', host }, { url: 'chrome-extension://test/popup.html' }, resolve,
+      )
+      expect(handled).toBe(true)
+    })
+    await Promise.all([restore('www.site.test'), restore('other.test')])
+    expect(local[HANDOFF_SUPPRESSION_STORAGE_KEY]).toEqual([{ host: 'site.test', kind: 'file' }])
+  })
+
   it.each([false, true])('honors the site file suppression unless Ctrl is held (ctrlForce=%s)', async ctrlForce => {
     local[HANDOFF_SUPPRESSION_STORAGE_KEY] = [{ host: 'site.test', kind: 'file' }]
     const { blocked } = await firefoxFileRequest({ requestHeaders: [] }, { ctrlForce })
@@ -2770,6 +2972,48 @@ describe('browser download ownership through registered event listeners', () => 
     ))
     await vi.advanceTimersByTimeAsync(1_500)
     expect(local[HANDOFF_SUPPRESSION_STORAGE_KEY]).toEqual([{ host: 'site.test', kind }])
+  })
+
+  it('rechecks the original handoff after confirmation timed out without issuing a second offer', async () => {
+    let status = 'pending'
+    mocks.native.mockImplementation(async message => {
+      if (message.op === 'offer') return { ok: true, handoff: { id: 'original', status } }
+      if (message.op === 'handoff_status') return { ok: true, handoff: { id: message.handoff_id, status } }
+      return { ok: true }
+    })
+    const resource = { id: 'video', url: 'https://cdn.test/video.mp4', kind: 'media', seenAt: Date.now() }
+    const click = (recheck: boolean) => new Promise<any>(resolve => listener(mocks.browser.runtime.onMessage)(
+      { type: 'download-now', resource, recheck }, { url: 'https://site.test/', tab: { id: 7 } }, resolve,
+    ))
+    expect((await click(false)).handoff.status).toBe('pending')
+    status = 'accepted'
+    await vi.advanceTimersByTimeAsync(1_500)
+    expect((await click(true)).handoff).toMatchObject({ id: 'original', status: 'accepted' })
+    expect(mocks.native.mock.calls.filter(([msg]) => msg.op === 'offer')).toHaveLength(1)
+  })
+
+  it('uses the original request ID when the popup has no handoff ID, even after a missing receipt', async () => {
+    let received = false
+    mocks.native.mockImplementation(async message => {
+      if (message.op === 'offer') return { ok: false, transport_error: true }
+      if (message.op === 'handoff_status') return {
+        ok: true, handoff: received ? { id: 'recovered', status: 'accepted', task_status: 'completed' } : null,
+      }
+      return { ok: true }
+    })
+    const resource = { id: 'movie', url: 'https://cdn.test/movie.mp4', kind: 'media', tabId: 7, seenAt: Date.now() }
+    const click = (recheck: boolean) => new Promise<any>(resolve => listener(mocks.browser.runtime.onMessage)(
+      { type: 'download-now', resource, recheck }, { url: 'chrome-extension://test/popup.html' }, resolve,
+    ))
+    const original = await click(false)
+    expect(original.ownership_uncertain).toBe(true)
+    expect((await click(true)).ownership_uncertain).toBe(true)
+    received = true
+    expect((await click(true)).handoff.task_status).toBe('completed')
+    const requests = mocks.native.mock.calls.map(([message]) => message)
+    expect(requests.filter(msg => ['offer', 'recover_offer'].includes(msg.op))).toHaveLength(1)
+    expect(requests.filter(msg => msg.op === 'handoff_status').map(msg => msg.client_request_id))
+      .toEqual([original.client_request_id, original.client_request_id, original.client_request_id])
   })
 
   it('evicts superseded canceled/failed trackedHandoffs on non-forceResend retry and returns newest active state first in download-states (G8-1)', async () => {

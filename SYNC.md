@@ -45,7 +45,7 @@
 | 11.0.0 发布 | #196 播放分离与原生控件稳定，#197 整合下载优先架构与 R4 原生界面并移除 BT，#198 版本号与发布说明，#199 发布冻结，#200 升级 `p521` 与 `css-what`，#201、#202 验收脚本适配当前界面（#202 同时修复未选中行的行内按钮与拖动手柄在指针移上去时消失），#203 发布门禁在本地判定运行状态。正式发布 [v11.0.0](https://github.com/ciaooo55/hls-downloader/releases/tag/v11.0.0)（`main@1df0ff6b`）。 |
 | 11.0.1 修复与整理 | #204 记录 v11.0.0 发布证据并把 MSI 升级基线改到 v11.0.0，#205 协议与隐私文本删去 BT／P2P，#206 源码升到 11.0.1，#207 MSI 卸载不再残留窗口状态文件，#208 依赖审计每日定时，#209 界面改动合入前须跑候选验收，#210 修复已完成文件交接误报重复任务，#212 记录正式包 Windows 补测，#213 改善工作台任务操作、首次启动与中断恢复，#214–#216 后端去重与模块边界整理，#217 扩展合并重复的推送／投屏流程，#218 悬浮进度条状态收口，#219 修复 Windows 实测发现的抓站、投屏、对话框和扩展列表问题。 |
 
-当前公开发布为 `v11.0.2`（`main@4e523c24`），验收证据与 MSI 升级基准已同步记录于[验收证据](docs/validation/current-evidence.json)与[当前验证状态](docs/validation/v7-verification.md)。发布后源码版本升到 `11.0.3` 并恢复 `release_ready=false`（`audit_state=v11_0_3_iteration_in_progress`），下一版尚未打标签或发布。
+当前公开发布为 [v11.0.4](https://github.com/ciaooo55/hls-downloader/releases/tag/v11.0.4)（`fb850ce5`）。Windows 使用单个 NSIS EXE，验收记录见[验收证据](docs/validation/current-evidence.json)与[当前验证状态](docs/validation/v7-verification.md)。
 
 - **对 `net_policy.rs:28-29` 的既定设计结论（继续生效）**：`GLOBAL_CONNECTION_LIMIT = 128` 与 `PER_HOST_CONNECTION_LIMIT = 24` 维持 `http_engine.rs` `run_job_once` 任务级槽位语义，**严禁**将 `acquire()` 塞入 `fetch_range` 以免父任务持槽引发 worker 饥饿/自锁。
 

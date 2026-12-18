@@ -58,6 +58,8 @@ export function canResumeBrowserDownload(state: BrowserDownloadState): boolean {
 }
 
 export interface BrowserHandoffPayload {
+  client_request_id?: string
+  suppression?: unknown
   id?: string
   status?: string
   presented?: boolean
@@ -67,6 +69,7 @@ export interface BrowserHandoffPayload {
   presentation_queued?: boolean
   presentation_error?: string
   task_id?: string
+  task_missing?: boolean
   task_status?: string
   task_stage?: string
   task_downloaded_bytes?: number

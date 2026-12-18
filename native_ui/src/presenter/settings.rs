@@ -51,7 +51,7 @@ pub(crate) fn normalized_dir_key(path: &str) -> String {
     if stripped.is_empty() {
         trimmed.to_ascii_lowercase()
     } else {
-        stripped.to_ascii_lowercase()
+        stripped.replace('/', "\\").to_ascii_lowercase()
     }
 }
 
@@ -183,7 +183,7 @@ impl PresenterSettings {
         self.recent_dirs.truncate(8);
     }
 
-    pub(crate) fn recent_dirs_for(&self, current: &str) -> (Vec<String>, i32) {
+    pub(crate) fn recent_dirs_for(&self, current: &str) -> Vec<String> {
         let mut dirs = Vec::new();
         let mut keys = HashSet::new();
         let mut push = |candidate: &str| {
@@ -205,15 +205,7 @@ impl PresenterSettings {
         push(&self.category_archive);
         push(&self.category_other);
         push(current);
-        let current_key = normalized_dir_key(current);
-        let index = if current_key.is_empty() {
-            -1
-        } else {
-            dirs.iter()
-                .position(|entry| normalized_dir_key(entry) == current_key)
-                .map_or(-1, |idx| idx as i32)
-        };
-        (dirs, index)
+        dirs
     }
 
     pub(crate) fn directory_for(&self, category: &str) -> String {

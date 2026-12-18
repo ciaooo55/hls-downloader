@@ -9,7 +9,13 @@ impl<B: HostBackend> NativeHostSession<B> {
         allow_local_file: bool,
     ) -> Result<Value, String> {
         let payload = resource_payload(message)?;
-        let mut offer = parse_offer(payload, allow_local_file)?;
+        let inline = message
+            .get("export_base64")
+            .map(|value| value.as_str().ok_or("网页导出编码无效"))
+            .transpose()?;
+        if inline.is_some() && !allow_local_file {
+            return Err("网页导出仅支持本地文件接管".into());
+        }
         let request_id = payload
             .get("client_request_id")
             .and_then(Value::as_str)
@@ -41,9 +47,36 @@ impl<B: HostBackend> NativeHostSession<B> {
                 .map_err(precommit_transport_error)?;
         }
 
-        let owned_credential_ref = self.persist_browser_context(payload)?;
-        offer.credential_ref = owned_credential_ref.clone();
         let id = next_handoff_id();
+        let mut staged = None;
+        let mut offer = if let Some(encoded) = inline {
+            let path = stage_browser_export(
+                &hls_client::default_v7_database_path(),
+                &id,
+                payload,
+                encoded,
+            )?;
+            let mut local = payload.clone();
+            local.insert("local_source_path".into(), json!(path));
+            match parse_offer(&local, true) {
+                Ok(offer) => {
+                    staged = Some(path);
+                    offer
+                }
+                Err(error) => {
+                    let _ = std::fs::remove_file(path);
+                    return Err(error);
+                }
+            }
+        } else {
+            parse_offer(payload, allow_local_file)?
+        };
+        let owned_credential_ref = if staged.is_some() {
+            None
+        } else {
+            self.persist_browser_context(payload)?
+        };
+        offer.credential_ref = owned_credential_ref.clone();
         offer.handoff_id = id.clone();
         offer.filename = field(payload, "filename");
         offer.title = field(payload, "title");
@@ -79,6 +112,9 @@ impl<B: HostBackend> NativeHostSession<B> {
             Ok(crate::CorePipeResponse::Error { code, message, .. })
                 if code == "handoff_failed" =>
             {
+                if let Some(path) = staged {
+                    let _ = std::fs::remove_file(path);
+                }
                 return self.rollback_browser_credential_on_error(
                     Err(message),
                     owned_credential_ref.as_deref(),
@@ -91,6 +127,11 @@ impl<B: HostBackend> NativeHostSession<B> {
                 )
             }
         };
+        if admitted.id != id {
+            if let Some(path) = staged {
+                let _ = std::fs::remove_file(path);
+            }
+        }
         if admitted.offer.credential_ref != owned_credential_ref {
             if let Some(credential_ref) = owned_credential_ref.as_deref() {
                 if let Err(error) = self.core.delete_credential(credential_ref) {
@@ -267,7 +308,12 @@ impl<B: HostBackend> NativeHostSession<B> {
             Some(task_id) => self.core.get_task(task_id)?,
             None => None,
         };
-        Ok(json!({"ok": true, "handoff": public_handoff(&handoff, task.as_ref())}))
+        let mut receipt = public_handoff(&handoff, task.as_ref());
+        // 仅在 Core 明确报告任务不存在时解锁插件按钮，保留原交接的接收结果。
+        if handoff.status == "accepted" && handoff.task_id.is_some() && task.is_none() {
+            receipt["task_missing"] = json!(true);
+        }
+        Ok(json!({"ok": true, "handoff": receipt}))
     }
 
     pub(super) fn accept_handoff(&mut self, message: &Value) -> Result<Value, String> {

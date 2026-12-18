@@ -2,6 +2,8 @@
 
 use crate::*;
 
+const CONFIRM_WIDTH: f32 = 520.0;
+
 pub(crate) fn confirm_window_logical_size_for(
     work_area: (u32, u32),
     scale_factor: f32,
@@ -11,7 +13,7 @@ pub(crate) fn confirm_window_logical_size_for(
         return None;
     }
     Some((
-        (work_area.0 as f32 / scale_factor).min(520.0),
+        (work_area.0 as f32 / scale_factor).min(CONFIRM_WIDTH),
         (work_area.1 as f32 / scale_factor).min(target_height),
     ))
 }
@@ -51,7 +53,11 @@ pub(crate) fn toggle_confirm_details(item: &ConfirmWindow) {
 
 // 仅在真实确认或 fixture 的 show() 成功后调用；离屏预热不参与尺寸适配。
 pub(crate) fn fit_confirm_window(confirm: &ConfirmWindow) {
-    confirm.set_expansion_lift(0);
+    let continuing = confirm.get_continuing_queue();
+    confirm.set_continuing_queue(false);
+    if !continuing {
+        confirm.set_expansion_lift(0);
+    }
     #[cfg(windows)]
     {
         let weak = confirm.as_weak();
@@ -75,6 +81,16 @@ pub(crate) fn fit_confirm_window(confirm: &ConfirmWindow) {
                 }
             };
             if !confirm.window().is_visible() {
+                return;
+            }
+            // Winit 会保留隐藏前的位置。沿用展开/收起时的工作区限制和上移补偿。
+            if continuing {
+                confirm.set_expansion_lift(resize_popup(
+                    confirm.window(),
+                    CONFIRM_WIDTH,
+                    confirm.get_dialog_height(),
+                    confirm.get_expansion_lift(),
+                ));
                 return;
             }
             let Ok(handle) = native.window_handle() else {
@@ -139,17 +155,47 @@ pub(crate) fn sync_confirm_selectors(
     };
     item.set_queue_names(slint::ModelRc::new(slint::VecModel::from(queue_names)));
     item.set_queue_index(queue_index);
-    let (recent_dirs, recent_index) = settings.recent_dirs_for(current_dir);
+    let recent_dirs = settings.recent_dirs_for(current_dir);
     item.set_recent_dirs(slint::ModelRc::new(slint::VecModel::from(
         recent_dirs
-            .into_iter()
-            .map(slint::SharedString::from)
+            .iter()
+            .map(|dir| RecentFolder {
+                path: dir.as_str().into(),
+                label: recent_folder_label(dir, &recent_dirs).into(),
+            })
             .collect::<Vec<_>>(),
     )));
-    item.set_recent_dir_index(recent_index);
+    sync_recent_dir_index(item, current_dir);
 }
 
-pub(crate) fn refresh_confirm_duplicate(item: &ConfirmWindow, state: &EventLoopState) {
+pub(crate) fn sync_recent_dir_index(item: &ConfirmWindow, current: &str) {
+    use slint::Model;
+    let key = normalized_dir_key(current);
+    let index = item
+        .get_recent_dirs()
+        .iter()
+        .position(|folder| normalized_dir_key(&folder.path) == key);
+    item.set_recent_dir_index(index.map_or(-1, |i| i as i32));
+}
+
+// 常用目录只显示能区分它们的最短尾部，完整路径仍用于选择、悬停和读屏。
+fn recent_folder_label<'a>(dir: &'a str, dirs: &[String]) -> &'a str {
+    let path = dir.trim_end_matches(['\\', '/']);
+    let key = normalized_dir_key(dir);
+    for (index, _) in path.rmatch_indices(['\\', '/']) {
+        if !dirs
+            .iter()
+            .any(|other| other != dir && normalized_dir_key(other).ends_with(&key[index..]))
+        {
+            return &path[index + 1..];
+        }
+    }
+    dir
+}
+
+pub(crate) fn refresh_confirm_target(item: &ConfirmWindow, state: &EventLoopState) {
+    sync_confirm_save_preview(item);
+    clear_confirm_issue(item);
     let Some(offer) = state
         .pending
         .lock()
@@ -158,18 +204,9 @@ pub(crate) fn refresh_confirm_duplicate(item: &ConfirmWindow, state: &EventLoopS
     else {
         item.set_duplicate_text("".into());
         item.set_duplicate_task_id("".into());
+        state.disk_space_probe.request(item, 0, false);
         return;
     };
-    let tasks = state
-        .known_tasks
-        .lock()
-        .map(|tasks| tasks.tasks().to_vec())
-        .unwrap_or_default();
-    let variants = state
-        .known_task_variants
-        .lock()
-        .map(|variants| variants.clone())
-        .unwrap_or_default();
     let hls_remux_ts_to_mp4 = state
         .presenter_settings
         .lock()
@@ -177,26 +214,12 @@ pub(crate) fn refresh_confirm_duplicate(item: &ConfirmWindow, state: &EventLoopS
         .unwrap_or(true);
     let download_dir = item.get_download_dir().to_string();
     let filename = item.get_filename().to_string();
-    let (duplicate_text, duplicate_task_id) = find_duplicate_match_with_remux(
-        &tasks,
-        &variants,
-        &offer,
-        &download_dir,
-        &filename,
-        hls_remux_ts_to_mp4,
-    )
-    .map(format_duplicate_notice)
-    .unwrap_or_default();
+    item.set_resource_meta(format_resource_meta(&offer, &filename).into());
+    let (duplicate_text, duplicate_task_id) =
+        confirm_duplicate_notice(state, &offer, &download_dir, &filename, hls_remux_ts_to_mp4);
     item.set_duplicate_text(duplicate_text.into());
     item.set_duplicate_task_id(duplicate_task_id.into());
-}
-
-pub(crate) fn current_pending_size(pending: &Arc<Mutex<VecDeque<ResourceOffer>>>) -> u64 {
-    pending
-        .lock()
-        .ok()
-        .and_then(|items| items.front().map(|offer| offer.size))
-        .unwrap_or(0)
+    state.disk_space_probe.request(item, offer.size, false);
 }
 
 pub(crate) type ConfirmDiskSpaceJob = (u64, String, u64);
@@ -397,6 +420,10 @@ pub(crate) fn sync_confirm_filename_category(
     resource_kind: ResourceKind,
     dir_overridden: bool,
 ) {
+    // 手动选分类后改名不能把该目录记到另一分类。仅改目录仍允许按文件名分类。
+    if item.get_category_overridden() {
+        return;
+    }
     let filename = item.get_filename().to_string();
     let next_category = download_category(&filename, "", resource_kind);
     if item.get_category().as_str() != next_category {
@@ -459,6 +486,9 @@ pub(crate) fn confirmed_filename(input: &str) -> Result<&str, target_check::Targ
 }
 
 pub(crate) fn set_confirm_issue(item: &ConfirmWindow, text: &str, actions: [(&str, &str); 2]) {
+    if !text.is_empty() {
+        item.invoke_reset_scroll();
+    }
     item.set_error_text(text.into());
     item.set_error_primary_label(actions[0].0.into());
     item.set_error_primary_command(actions[0].1.into());

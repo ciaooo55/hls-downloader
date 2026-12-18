@@ -55,16 +55,28 @@ const FAILED_TASK = new Set(['failed', 'error', 'paused', 'stopped'])
 const DONE_TASK = new Set(['done', 'completed'])
 const REFRESH_ARMED_CODES = new Set(['refresh_armed', 'arm_task_refresh', 'waiting_refresh'])
 
+export function isCompletedTask(facts: HandoffFacts): boolean {
+  return DONE_TASK.has(String(facts.taskStatus || '').toLowerCase())
+}
+
+// 后台淘汰旧回执和弹窗恢复按钮状态时，使用相同的优先级。
+export function sendStatePriority(state: SendState): number {
+  if (state === 'sending' || state === 'confirming' || state === 'checking') return 3
+  if (state === 'queued' || state === 'done') return 2
+  if (state === 'recoverable') return 1
+  return 0
+}
+
 export function sendStateFromHandoff(facts: HandoffFacts): SendState {
   const status = String(facts.status || '')
   switch (status) {
     case 'pending':
       return facts.presentation === 'failed' || facts.presentation === 'fallback' ? 'retry' : 'confirming'
     case 'accepted': {
-      const task = String(facts.taskStatus || '')
+      const task = String(facts.taskStatus || '').toLowerCase()
       const errorCode = String(facts.taskErrorCode || '').toLowerCase()
-      if (REFRESH_ARMED_CODES.has(task.toLowerCase()) || REFRESH_ARMED_CODES.has(errorCode)) return 'retry'
-      if (DONE_TASK.has(task)) return 'done'
+      if (REFRESH_ARMED_CODES.has(task) || REFRESH_ARMED_CODES.has(errorCode)) return 'retry'
+      if (isCompletedTask(facts)) return 'done'
       if (FAILED_TASK.has(task)) return 'recoverable'
       if (task === 'canceled' || task === 'cancelled') return 'canceled'
       return 'queued'

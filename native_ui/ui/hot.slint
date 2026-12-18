@@ -51,7 +51,14 @@ component ConfirmNotice inherits Rectangle {
     }
 }
 
+export struct RecentFolder {
+    path: string,
+    label: string,
+}
+
 export component ConfirmWindow inherits Window {
+    in-out property <bool> continuing-queue: false;
+    public function reset-scroll() { detail_scroll.viewport-y = 0px; }
     icon: @image-url("../../assets/app-icon.png");
     title: root.window_title;
     default-font-family: Tokens.type-face;
@@ -78,11 +85,11 @@ export component ConfirmWindow inherits Window {
     in-out property <string> url;
     in-out property <string> source_url;
     in-out property <string> source_host;
-    in-out property <string> download_host;
     in-out property <string> resource_meta;
     in-out property <string> request_context;
     in-out property <string> request_details;
     in-out property <string> category: "other";
+    in-out property <bool> category-overridden: false;
     in-out property <bool> remember_directory: false;
     in-out property <bool> suppress_site_kind: false;
     in-out property <bool> busy: false;
@@ -100,7 +107,7 @@ export component ConfirmWindow inherits Window {
     in-out property <int> expansion-lift;
     in property <[string]> queue_names: ["默认队列"];
     in-out property <int> queue_index: 0;
-    in property <[string]> recent_dirs;
+    in property <[RecentFolder]> recent_dirs;
     in-out property <int> recent_dir_index: -1;
     callback core-events-ready();
     callback core-resynced(string);
@@ -243,6 +250,8 @@ export component ConfirmWindow inherits Window {
                                 FieldLabel { label: "保存到"; width: 42px; vertical-alignment: center; }
                                 HotLineEdit {
                                     text <=> root.download_dir;
+                                    show-end-when-unfocused: true;
+                                    Tooltip { text: @markdown("\{root.download_dir}"); }
                                     enabled: !root.busy;
                                     horizontal-stretch: 1;
                                     accessible-label: "保存位置";
@@ -288,16 +297,17 @@ export component ConfirmWindow inherits Window {
                                 }
                             }
                             for dir[idx] in root.recent_dirs: VerticalLayout {
-                                if dir != root.download_dir && idx < 4: HorizontalLayout {
+                                if idx != root.recent_dir_index && idx < 4: HorizontalLayout {
                                     padding-right: 6px;
                                     AppButton { height: Tokens.control-height-small;
-                                        label: dir;
+                                        label: dir.label;
+                                        accessible-label: dir.path;
                                         icon: "folder";
-                                        hint: "常用保存位置 " + dir;
+                                        hint: "常用保存位置 " + dir.path;
                                         enabled: !root.busy;
                                         clicked => {
                                             root.recent_dir_index = idx;
-                                            root.download_dir = dir;
+                                            root.download_dir = dir.path;
                                             root.command("recent_dir");
                                         }
                                     }
@@ -394,7 +404,7 @@ export component ConfirmWindow inherits Window {
                         icon: root.details_expanded ? "chevron-up" : "chevron-down";
                         checked: root.details_expanded;
                         enabled: !root.busy;
-                        clicked => { detail_scroll.viewport-y = 0px; root.command("more"); }
+                        clicked => { root.reset-scroll(); root.command("more"); }
                     }
                     Rectangle { horizontal-stretch: 1; }
                     AppButton { label: "取消"; busy-label: "正在取消"; min-width: root.compact ? 56px : 64px; busy: root.busy && root.rejecting; enabled: !root.busy; clicked => { root.command("reject"); } }
@@ -658,11 +668,14 @@ export component CompleteWindow inherits Window {
     // 文件类型（media / program / archive / document / file），文件卡显示对应图标。
     in-out property <string> kind: "file";
     in-out property <string> details;
+    in property <string> compact-details;
     in-out property <string> power_hint;
     in-out property <string> power_action_label;
     in-out property <int> power_seconds: 0;
     in-out property <string> task_id;
-    out property <string> pending-action;
+    in-out property <string> pending-action;
+    in-out property <int> action-generation: 0;
+    out property <bool> opening-file: root.action_busy && (root.pending-action == "open_file" || root.pending-action == "open_folder");
     in-out property <bool> entered: true;
     in-out property <bool> action_busy;
     in-out property <string> action_text;
@@ -702,7 +715,10 @@ export component CompleteWindow inherits Window {
                         Rectangle { horizontal-stretch: 1; }
                     }
                 }
-                AppButton { icon: "close"; icon-only: true; subtle: true; label: "关闭下载完成窗口"; clicked => { root.command("hide_complete"); } }
+                if root.power_hint == "" && root.power_seconds <= 0 : AppButton {
+                    icon: "close"; icon-only: true; subtle: true; label: "关闭下载完成窗口";
+                    clicked => { root.command("hide_complete"); }
+                }
             }
             Rectangle {
                 height: 64px;
@@ -715,8 +731,14 @@ export component CompleteWindow inherits Window {
                     VerticalLayout {
                         alignment: center; spacing: 3px; min-width: 0px;
                         MiddleElideText { head: root.filename; tail: root.filename_tail; font-weight: 600; }
-                        Text {
-                            text: root.details; color: Tokens.muted; font-size: Tokens.text-caption; overflow: elide;
+                        full-details := Text {
+                            private property <bool> shorten: root.compact-details != "" && self.preferred-width > self.width;
+                            text: root.details; color: self.shorten ? transparent : Tokens.muted;
+                            font-size: Tokens.text-caption; overflow: elide;
+                            if full-details.shorten: Text {
+                                width: parent.width; height: parent.height; text: root.compact-details;
+                                color: Tokens.muted; font-size: Tokens.text-caption; overflow: elide; accessible-role: none;
+                            }
                             Tooltip { text: @markdown("\{root.details}"); }
                         }
                     }
@@ -747,16 +769,16 @@ export component CompleteWindow inherits Window {
                             label: root.power_action_label != "" ? "取消" + root.power_action_label : "取消操作";
                             busy-label: "正在取消";
                             busy: root.action_busy && root.pending-action == "cancel_power";
-                            enabled: !root.action_busy;
+                            enabled: !root.action_busy || root.opening-file;
                             danger: true;
-                            clicked => { root.pending-action = "cancel_power"; root.command("cancel_power"); }
+                            clicked => { root.command("cancel_power"); }
                         }
                         AppButton {
                             label: "立即执行";
                             busy-label: "正在执行";
                             busy: root.action_busy && root.pending-action == "confirm_power";
                             enabled: !root.action_busy;
-                            clicked => { root.pending-action = "confirm_power"; root.command("confirm_power"); }
+                            clicked => { root.command("confirm_power"); }
                         }
                     }
                 }
@@ -783,8 +805,8 @@ export component CompleteWindow inherits Window {
             HorizontalLayout {
                 spacing: 8px;
                 Rectangle { horizontal-stretch: 1; }
-                AppButton { label: "打开目录"; icon: "folder"; busy-label: "正在打开"; busy: root.action_busy && root.pending-action == "open_folder"; enabled: root.task_id != "" && !root.action_busy; clicked => { root.pending-action = "open_folder"; root.command("open_folder"); } }
-                AppButton { label: "打开文件"; icon: "file"; busy-label: "正在打开"; busy: root.action_busy && root.pending-action == "open_file"; enabled: root.task_id != "" && !root.action_busy; primary: true; clicked => { root.pending-action = "open_file"; root.command("open_file"); } }
+                AppButton { label: "打开目录"; icon: "folder"; busy-label: "正在打开"; busy: root.action_busy && root.pending-action == "open_folder"; enabled: root.task_id != "" && !root.action_busy; clicked => { root.command("open_folder"); } }
+                AppButton { label: "打开文件"; icon: "file"; busy-label: "正在打开"; busy: root.action_busy && root.pending-action == "open_file"; enabled: root.task_id != "" && !root.action_busy; primary: true; clicked => { root.command("open_file"); } }
             }
         }
     }

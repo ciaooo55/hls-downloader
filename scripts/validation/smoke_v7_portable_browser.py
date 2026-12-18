@@ -19,7 +19,7 @@ from selenium import webdriver
 from selenium.webdriver.firefox.options import Options
 from selenium.webdriver.firefox.service import Service
 
-from msi_checkpoint_fixture import BLOCK, PAYLOAD_SIZE, RangeHandler, Server
+from download_checkpoint_fixture import BLOCK, PAYLOAD_SIZE, RangeHandler, Server
 from smoke_extension_media import _find_firefox
 from smoke_v7_portable_app import Pipe, wait
 from smoke_v7_browser_download_confirmation import click_download_confirmation

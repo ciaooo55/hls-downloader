@@ -326,14 +326,12 @@ jobs:
         if: always()
         shell: pwsh
         run: |
-          foreach ($root in @('artifacts\v7-productization\candidate-browser\portable\HLSDownloader', 'artifacts\v7-productization\performance\candidate-runtime\HLSDownloader')) {
-            $dir = Join-Path (Get-Location).Path $root
-            if (Test-Path -LiteralPath $dir -PathType Container) {
-              try {
-                & .\scripts\install\shutdown-running.ps1 -InstallDir $dir -IncludeNativeHost
-              } catch {
-                Write-Warning "Failed to stop release-owned processes under ${dir}: $($_.Exception.Message)"
-              }
+          $dir = Join-Path (Get-Location).Path 'artifacts\v7-productization\performance\candidate-runtime\HLSDownloader'
+          if (Test-Path -LiteralPath $dir -PathType Container) {
+            try {
+              & .\scripts\install\shutdown-running.ps1 -InstallDir $dir -IncludeNativeHost
+            } catch {
+              Write-Warning "Failed to stop release-owned processes under $($dir): $($_.Exception.Message)"
             }
           }
           exit 0

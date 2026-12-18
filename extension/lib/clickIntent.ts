@@ -22,6 +22,8 @@ function controlText(hints: Array<string | null | undefined>): string {
   return ` ${hints.filter(Boolean).join(' ').replace(/([a-z])([A-Z])/g, '$1 $2')} `
 }
 
+export const DOWNLOAD_CONTROL_WINDOW_MS = 4_500
+
 export function isLikelyDownloadControl(hints: Array<string | null | undefined>): boolean {
   return DOWNLOAD_HINT.test(controlText(hints))
 }

@@ -1,10 +1,11 @@
 [package]
 name = "hls-native-clients"
-version = "11.0.4"
+version = "11.0.5"
 edition = "2021"
 publish = false
 
 [dependencies]
+base64 = "0.23"
 hls-client = { path = "../crates/client" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

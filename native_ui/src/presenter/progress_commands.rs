@@ -10,6 +10,15 @@ pub(crate) fn bind_progress_commands(
     runtime_settings: &Rc<RefCell<PresenterRuntimeSettings>>,
     workbench: &Rc<RefCell<Option<Rc<workbench::Workbench>>>>,
 ) {
+    progress.window().on_close_requested({
+        let window = progress.as_weak();
+        move || {
+            if let Some(item) = window.upgrade() {
+                item.invoke_command("hide_progress".into());
+            }
+            slint::CloseRequestResponse::KeepWindowShown
+        }
+    });
     progress.on_command({
         let hud = hud.clone();
         let presenter_settings = Arc::clone(presenter_settings);
@@ -70,7 +79,7 @@ pub(crate) fn bind_progress_commands(
                         );
                     }
                 }
-                "open_workbench" | "main" => {
+                "open_workbench" => {
                     let task_id = hud
                         .tasks
                         .lock()
@@ -101,7 +110,7 @@ pub(crate) fn bind_progress_commands(
                             Some(dir) => match file_dialogs::open(&dir) {
                                 Ok(()) => {
                                     item.set_action_error(false);
-                                    item.set_action_text("已打开保存目录".into());
+                                    item.set_action_text("".into());
                                 }
                                 Err(error) => {
                                     item.set_action_error(true);

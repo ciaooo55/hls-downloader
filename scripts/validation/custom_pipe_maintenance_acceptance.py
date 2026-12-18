@@ -39,7 +39,7 @@ def main() -> int:
     def checkpoint(mode: str) -> dict:
         report = root / f"{mode}.json"
         command = [
-            os.sys.executable, str(Path(__file__).with_name("msi_checkpoint_fixture.py")),
+            os.sys.executable, str(Path(__file__).with_name("download_checkpoint_fixture.py")),
             "--mode", mode, "--engine", str(args.engine), "--root", str(data_root),
             "--state", str(state), "--report", str(report),
             "--core-port", str(core_port), "--origin-port", str(origin_port),
